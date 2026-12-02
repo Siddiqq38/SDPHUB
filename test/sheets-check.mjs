@@ -7,7 +7,7 @@ import { citext } from '@electric-sql/pglite/contrib/citext';
 import { verifyPassword } from '../src/lib/auth.ts';
 import { loadGas } from './gas-harness.mjs';
 import { calendarOf } from '../src/core.ts';
-import { days, plan, readyFor, slaDue } from '../src/lib/capacity.ts';
+import { board, days, plan, readyFor, slaDue, suggestShifts } from '../src/lib/capacity.ts';
 import { allocate } from '../src/lib/materials.ts';
 import { report } from '../src/lib/analytics.ts';
 import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHECKS } from '../src/domain.ts';
@@ -15,7 +15,7 @@ import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHEC
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
 for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
@@ -60,6 +60,24 @@ console.log('  ok   aturan Code.gs sama dengan server');
   for (const [svc, m] of [['dtf', 1], ['dtf', 500], ['sub', 80]]) assert.equal(g.readyFor_(jobs, now, gcfg, svc, m), readyFor(jobs, now, cfg, svc, m));
   for (const t of [now, now + 4 * 3600000, now + 30 * 3600000]) assert.equal(g.slaDue_(t, gcal), slaDue(t, cal));
   console.log('  ok   jadwal kapasitas Code.gs sama dengan server');
+
+  // Papan kapasitas dan usulan geser: order belum lunas tetap memakai slot, termin tidak ditandai belum lunas.
+  const at = Date.parse('2026-11-27T02:15:00Z');
+  const sched = [
+    job(1, { status: 'produksi', started_at: at - 600000, customer_name: 'Berjalan' }),
+    job(2, { meter: 150, deadline: '2026-12-03', created_at: at - 7200000, customer_name: 'Besar' }),
+    job(3, { meter: 20, deadline: '2026-11-27 17:00', created_at: at - 3600000, status: 'bayar', paid: false, customer_name: 'Mendesak' }),
+    job(4, { meter: 30, status: 'bayar', paid: false, termin: true, created_at: at - 1000, customer_name: 'PKS' }),
+    job(5, { service: 'sub', stage: 'subp', meter: 25, created_at: at - 500, customer_name: 'Sublim' }),
+    job(6, { meter: 10, slot_at: at - 7300000, created_at: at - 100, customer_name: 'Sudah digeser' }),
+  ].map((j) => ({ ...j, termin: j.termin ?? false }));
+  const shifts = suggestShifts(sched, at, cfg);
+  assert.ok(shifts.length >= 1 && shifts[0].order_no === 'O3', 'usulan geser untuk order mendesak');
+  assert.deepEqual(plain(g.suggestShifts_(sched, at, gcfg)), plain(shifts));
+  assert.deepEqual(plain(g.board_(sched, at, gcfg)), plain(board(sched, at, cfg)));
+  assert.deepEqual(plain(g.plan_(sched, at, gcfg).slots), plain(plan(sched, at, cfg).slots));
+  assert.ok(plan(sched, at, cfg).slots.some((x) => x.order_no === 'O3' && x.hold) && !plan(sched, at, cfg).slots.some((x) => x.order_no === 'O4' && x.hold), 'belum lunas menahan slot, termin tidak');
+  console.log('  ok   papan kapasitas dan usulan geser Code.gs sama dengan server');
 
   const skus = [{ code: 'F1', machine: 'dtf', unit: 'meter' }, { code: 'P1', machine: 'subp', unit: 'meter' }, { code: 'K1', machine: 'cal', unit: 'meter' }, { code: 'K2', machine: 'cal', unit: 'meter' }, { code: 'SDP-SUB-TSU-01', machine: 'cal', unit: 'meter' }];
   const lot = (code, sku, left, initial, at) => ({ lot_code: code, sku_code: sku, bin: 'A1', status: 'tersedia', qty_left: left, qty_initial: initial, received_at: at });

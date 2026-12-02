@@ -102,7 +102,8 @@ export function numericSettings(s: Record<string, string>): Record<string, numbe
   };
 }
 /** Angka perencanaan kapasitas: persen kapasitas dijual, menit tahan slot, estimasi menit finishing. */
-export const PLAN_DEFAULT: Record<string, number> = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60 };
+// normSubPrint dan normPress: estimasi umum (menit per meter x 60) sampai norma aktual diukur; bisa diubah di Pengaturan.
+export const PLAN_DEFAULT: Record<string, number> = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
 /** Jam produksi efektif (menit prepare dan test print sudah dikeluarkan). */
 export const WORK_BLOCKS_DEFAULT = '09:00-12:00,13:00-21:30';
 export function overtimeOf(s: Record<string, string>): { day: string; start: string; end: string; reason: string; by: string }[] {

@@ -7,6 +7,7 @@ export const MACHINE_LIST: Machine[] = ['dtf', 'subp', 'cal'];
 export interface Job {
   id: number; order_no: string; service: 'dtf' | 'sub'; status: string; stage: Machine; meter: number; rework_m: number | null;
   priority: number; approved_at: number | null; started_at: number | null; created_at: number; finished_at: number | null; paid: boolean; fabric_sku?: string | null;
+  deadline?: string | null; customer_name?: string; slot_at?: number | null; termin?: boolean;
 }
 export interface PlanConfig {
   cal: CalendarConfig;
@@ -23,11 +24,19 @@ const CONFIRMED = ['antrian', 'produksi', 'curing'];
 const PENDING = ['cek', 'revisi', 'bayar'];
 const chainOf = (service: 'dtf' | 'sub', stage: Machine): Machine[] => (service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']);
 
-/** Susun jadwal: order pasti (urutan antrian) lebih dulu, lalu order yang slotnya masih ditahan. */
+/** Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at). */
+export const slotKey = (j: Job) => j.slot_at ?? j.created_at;
+const isRunning = (j: Job) => j.status === 'produksi' || j.status === 'curing';
+/** Urutan jadwal: yang sedang berjalan lebih dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot. */
+export function queueOrder(jobs: Job[]): Job[] {
+  return jobs.filter((j) => CONFIRMED.includes(j.status) || PENDING.includes(j.status)).sort((a, b) =>
+    Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
+}
+
+/** Susun jadwal: semua order aktif memakai slot menurut urutan antrian. */
 export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
-  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status)).sort((a, b) =>
-    Number(b.status !== 'antrian') - Number(a.status !== 'antrian') || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
-  const pending = jobs.filter((j) => PENDING.includes(j.status) && (j.paid || now - j.created_at < cfg.holdMin * 60000)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
+  const confirmed = queueOrder(jobs);
+  const pending: Job[] = [];
   const cursor: Record<Machine, number> = { dtf: now, subp: now, cal: now };
   const slots: Slot[] = [];
   const last = new Map<number, number>();
@@ -42,7 +51,7 @@ export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
       const end = running ? Math.max(now, addWorkSeconds(start, meter * norm, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && PENDING.includes(j.status) });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && !j.termin });
     }
     last.set(j.id, previous);
   }
@@ -111,3 +120,90 @@ export const showTime = (ms: number, cal: CalendarConfig) => {
   const s = new Date(ms + cal.offsetMin * 60000).toISOString();
   return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16).replace(':', '.')}`;
 };
+
+const RUNNING = ['produksi', 'curing'];
+/** Batas selesai order: deadline, atau SLA standar dari saat nota dibuat. */
+export const dueOf = (j: Job, cal: CalendarConfig) => (j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal));
+const finishOf = (j: Job, last: Map<number, number>, cfg: PlanConfig) => addWorkSeconds(last.get(j.id)!, (j.service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+
+export interface Suggestion {
+  id: number; order_no: string; meter: number; due: number; before: number; before_no: string; finish_now: number; finish_after: number;
+  moved: { id: number; order_no: string; meter: number; due: number; finish_now: number; finish_after: number }[];
+}
+/** Order yang diperkirakan melewati batasnya, beserta usulan memajukannya di depan order belum mulai yang batasnya masih longgar. */
+export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit = 5): Suggestion[] {
+  const base = plan(jobs, now, cfg);
+  const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
+  const finish0 = new Map(queue.map((j) => [j.id, finishOf(j, base.last, cfg)]));
+  const late = queue.filter((j) => finish0.get(j.id)! > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
+  const out: Suggestion[] = [];
+  for (const L of late.slice(0, limit)) {
+    const idx = queue.findIndex((j) => j.id === L.id);
+    for (let p = idx - 1; p >= 0; p--) {
+      const K = queue[p];
+      if (K.priority > L.priority) break;
+      const trial = jobs.map((j) => (j.id === L.id ? { ...j, slot_at: slotKey(K) - 1 } : j));
+      const t = plan(trial, now, cfg);
+      const fin = (j: Job) => finishOf(j, t.last, cfg);
+      if (fin(L) > dueOf(L, cfg.cal)) continue;
+      const harmed = queue.some((j) => j.id !== L.id && finish0.get(j.id)! <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
+      if (harmed) continue;
+      out.push({
+        id: L.id, order_no: L.order_no, meter: L.rework_m ?? L.meter, due: dueOf(L, cfg.cal), before: K.id, before_no: K.order_no, finish_now: finish0.get(L.id)!, finish_after: fin(L),
+        moved: queue.slice(p, idx).map((j) => ({ id: j.id, order_no: j.order_no, meter: j.rework_m ?? j.meter, due: dueOf(j, cfg.cal), finish_now: finish0.get(j.id)!, finish_after: fin(j) })),
+      });
+      break;
+    }
+  }
+  return out;
+}
+
+export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost';
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; termin?: boolean }
+/** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
+export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
+  const { slots, last } = plan(jobs, now, cfg);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  const round = (n: number) => Math.round(n * 10) / 10;
+  const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
+  const out: { day: string; machine: Machine; today: boolean; capacity: number; free: number; segs: Seg[] }[] = [];
+  for (const m of MACHINE_LIST) {
+    const norm = cfg.norms[m];
+    if (!norm) continue;
+    const perMeter = (norm * 100) / cfg.pct;
+    let start = dayStart(localDay(now, cfg.cal), cfg.cal);
+    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY) {
+      const seconds = effectiveSeconds(start, start + DAY, cfg.cal);
+      if (!seconds) continue;
+      n++;
+      const capacity = seconds / perMeter;
+      const isToday = start <= now;
+      const segs: Seg[] = [];
+      let doneM = 0;
+      let booked = 0;
+      if (isToday) {
+        doneM = jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0);
+        if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
+      }
+      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY).sort((a, b) => a.start - b.start)) {
+        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY), cfg.cal) / perMeter;
+        if (meter < 0.05) continue;
+        const j = byId.get(sl.id)!;
+        const kind: SegKind = RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        booked += meter;
+      }
+      let free = capacity - doneM - booked;
+      let lost = 0;
+      if (isToday) {
+        const fr = Math.max(0, Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked));
+        lost = free - fr;
+        free = fr;
+      }
+      if (free > 0.05) segs.push({ kind: 'free', meter: round(free) });
+      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost) });
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
+    }
+  }
+  return out;
+}

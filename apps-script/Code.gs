@@ -13,7 +13,7 @@ var SCHEMA = {
   settings: 'key,value',
   role_access: 'role,pages',
   customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#',
-  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku',
+  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#',
   payments: 'id#,order_id#,amount#,method,by_user,at#,request_key',
   skus: 'code,name,svc,unit,stock#,min_stock#,use_per_m#,machine',
   stock_ledger: 'id#,sku_code,type,qty#,ref,by_user,at#,lot_code,note,request_key',
@@ -34,11 +34,11 @@ var PHOTO_TYPES = /^image\/(jpeg|png|webp|heic|heif)$/;
 
 // ---------- Aturan bisnis (harus sama dengan src/domain.ts) ----------
 var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'];
-var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak'];
+var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'];
 var ACCESS_DEFAULT = {
-  manager: ['dashboard', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
-  spv: ['dashboard', 'harian', 'laporan', 'analysis', 'cs', 'cekfile', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
-  cs: ['dashboard', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
+  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'cekfile', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  cs: ['dashboard', 'papan', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   crm: ['pelanggan', 'layanan', 'lacak'],
   store: ['input', 'harian', 'toko', 'layanan', 'lacak'],
   op: ['cekfile', 'harian', 'produksi', 'qc', 'stok'],
@@ -46,7 +46,7 @@ var ACCESS_DEFAULT = {
   gudang: ['stok', 'serah'],
   fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak']
 };
-var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar'];
+var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
 var RETAIL = {
   'DTF Logo': { w: 15, l: 10, p: [6000, 5500, 4500] },
   'DTF A': { w: 21, l: 15, p: [10000, 9000, 7000] },
@@ -60,7 +60,8 @@ var NORM_KEY = { dtf: 'normDtf', subp: 'normSubPrint', cal: 'normPress' };
 // Perencanaan kapasitas (sama dengan src/core.ts).
 var EXTRA_PHOTOS = ['Bukti tambahan 1', 'Bukti tambahan 2', 'Bukti tambahan 3'];
 var SHIFT2_DEFAULT = '16:30';
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60 };
+// normSubPrint dan normPress: estimasi umum (detik per meter) sampai norma aktual diukur; bisa diubah di Pengaturan.
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
 var WORK_BLOCKS_DEFAULT = '09:00-12:00,13:00-21:30';
 var FILE_CHECK_COUNT = 4;
 var QC_CHECK_COUNT = { dtf: 5, sub: 5 };
@@ -361,7 +362,7 @@ function activeJobs_(db) {
   var since = Date.now() - 864e5, paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
-    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku };
+    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at, termin: o.pay_term === 'termin' };
   }).sort(function (a, b) { return a.id - b.id; });
 }
 function effective_(start, end, c) {
@@ -376,12 +377,17 @@ function effective_(start, end, c) {
   return Math.round(total / 1000);
 }
 function chainOf_(service, stage) { return service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']; }
-function plan_(jobs, now, cfg) {
-  var confirmed = jobs.filter(function (j) { return CONFIRMED_.indexOf(j.status) >= 0; }).sort(function (a, b) {
-    return (b.status !== 'antrian') - (a.status !== 'antrian') || b.priority - a.priority || (a.approved_at || 0) - (b.approved_at || 0) || a.id - b.id;
+// Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at).
+function slotKey_(j) { return j.slot_at == null ? j.created_at : j.slot_at; }
+function isRunning_(j) { return j.status === 'produksi' || j.status === 'curing'; }
+// Urutan jadwal: yang berjalan dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot.
+function queueOrder_(jobs) {
+  return jobs.filter(function (j) { return CONFIRMED_.indexOf(j.status) >= 0 || PENDING_.indexOf(j.status) >= 0; }).sort(function (a, b) {
+    return (isRunning_(b) - isRunning_(a)) || b.priority - a.priority || slotKey_(a) - slotKey_(b) || a.id - b.id;
   });
-  var pending = jobs.filter(function (j) { return PENDING_.indexOf(j.status) >= 0 && (j.paid || now - j.created_at < cfg.holdMin * 60000); })
-    .sort(function (a, b) { return a.created_at - b.created_at || a.id - b.id; });
+}
+function plan_(jobs, now, cfg) {
+  var confirmed = queueOrder_(jobs), pending = [];
   var cursor = { dtf: now, subp: now, cal: now }, slots = [], last = {};
   confirmed.concat(pending).forEach(function (j) {
     var meter = j.rework_m == null ? j.meter : j.rework_m, previous = now;
@@ -393,7 +399,7 @@ function plan_(jobs, now, cfg) {
       var end = running ? Math.max(now, addWork_(start, meter * norm, cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid && PENDING_.indexOf(j.status) >= 0 });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid && !j.termin });
     });
     last[j.id] = previous;
   });
@@ -440,6 +446,79 @@ function days_(jobs, now, cfg) {
   });
   return out;
 }
+var RUNNING_ = ['produksi', 'curing'];
+function dueOf_(j, cal) { return j.deadline ? deadlineTime_(j.deadline, cal) : slaDue_(j.created_at, cal); }
+function finishOf_(j, last, cfg) { return addWork_(last[j.id], (j.service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal); }
+// Usulan memajukan order yang diperkirakan melewati batasnya di depan order belum mulai yang batasnya masih longgar.
+function suggestShifts_(jobs, now, cfg, limit) {
+  limit = limit || 5;
+  var base = plan_(jobs, now, cfg);
+  var queue = queueOrder_(jobs).filter(function (j) { return RUNNING_.indexOf(j.status) < 0 && base.last[j.id] !== undefined; });
+  var finish0 = {};
+  queue.forEach(function (j) { finish0[j.id] = finishOf_(j, base.last, cfg); });
+  var late = queue.filter(function (j) { return finish0[j.id] > dueOf_(j, cfg.cal); }).sort(function (a, b) { return dueOf_(a, cfg.cal) - dueOf_(b, cfg.cal); });
+  var out = [];
+  late.slice(0, limit).forEach(function (L) {
+    var idx = queue.findIndex(function (j) { return j.id === L.id; });
+    for (var p = idx - 1; p >= 0; p--) {
+      var K = queue[p];
+      if (K.priority > L.priority) break;
+      var trial = jobs.map(function (j) { return j.id === L.id ? Object.assign({}, j, { slot_at: slotKey_(K) - 1 }) : j; });
+      var t = plan_(trial, now, cfg);
+      var fin = function (j) { return finishOf_(j, t.last, cfg); };
+      if (fin(L) > dueOf_(L, cfg.cal)) continue;
+      var harmed = queue.some(function (j) { return j.id !== L.id && finish0[j.id] <= dueOf_(j, cfg.cal) && fin(j) > dueOf_(j, cfg.cal); });
+      if (harmed) continue;
+      out.push({
+        id: L.id, order_no: L.order_no, meter: L.rework_m == null ? L.meter : L.rework_m, due: dueOf_(L, cfg.cal), before: K.id, before_no: K.order_no, finish_now: finish0[L.id], finish_after: fin(L),
+        moved: queue.slice(p, idx).map(function (j) { return { id: j.id, order_no: j.order_no, meter: j.rework_m == null ? j.meter : j.rework_m, due: dueOf_(j, cfg.cal), finish_now: finish0[j.id], finish_after: fin(j) }; })
+      });
+      break;
+    }
+  });
+  return out;
+}
+// Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong.
+function board_(jobs, now, cfg, count) {
+  count = count || 7;
+  var pl = plan_(jobs, now, cfg), slots = pl.slots, last = pl.last, D = 864e5, byId = {}, out = [];
+  jobs.forEach(function (j) { byId[j.id] = j; });
+  var round = function (n) { return Math.round(n * 10) / 10; };
+  var lateIds = {};
+  jobs.forEach(function (j) { if (RUNNING_.indexOf(j.status) < 0 && last[j.id] !== undefined && finishOf_(j, last, cfg) > dueOf_(j, cfg.cal)) lateIds[j.id] = true; });
+  MACHINE_LIST.forEach(function (m) {
+    var norm = cfg.norms[m];
+    if (!norm) return;
+    var perMeter = (norm * 100) / cfg.pct, start = dayStart_(localDay_(now, cfg.cal), cfg.cal);
+    for (var n = 0, guard = 0; n < count && guard < 60; guard++, start += D) {
+      var seconds = effective_(start, start + D, cfg.cal);
+      if (!seconds) continue;
+      n++;
+      var capacity = seconds / perMeter, isToday = start <= now, segs = [], doneM = 0, booked = 0;
+      if (isToday) {
+        doneM = jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0);
+        if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
+      }
+      slots.filter(function (x) { return x.machine === m && x.end > start && x.start < start + D; }).sort(function (a, b) { return a.start - b.start; }).forEach(function (sl) {
+        var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
+        if (meter < 0.05) return;
+        var j = byId[sl.id], kind = RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
+        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        booked += meter;
+      });
+      var free = capacity - doneM - booked, lost = 0;
+      if (isToday) {
+        var fr = Math.max(0, Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked));
+        lost = free - fr;
+        free = fr;
+      }
+      if (free > 0.05) segs.push({ kind: 'free', meter: round(free) });
+      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost) });
+      out.push({ day: localDay_(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs: segs });
+    }
+  });
+  return out;
+}
 function suggestDeadline_(ready, cal) {
   var step = 30 * 60000, t = Math.ceil((ready + 15 * 60000) / step) * step + cal.offsetMin * 60000;
   return new Date(t).toISOString().slice(0, 16).replace('T', ' ');
@@ -479,6 +558,21 @@ function capacityRoute_(ctx, action, b) {
     db.insert('logs', { order_no: '-', type: 'Loss Sales', reason: 'Kapasitas penuh: ' + name + ', ' + x.meter + ' m, target ' + showTime_(x.result.target, cal) + ', tersedia ' + showTime_(x.result.ready, cal), value: x.total, counted: 1, by_user: u.code, at: Date.now() });
     audit_(ctx, 'capacity_loss', 'log', null, { meter: x.meter, total: x.total });
     return { status: 201, data: { ok: true } };
+  }
+  if (action === 'shift') {
+    allow_(ctx, ['cs', 'spv'], 'papan');
+    var sid = Number(b.order_id), before = Number(b.before_id);
+    if (sid % 1 !== 0 || before % 1 !== 0 || !isFinite(sid) || !isFinite(before)) throw err_(400, 'Usulan tidak valid');
+    var sraw = settings_(db), scfg = planConfig_(sraw), sjobs = activeJobs_(db);
+    var hit = suggestShifts_(sjobs, Date.now(), scfg, 50).filter(function (x) { return x.id === sid && x.before === before; })[0];
+    if (!hit) throw err_(409, 'Usulan sudah tidak berlaku. Muat ulang papan kapasitas.');
+    var K = sjobs.filter(function (j) { return j.id === before; })[0], target = db.find('orders', function (x) { return x.id === sid; });
+    db.update('orders', target, { slot_at: slotKey_(K) - 1 });
+    var scal = scfg.cal;
+    var why = hit.order_no + ' (' + hit.meter + ' m, batas ' + showTime_(hit.due, scal) + ') dimajukan di depan ' + hit.moved.map(function (m) { return m.order_no + ' (' + m.meter + ' m, batas ' + showTime_(m.due, scal) + ')'; }).join(', ') + '. Selesai ' + showTime_(hit.finish_now, scal) + ' menjadi ' + showTime_(hit.finish_after, scal);
+    db.insert('logs', { order_no: hit.order_no, type: 'Geser Slot', reason: why, value: null, counted: 0, by_user: u.code, at: Date.now() });
+    audit_(ctx, 'slot_shifted', 'order', sid, { before: before });
+    return { status: 200, data: { ok: true } };
   }
   allow_(ctx, ['spv'], 'produksi');
   var day = str_(b, 'day', 10);
@@ -937,7 +1031,7 @@ function buildItems_(b, s) {
 }
 function paidOf_(db, id) { return db.filter('payments', function (p) { return p.order_id === id; }).reduce(function (a, p) { return a + p.amount; }, 0); }
 function release_(db, o) {
-  if (o.status !== 'bayar' || paidOf_(db, o.id) < o.total) return false;
+  if (o.status !== 'bayar' || (o.pay_term !== 'termin' && paidOf_(db, o.id) < o.total)) return false;
   db.update('orders', o, { status: 'antrian', approved_at: Date.now() });
   return true;
 }
@@ -968,6 +1062,10 @@ function createOrder_(ctx, b) {
   var source = u.role === 'store' ? 'Toko' : one_(b, 'source', ['WhatsApp', 'Datang langsung', 'Toko']);
   var fileRef = str_(b, 'file_ref', 300), fileKey = opt_(b, 'file_key', 200), deadline = deadline_(b);
   var method = b.paid_method == null ? null : one_(b, 'paid_method', ['Transfer', 'QRIS', 'Tunai']);
+  // Termin (PKS): hanya CS; lunas dicatat kemudian saat FAT menerima pembayaran.
+  var termin = b.pay_term === 'termin', terminDays = termin ? Number(b.termin_days) : null;
+  if (termin && (u.role === 'store' || terminDays % 1 !== 0 || !(terminDays >= 1) || terminDays > 120)) throw err_(400, 'Termin 1 sampai 120 hari, hanya diinput CS');
+  if (termin && method) throw err_(400, 'Order termin tidak dicatat lunas saat input');
   var dup = db.find('orders', function (o) { return o.request_key === requestKey; });
   if (dup) return { status: 201, data: { id: dup.id, order_no: dup.order_no, track_code: dup.track_code, duplicate: true } };
   if (fileKey) checkFile_(ctx, fileKey, 'artwork');
@@ -1007,7 +1105,7 @@ function createOrder_(ctx, b) {
   db.insert('orders', {
     id: id, order_no: orderNo, track_code: track, type: type, service: svc, customer_id: customerId, customer_name: name, wa: wa, source: source,
     store: source === 'Toko' ? u.store || opt_(b, 'store', 100) || 'Toko' : null, items: JSON.stringify(items), meter: meter, total: total, file_ref: fileRef, file_key: fileKey,
-    deadline: deadline, note: opt_(b, 'note', 500), status: 'cek', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric
+    deadline: deadline, note: opt_(b, 'note', 500), status: 'cek', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric, pay_term: termin ? 'termin' : null, termin_days: terminDays
   });
   if (method) db.insert('payments', { order_id: id, amount: total, method: method, by_user: u.code, at: t });
   audit_(ctx, 'order_created', 'order', id);
@@ -1017,7 +1115,7 @@ function createOrder_(ctx, b) {
 function orderAction_(ctx, id, action, b) {
   var db = ctx.db, u = ctx.user, now = Date.now();
   var rules = {
-    'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['cs', 'store'], null],
+    'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['cs', 'store', 'fat'], null], termin: [['cs', 'spv'], 'bayar'],
     priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], curing: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
     qc: [['op', 'qc', 'spv'], 'qc'], pack: [['op', 'qc', 'spv'], 'qc'], handover: [['cs', 'spv', 'gudang'], 'serah']
   };
@@ -1062,6 +1160,14 @@ function orderAction_(ctx, id, action, b) {
     db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk });
     return done({ ok: true, released: release_(db, o) }, 201);
   }
+  if (action === 'termin') {
+    var tdays = num_(b, 'days');
+    if (tdays % 1 !== 0 || tdays < 1 || tdays > 120) throw err_(400, 'Termin 1 sampai 120 hari');
+    need(o.status !== 'selesai' && o.status !== 'ditolak', 'Order sudah ' + o.status);
+    need(paidOf_(db, o.id) < o.total, 'Order sudah lunas');
+    db.update('orders', o, { pay_term: 'termin', termin_days: tdays });
+    return done({ ok: true, released: release_(db, o) });
+  }
   if (action === 'priority') {
     need(o.status === 'antrian', 'Hanya order di antrian yang dapat diprioritaskan');
     db.update('orders', o, { priority: b.on ? 1 : 0 });
@@ -1070,7 +1176,7 @@ function orderAction_(ctx, id, action, b) {
   var busy = function (x) { return x.status === 'produksi' || x.status === 'curing'; };
   if (action === 'start') {
     need(o.status === 'antrian', 'Order tidak berada di antrian');
-    need(paidOf_(db, o.id) >= o.total, 'Order belum lunas');
+    need(o.pay_term === 'termin' || paidOf_(db, o.id) >= o.total, 'Order belum lunas');
     var day = localDay_(now, calendar_(settings_(db)));
     var reports = db.filter('qc_reports', function (r) { return r.machine === o.stage && r.day === day; });
     need(reports.length && reports[reports.length - 1].status === 'siap', 'QC pagi mesin ini belum disetujui leader');
@@ -1352,7 +1458,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 11, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 12, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1366,7 +1472,7 @@ function state_(ctx) {
       return {
         dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: custCode[o.customer_id] || null, customer: o.customer_name, wa: contact ? o.wa : '', source: o.source, store: o.store || '-',
         items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key, deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-        receiver: o.receiver, fabric: o.fabric_sku, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
+        receiver: o.receiver, fabric: o.fabric_sku, payTerm: o.pay_term || null, terminDays: o.termin_days == null ? null : o.termin_days, slotAt: o.slot_at == null ? null : o.slot_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
       };
     });
   }
@@ -1382,9 +1488,14 @@ function state_(ctx) {
     out.bins = db.all('bins').map(function (x) { return { code: x.code, note: x.note }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
     out.ledger = db.all('stock_ledger').slice(-200).reverse().map(function (l) { return { at: l.at, code: l.sku_code, lot: l.lot_code, type: l.type, qty: l.qty || 0, ref: l.ref, note: l.note, by: l.by_user }; });
   }
-  if (has('input', 'dashboard', 'produksi')) {
+  if (has('input', 'dashboard', 'produksi', 'papan')) {
     var cfg = planConfig_(raw), jobs = activeJobs_(db), t = Date.now();
     out.capacity = { days: days_(jobs, t, cfg), slots: plan_(jobs, t, cfg).slots, slaDue: slaDue_(t, cfg.cal), overtime: overtimeOf_(raw).filter(function (o) { return o.day >= out.today; }) };
+    if (has('papan')) {
+      out.capacity.board = board_(jobs, t, cfg);
+      out.capacity.suggest = suggestShifts_(jobs, t, cfg);
+      out.shifts = db.filter('logs', function (l) { return l.type === 'Geser Slot'; }).slice(-30).reverse().map(function (l) { return { id: l.id, id_order: l.order_no, reason: l.reason, by: l.by_user, at: l.at }; });
+    }
   }
   if (has('input', 'produksi', 'stok', 'dashboard')) {
     var mp = materialPlan_(db);
@@ -1393,7 +1504,7 @@ function state_(ctx) {
     out.mainSkus = { dtf: candidates_(mp.skus, 'dtf', null), subp: candidates_(mp.skus, 'subp', null), cal: candidates_(mp.skus, 'cal', null) };
     out.fabrics = out.mainSkus.cal.map(function (code) { return { code: code, name: mp.skus.filter(function (k) { return k.code === code; })[0].name, free: freeOf_([code], mp.lots, mp.booked) }; });
   }
-  if (has('loss', 'dashboard', 'laporan')) out.loss = db.all('logs').slice(-300).reverse().map(function (l) { return { logId: l.id, id: l.order_no, type: l.type, reason: l.reason, value: l.value, count: l.counted, at: l.at }; });
+  if (has('loss', 'dashboard', 'laporan')) out.loss = db.filter('logs', function (l) { return l.type !== 'Geser Slot'; }).slice(-300).reverse().map(function (l) { return { logId: l.id, id: l.order_no, type: l.type, reason: l.reason, value: l.value, count: l.counted, at: l.at }; });
   var driveIds = {};
   if (has('qc', 'produksi')) db.all('files').forEach(function (f) { if (f.kind === 'qc_photo') driveIds[f.key] = f.drive_id; });
   if (has('qc', 'produksi')) out.qcReports = db.all('qc_reports').slice(-60).map(function (r) { return { id: r.id, machine: r.machine, day: r.day, ng: JSON.parse(r.ng), note: r.note || '', action: r.action || '', photos: JSON.parse(r.photos).map(function (p) { return { label: p.label, key: p.key, drive: driveIds[p.key] || null }; }), status: r.status, by: r.by_user, at: r.at, approvedBy: r.approved_by, leaderNote: r.leader_note || '' }; });
@@ -1494,7 +1605,7 @@ function route_(req) {
   if (method === 'POST' && path === '/api/analytics') return analytics_(ctx, b);
   if (method === 'POST' && (m = /^\/api\/customers\/(search|bulk|update)$/.exec(path))) return customers_(ctx, m[1], b);
   if (method === 'POST' && (path === '/api/daily' || path === '/api/daily/submit')) return daily_(ctx, path === '/api/daily/submit', b);
-  if (method === 'POST' && (m = /^\/api\/capacity\/(check|loss|overtime)$/.exec(path))) return capacityRoute_(ctx, m[1], b);
+  if (method === 'POST' && (m = /^\/api\/capacity\/(check|loss|overtime|shift)$/.exec(path))) return capacityRoute_(ctx, m[1], b);
 
   if (path === '/api/files/upload' && method === 'POST') {
     var kind = one_(b, 'kind', ['artwork', 'qc_photo']);

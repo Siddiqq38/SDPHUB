@@ -106,9 +106,8 @@ async function main() {
   check('file layak butuh semua butir', (await post(C.OPR, A, 'file-check', { ok: true, checks: [true, true, false, true] })).status === 400);
   r = await post(C.OPR, A, 'file-check', { ok: true, checks: [true, true, true, true] });
   check('operator meloloskan file; belum lunas tidak masuk antrian', r.status === 200 && r.data.released === false && (await get(A)).status === 'bayar', r);
-  check('FAT tidak mencatat/verifikasi pembayaran', (await pay(C.FAT, A, 1000)).status === 403);
-  r = await pay(C.CS, A, 100000);
-  check('bayar sebagian: tetap tertahan', r.status === 201 && r.data.released === false, r);
+  r = await pay(C.FAT, A, 100000);
+  check('FAT mencatat pelunasan; bayar sebagian tetap tertahan', r.status === 201 && r.data.released === false, r);
   check('bayar melebihi sisa ditolak', (await pay(C.CS, A, 999999)).status === 409);
   const k = key();
   await pay(C.CS, A, 130000, { request_key: k });
@@ -264,7 +263,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 11);
+  check('versi server dikirim', (await state(C.CS)).api === 12);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -443,6 +442,45 @@ async function main() {
   r = await call(C.QC1, 'POST', '/api/qc/morning', { machine: 'dtf', answers: Array(8).fill('OK'), photos: extra });
   const last = (await daily(C.MGR)).data.morning.filter((q) => q.machine === 'dtf').at(-1);
   check('bukti tambahan disimpan, label asing diabaikan', r.status === 201 && last.photos.map((p) => p.label).join() === 'Nozzle check,Test print,Hasil press,Bukti tambahan 1', last?.photos);
+
+  console.log('# Papan kapasitas, termin, dan geser slot');
+  const papan = (await state(C.CS)).capacity;
+  check('papan kapasitas: CS melihat kotak per mesin dan hari', Array.isArray(papan.board) && papan.board.some((d) => d.machine === 'dtf' && d.today && d.segs.length) && papan.board.filter((d) => d.machine === 'dtf').length === 7, papan.board?.[0]);
+  check('papan kapasitas: sisa dan usulan geser tersedia', papan.board.every((d) => typeof d.free === 'number') && Array.isArray(papan.suggest), papan.suggest);
+  check('papan kapasitas tidak dikirim ke gudang dan FAT', (await state(C.GDG)).capacity?.board === undefined && (await state(C.FAT)).capacity?.board === undefined);
+  check('papan kapasitas: manager dan SPV melihat', (await state(C.MGR)).capacity.board.length > 0 && (await state(C.SPV)).capacity.board.length > 0);
+  check('usulan geser palsu ditolak', (await call(C.CS, 'POST', '/api/capacity/shift', { order_id: 999999, before_id: 999998 })).status === 409);
+  check('gudang tidak bisa menggeser slot', (await call(C.GDG, 'POST', '/api/capacity/shift', { order_id: 1, before_id: 2 })).status === 403);
+  check('catatan geser slot tidak mengotori daftar loss sales', (await state(C.SPV)).loss.every((l) => l.type !== 'Geser Slot'));
+  check('estimasi norma sublim aktif tanpa diatur', Number((await state(master)).settings.normSubPrint) > 0 && Number((await state(master)).settings.normPress) > 0);
+
+  r = await call(C.STH, 'POST', '/api/orders', order({ type: 'retail', service: 'dtfr', qty: { 'DTF C': 1 }, name: 'Pembeli T', wa: '0856', source: 'WhatsApp', pay_term: 'termin', termin_days: 30 }));
+  check('Store Head tidak bisa membuat order termin', r.status === 400, r);
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 0 }));
+  check('termin 0 hari ditolak', r.status === 400, r);
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 30, paid_method: 'Transfer' }));
+  check('order termin tidak boleh dicatat lunas bersamaan', r.status === 400, r);
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 30 }));
+  check('CS membuat order termin PKS 30 hari', r.status === 201, r);
+  const TM = r.data.id;
+  check('order termin tercatat', (await get(TM)).payTerm === 'termin' && (await get(TM)).terminDays === 30);
+  r = await post(C.SPV, TM, 'file-check', { ok: true, checks: [true, true, true, true] });
+  check('termin: file layak langsung masuk antrian tanpa lunas', r.status === 200 && r.data.released === true && (await get(TM)).status === 'antrian', r);
+  const tmNo = (await get(TM)).id;
+  check('termin: slot di papan tidak ditandai belum lunas', (await state(C.CS)).capacity.slots.some((x) => x.order_no === tmNo && x.hold === false));
+  r = await pay(C.FAT, TM, 46000);
+  check('FAT mencatat pelunasan termin', r.status === 201 && (await get(TM)).pay.reduce((a, p) => a + p.amount, 0) === 46000, r);
+
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
+  const UP = r.data.id;
+  await post(C.SPV, UP, 'file-check', { ok: true, checks: [true, true, true, true] });
+  const upNo = (await get(UP)).id;
+  check('belum lunas tetap memakai slot di jadwal', (await get(UP)).status === 'bayar' && (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === true));
+  check('FAT tidak bisa menetapkan termin', (await post(C.FAT, UP, 'termin', { days: 14 })).status === 403);
+  check('termin 0 hari ditolak (order berjalan)', (await post(C.CS, UP, 'termin', { days: 0 })).status === 400);
+  r = await post(C.CS, UP, 'termin', { days: 14 });
+  check('CS menetapkan termin 14 hari: order dilepas ke antrian', r.status === 200 && r.data.released === true && (await get(UP)).status === 'antrian' && (await get(UP)).terminDays === 14, r);
+  check('order termin yang sudah lunas tidak bisa diberi termin lagi', (await post(C.CS, TM, 'termin', { days: 7 })).status === 409);
 
   console.log('# Lacak publik');
   r = await call(anon, 'GET', '/api/public/track/' + trackA);

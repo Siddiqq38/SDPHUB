@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { localDay } from '../lib/calendar.ts';
-import { days, plan, slaDue } from '../lib/capacity.ts';
+import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
@@ -20,7 +20,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 11, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 12, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -49,16 +49,20 @@ stateRoutes.get('/', async (c) => {
       dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: o.cust_code, customer: o.customer_name,
       wa: seeContact ? o.wa : '', source: o.source, store: o.store ?? '-', items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key,
       deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-      receiver: o.receiver, fabric: o.fabric_sku, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: byOrder.get(o.id) ?? [],
+      receiver: o.receiver, fabric: o.fabric_sku, payTerm: o.pay_term, terminDays: o.termin_days, slotAt: o.slot_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: byOrder.get(o.id) ?? [],
     }));
   }
   // Jadwal kapasitas memakai semua order (tanpa nama customer), agar Store Head melihat sisa slot yang benar.
-  if (has('input', 'dashboard', 'produksi')) {
+  if (has('input', 'dashboard', 'produksi', 'papan')) {
     const cfg = planConfig(raw), jobs = await activeJobs(db), t = now();
     out.capacity = {
       days: days(jobs, t, cfg), slots: plan(jobs, t, cfg).slots, slaDue: slaDue(t, cfg.cal),
       overtime: overtimeOf(raw).filter((o) => o.day >= (out.today as string)),
     };
+    if (has('papan')) {
+      Object.assign(out.capacity as object, { board: board(jobs, t, cfg), suggest: suggestShifts(jobs, t, cfg) });
+      out.shifts = (await db.prepare("SELECT id, order_no AS id_order, reason, by_user AS by, at FROM logs WHERE type = 'Geser Slot' ORDER BY id DESC LIMIT 30").all()).results;
+    }
   }
   out.workBlocks = raw.work_blocks || WORK_BLOCKS_DEFAULT;
   out.shift2Start = raw.shift2_start || SHIFT2_DEFAULT;
@@ -85,7 +89,7 @@ stateRoutes.get('/', async (c) => {
     out.fabrics = candidates(plan.skus, 'cal', null).map((code) => ({ code, name: plan.skus.find((k) => k.code === code)!.name, free: freeOf([code], plan.lots, plan.booked) }));
   }
   if (has('loss', 'dashboard', 'laporan')) {
-    out.loss = (await db.prepare('SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs ORDER BY id DESC LIMIT 300').all()).results;
+    out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }
   if (has('qc', 'produksi')) {
     const rows = await db.prepare('SELECT * FROM qc_reports ORDER BY id DESC LIMIT 60').all<any>();

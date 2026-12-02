@@ -14523,9 +14523,9 @@ var require_helpers = __commonJS({
         await (0, exports.removeItemAsync)(storage, legacyKey);
         return;
       }
-      const slotKey = (0, exports.pkceVerifierSlotKey)(storageKey, flowId);
-      const slotValue = await (0, exports.getItemAsync)(storage, slotKey);
-      await (0, exports.removeItemAsync)(storage, slotKey);
+      const slotKey2 = (0, exports.pkceVerifierSlotKey)(storageKey, flowId);
+      const slotValue = await (0, exports.getItemAsync)(storage, slotKey2);
+      await (0, exports.removeItemAsync)(storage, slotKey2);
       const index = await getPKCEFlowIndex(storage, storageKey);
       const remaining = index.filter((id) => id !== flowId);
       if (remaining.length !== index.length) {
@@ -31943,11 +31943,11 @@ function validUsername(u) {
 
 // src/domain.ts
 var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "gudang", "fat"];
-var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak"];
+var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan"];
 var ACCESS_DEFAULT = {
-  manager: ["dashboard", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "loss", "layanan", "lacak"],
-  spv: ["dashboard", "harian", "laporan", "analysis", "cs", "cekfile", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
-  cs: ["dashboard", "harian", "input", "cs", "pelanggan", "bayar", "produksi", "serah", "stok", "loss", "layanan", "lacak"],
+  manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "loss", "layanan", "lacak"],
+  spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "cekfile", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
+  cs: ["dashboard", "papan", "harian", "input", "cs", "pelanggan", "bayar", "produksi", "serah", "stok", "loss", "layanan", "lacak"],
   crm: ["pelanggan", "layanan", "lacak"],
   store: ["input", "harian", "toko", "layanan", "lacak"],
   op: ["cekfile", "harian", "produksi", "qc", "stok"],
@@ -31955,7 +31955,7 @@ var ACCESS_DEFAULT = {
   gudang: ["stok", "serah"],
   fat: ["bayar", "harian", "laporan", "analysis", "layanan", "lacak"]
 };
-var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar"];
+var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "papan"];
 var RETAIL = {
   "DTF Logo": { s: "10 x 15 cm", w: 15, l: 10, p: [6e3, 5500, 4500] },
   "DTF A": { s: "A5, 15 x 21 cm", w: 21, l: 15, p: [1e4, 9e3, 7e3] },
@@ -32215,7 +32215,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -32666,9 +32666,14 @@ var DAY2 = 864e5;
 var CONFIRMED2 = ["antrian", "produksi", "curing"];
 var PENDING2 = ["cek", "revisi", "bayar"];
 var chainOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
+var slotKey = (j) => j.slot_at ?? j.created_at;
+var isRunning = (j) => j.status === "produksi" || j.status === "curing";
+function queueOrder(jobs) {
+  return jobs.filter((j) => CONFIRMED2.includes(j.status) || PENDING2.includes(j.status)).sort((a, b) => Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
+}
 function plan(jobs, now2, cfg) {
-  const confirmed = jobs.filter((j) => CONFIRMED2.includes(j.status)).sort((a, b) => Number(b.status !== "antrian") - Number(a.status !== "antrian") || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
-  const pending = jobs.filter((j) => PENDING2.includes(j.status) && (j.paid || now2 - j.created_at < cfg.holdMin * 6e4)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
+  const confirmed = queueOrder(jobs);
+  const pending = [];
   const cursor = { dtf: now2, subp: now2, cal: now2 };
   const slots = [];
   const last = /* @__PURE__ */ new Map();
@@ -32683,7 +32688,7 @@ function plan(jobs, now2, cfg) {
       const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm2, cfg.cal)) : addWorkSeconds(start, meter * norm2 * 100 / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && PENDING2.includes(j.status) });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && !j.termin });
     }
     last.set(j.id, previous);
   }
@@ -32742,6 +32747,88 @@ var showTime = (ms, cal) => {
   const s = new Date(ms + cal.offsetMin * 6e4).toISOString();
   return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16).replace(":", ".")}`;
 };
+var RUNNING = ["produksi", "curing"];
+var dueOf = (j, cal) => j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal);
+var finishOf = (j, last, cfg) => addWorkSeconds(last.get(j.id), (j.service === "dtf" ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+function suggestShifts(jobs, now2, cfg, limit = 5) {
+  const base = plan(jobs, now2, cfg);
+  const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
+  const finish0 = new Map(queue.map((j) => [j.id, finishOf(j, base.last, cfg)]));
+  const late = queue.filter((j) => finish0.get(j.id) > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
+  const out = [];
+  for (const L of late.slice(0, limit)) {
+    const idx = queue.findIndex((j) => j.id === L.id);
+    for (let p = idx - 1; p >= 0; p--) {
+      const K = queue[p];
+      if (K.priority > L.priority) break;
+      const trial = jobs.map((j) => j.id === L.id ? { ...j, slot_at: slotKey(K) - 1 } : j);
+      const t = plan(trial, now2, cfg);
+      const fin = (j) => finishOf(j, t.last, cfg);
+      if (fin(L) > dueOf(L, cfg.cal)) continue;
+      const harmed = queue.some((j) => j.id !== L.id && finish0.get(j.id) <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
+      if (harmed) continue;
+      out.push({
+        id: L.id,
+        order_no: L.order_no,
+        meter: L.rework_m ?? L.meter,
+        due: dueOf(L, cfg.cal),
+        before: K.id,
+        before_no: K.order_no,
+        finish_now: finish0.get(L.id),
+        finish_after: fin(L),
+        moved: queue.slice(p, idx).map((j) => ({ id: j.id, order_no: j.order_no, meter: j.rework_m ?? j.meter, due: dueOf(j, cfg.cal), finish_now: finish0.get(j.id), finish_after: fin(j) }))
+      });
+      break;
+    }
+  }
+  return out;
+}
+function board(jobs, now2, cfg, count = 7) {
+  const { slots, last } = plan(jobs, now2, cfg);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  const round = (n) => Math.round(n * 10) / 10;
+  const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
+  const out = [];
+  for (const m of MACHINE_LIST) {
+    const norm2 = cfg.norms[m];
+    if (!norm2) continue;
+    const perMeter = norm2 * 100 / cfg.pct;
+    let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
+    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
+      const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
+      if (!seconds) continue;
+      n++;
+      const capacity = seconds / perMeter;
+      const isToday = start <= now2;
+      const segs = [];
+      let doneM = 0;
+      let booked = 0;
+      if (isToday) {
+        doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
+        if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
+      }
+      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
+        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY2), cfg.cal) / perMeter;
+        if (meter < 0.05) continue;
+        const j = byId.get(sl.id);
+        const kind = RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        booked += meter;
+      }
+      let free = capacity - doneM - booked;
+      let lost = 0;
+      if (isToday) {
+        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked));
+        lost = free - fr;
+        free = fr;
+      }
+      if (free > 0.05) segs.push({ kind: "free", meter: round(free) });
+      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost) });
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
+    }
+  }
+  return out;
+}
 
 // src/routes/capacity.ts
 function planConfig(raw2) {
@@ -32758,10 +32845,11 @@ function planConfig(raw2) {
 async function activeJobs(db) {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
+       o.deadline, o.customer_name, o.slot_at, o.pay_term,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
   ).bind(now() - 864e5).all();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
+  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total, termin: r.pay_term === "termin" }));
 }
 async function evaluate(db, raw2, service, meter, deadline) {
   const cfg = planConfig(raw2);
@@ -32841,6 +32929,26 @@ capacityRoutes.post("/overtime", async (c) => {
   });
   return c.json({ ok: true });
 });
+capacityRoutes.post("/shift", async (c) => {
+  await allow(c, ["cs", "spv"], "papan");
+  const b = await readJson(c);
+  const id = Number(b.order_id), before = Number(b.before_id);
+  if (!Number.isInteger(id) || !Number.isInteger(before)) throw bad("Usulan tidak valid");
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    const raw2 = await loadSettings(db), cfg = planConfig(raw2);
+    const jobs = await activeJobs(db);
+    const hit = suggestShifts(jobs, now(), cfg, 50).find((s) => s.id === id && s.before === before);
+    if (!hit) throw conflict("Usulan sudah tidak berlaku. Muat ulang papan kapasitas.");
+    const K = jobs.find((j) => j.id === before);
+    await db.prepare("UPDATE orders SET slot_at = ? WHERE id = ?").bind((K.slot_at ?? K.created_at) - 1, id).run();
+    const cal = cfg.cal;
+    const reason = `${hit.order_no} (${hit.meter} m, batas ${showTime(hit.due, cal)}) dimajukan di depan ${hit.moved.map((m) => `${m.order_no} (${m.meter} m, batas ${showTime(m.due, cal)})`).join(", ")}. Selesai ${showTime(hit.finish_now, cal)} menjadi ${showTime(hit.finish_after, cal)}`;
+    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Geser Slot', ?, NULL, 0, ?, ?)").bind(hit.order_no, reason, u.code, now()).run();
+    await audit(db, u.id, "slot_shifted", "order", id, { before });
+  });
+  return c.json({ ok: true });
+});
 
 // src/routes/orders.ts
 var orderRoutes = new Hono3();
@@ -32857,8 +32965,8 @@ async function withOrder(c, id, fn) {
 }
 var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
 async function release(db, orderId) {
-  const o = await db.prepare("SELECT status, total FROM orders WHERE id = ?").bind(orderId).first();
-  if (o.status !== "bayar" || await paidOf(db, orderId) < o.total) return false;
+  const o = await db.prepare("SELECT status, total, pay_term FROM orders WHERE id = ?").bind(orderId).first();
+  if (o.status !== "bayar" || o.pay_term !== "termin" && await paidOf(db, orderId) < o.total) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -32880,6 +32988,10 @@ orderRoutes.post("/", async (c) => {
   const deadline = optStr(b, "deadline", 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
   const method = b.paid_method == null ? null : oneOf(b, "paid_method", METHODS2);
+  const termin = b.pay_term === "termin";
+  const terminDays = termin ? Number(b.termin_days) : null;
+  if (termin && (u.role === "store" || !Number.isInteger(terminDays) || terminDays < 1 || terminDays > 120)) throw bad("Termin 1 sampai 120 hari, hanya diinput CS");
+  if (termin && method) throw bad("Order termin tidak dicatat lunas saat input");
   const result = await c.env.DB.tx(async (db) => {
     const dup = await db.prepare("SELECT id, order_no, track_code FROM orders WHERE request_key = ?").bind(requestKey).first();
     if (dup) return { ...dup, duplicate: true };
@@ -32924,7 +33036,7 @@ orderRoutes.post("/", async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?)`
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku, pay_term, termin_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?,?,?)`
     ).bind(
       "TMP-" + track,
       track,
@@ -32946,7 +33058,9 @@ orderRoutes.post("/", async (c) => {
       u.code,
       t,
       requestKey,
-      fabric
+      fabric,
+      termin ? "termin" : null,
+      terminDays
     ).run();
     const id = r.meta.last_row_id;
     const ymd = localDay(t).slice(2).replace(/-/g, "");
@@ -32997,8 +33111,22 @@ orderRoutes.post("/:id/reject", async (c) => {
     return { ok: true, paid: await paidOf(db, o.id) };
   }));
 });
+orderRoutes.post("/:id/termin", async (c) => {
+  await allow(c, ["cs", "spv"], "bayar");
+  const b = await readJson(c);
+  const days2 = reqNum(b, "days", 0);
+  if (!Number.isInteger(days2) || days2 < 1 || days2 > 120) throw bad("Termin 1 sampai 120 hari");
+  return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
+    if (["selesai", "ditolak"].includes(o.status)) throw conflict("Order sudah " + o.status);
+    if (await paidOf(db, o.id) >= o.total) throw conflict("Order sudah lunas");
+    await db.prepare("UPDATE orders SET pay_term = 'termin', termin_days = ? WHERE id = ?").bind(days2, o.id).run();
+    const released = await release(db, o.id);
+    await audit(db, c.get("user").id, "termin_set", "order", o.id, { days: days2 });
+    return { ok: true, released };
+  }));
+});
 orderRoutes.post("/:id/payments", async (c) => {
-  await allow(c, ["cs", "store"]);
+  await allow(c, ["cs", "store", "fat"]);
   const b = await readJson(c);
   const amount2 = reqNum(b, "amount", 0);
   if (!Number.isInteger(amount2)) throw bad("Nominal rupiah harus bilangan bulat");
@@ -33028,7 +33156,7 @@ orderRoutes.post("/:id/start", async (c) => {
   await allow(c, ["op", "spv"], "produksi");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (o.status !== "antrian") throw conflict("Order tidak berada di antrian");
-    if (await paidOf(db, o.id) < o.total) throw conflict("Order belum lunas");
+    if (o.pay_term !== "termin" && await paidOf(db, o.id) < o.total) throw conflict("Order belum lunas");
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
     if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
@@ -33430,7 +33558,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 11,
+    api: 12,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -33484,6 +33612,9 @@ stateRoutes.get("/", async (c) => {
       process: o.process,
       receiver: o.receiver,
       fabric: o.fabric_sku,
+      payTerm: o.pay_term,
+      terminDays: o.termin_days,
+      slotAt: o.slot_at,
       createdBy: o.created_by,
       created: o.created_at,
       approved: o.approved_at,
@@ -33491,7 +33622,7 @@ stateRoutes.get("/", async (c) => {
       pay: byOrder.get(o.id) ?? []
     }));
   }
-  if (has("input", "dashboard", "produksi")) {
+  if (has("input", "dashboard", "produksi", "papan")) {
     const cfg = planConfig(raw2), jobs = await activeJobs(db), t = now();
     out.capacity = {
       days: days(jobs, t, cfg),
@@ -33499,6 +33630,10 @@ stateRoutes.get("/", async (c) => {
       slaDue: slaDue(t, cfg.cal),
       overtime: overtimeOf(raw2).filter((o) => o.day >= out.today)
     };
+    if (has("papan")) {
+      Object.assign(out.capacity, { board: board(jobs, t, cfg), suggest: suggestShifts(jobs, t, cfg) });
+      out.shifts = (await db.prepare("SELECT id, order_no AS id_order, reason, by_user AS by, at FROM logs WHERE type = 'Geser Slot' ORDER BY id DESC LIMIT 30").all()).results;
+    }
   }
   out.workBlocks = raw2.work_blocks || WORK_BLOCKS_DEFAULT;
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
@@ -33522,7 +33657,7 @@ stateRoutes.get("/", async (c) => {
     out.fabrics = candidates(plan2.skus, "cal", null).map((code) => ({ code, name: plan2.skus.find((k) => k.code === code).name, free: freeOf([code], plan2.lots, plan2.booked) }));
   }
   if (has("loss", "dashboard", "laporan")) {
-    out.loss = (await db.prepare('SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs ORDER BY id DESC LIMIT 300').all()).results;
+    out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }
   if (has("qc", "produksi")) {
     const rows = await db.prepare("SELECT * FROM qc_reports ORDER BY id DESC LIMIT 60").all();

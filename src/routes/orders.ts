@@ -30,8 +30,8 @@ const paidOf = async (db: Db, orderId: number) =>
 
 /** Order masuk antrian cetak hanya bila file sudah layak (status bayar) dan lunas. */
 async function release(db: Db, orderId: number): Promise<boolean> {
-  const o = await db.prepare('SELECT status, total FROM orders WHERE id = ?').bind(orderId).first<any>();
-  if (o.status !== 'bayar' || (await paidOf(db, orderId)) < o.total) return false;
+  const o = await db.prepare('SELECT status, total, pay_term FROM orders WHERE id = ?').bind(orderId).first<any>();
+  if (o.status !== 'bayar' || (o.pay_term !== 'termin' && (await paidOf(db, orderId)) < o.total)) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -56,6 +56,11 @@ orderRoutes.post('/', async (c) => {
   const deadline = optStr(b, 'deadline', 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad('Format deadline tidak valid');
   const method = b.paid_method == null ? null : oneOf(b, 'paid_method', METHODS);
+  // Termin (PKS): hanya CS; lunas dicatat kemudian saat FAT menerima pembayaran.
+  const termin = b.pay_term === 'termin';
+  const terminDays = termin ? Number(b.termin_days) : null;
+  if (termin && (u.role === 'store' || !Number.isInteger(terminDays) || terminDays! < 1 || terminDays! > 120)) throw bad('Termin 1 sampai 120 hari, hanya diinput CS');
+  if (termin && method) throw bad('Order termin tidak dicatat lunas saat input');
 
   const result = await c.env.DB.tx(async (db) => {
     const dup = await db.prepare('SELECT id, order_no, track_code FROM orders WHERE request_key = ?').bind(requestKey).first<any>();
@@ -101,9 +106,9 @@ orderRoutes.post('/', async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?)`,
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku, pay_term, termin_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?,?,?)`,
     ).bind('TMP-' + track, track, type, svc, customerId, name, wa, source, source === 'Toko' ? (u.store || optStr(b, 'store', 100) || 'Toko') : null,
-      JSON.stringify(items), meterOf(items), total, fileRef, fileKey, deadline, optStr(b, 'note', 500), svc === 'dtf' ? 'dtf' : 'subp', u.code, t, requestKey, fabric).run();
+      JSON.stringify(items), meterOf(items), total, fileRef, fileKey, deadline, optStr(b, 'note', 500), svc === 'dtf' ? 'dtf' : 'subp', u.code, t, requestKey, fabric, termin ? 'termin' : null, terminDays).run();
     const id = r.meta.last_row_id;
     const ymd = localDay(t).slice(2).replace(/-/g, '');
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, '0')}`;
@@ -159,9 +164,25 @@ orderRoutes.post('/:id/reject', async (c) => {
   }));
 });
 
-// ---- Pembayaran diterima: dicatat CS atau Store Head, tanpa verifikasi FAT ----
+// ---- Termin (PKS): order boleh berjalan tanpa lunas; pelunasan dicatat kemudian ----
+orderRoutes.post('/:id/termin', async (c) => {
+  await allow(c, ['cs', 'spv'], 'bayar');
+  const b = await readJson(c);
+  const days = reqNum(b, 'days', 0);
+  if (!Number.isInteger(days) || days < 1 || days > 120) throw bad('Termin 1 sampai 120 hari');
+  return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
+    if (['selesai', 'ditolak'].includes(o.status)) throw conflict('Order sudah ' + o.status);
+    if ((await paidOf(db, o.id)) >= o.total) throw conflict('Order sudah lunas');
+    await db.prepare("UPDATE orders SET pay_term = 'termin', termin_days = ? WHERE id = ?").bind(days, o.id).run();
+    const released = await release(db, o.id);
+    await audit(db, c.get('user').id, 'termin_set', 'order', o.id, { days });
+    return { ok: true, released };
+  }));
+});
+
+// ---- Pembayaran diterima: dicatat CS, Store Head, atau FAT ----
 orderRoutes.post('/:id/payments', async (c) => {
-  await allow(c, ['cs', 'store']);
+  await allow(c, ['cs', 'store', 'fat']);
   const b = await readJson(c);
   const amount = reqNum(b, 'amount', 0);
   if (!Number.isInteger(amount)) throw bad('Nominal rupiah harus bilangan bulat');
@@ -194,7 +215,7 @@ orderRoutes.post('/:id/start', async (c) => {
   await allow(c, ['op', 'spv'], 'produksi');
   return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
     if (o.status !== 'antrian') throw conflict('Order tidak berada di antrian');
-    if ((await paidOf(db, o.id)) < o.total) throw conflict('Order belum lunas');
+    if (o.pay_term !== 'termin' && (await paidOf(db, o.id)) < o.total) throw conflict('Order belum lunas');
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare('SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1').bind(o.stage, day).first<{ status: string }>();
     if (qc?.status !== 'siap') throw conflict('QC pagi mesin ini belum disetujui leader');

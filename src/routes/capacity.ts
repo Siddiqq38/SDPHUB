@@ -1,14 +1,14 @@
 // Cek kapasitas sebelum menerima order, loss sales karena penuh, dan lembur.
 import { Hono } from 'hono';
 import {
-  allow, audit, authn, bad, calendarOf, loadSettings, now, numericSettings, optStr, overtimeOf, readJson, reqStr, oneOf, rule, type AppEnv,
+  allow, audit, authn, bad, calendarOf, conflict, loadSettings, now, numericSettings, optStr, overtimeOf, readJson, reqStr, oneOf, rule, type AppEnv,
 } from '../core.ts';
 import type { Db } from '../db.ts';
 import { DEADLINE_RE, buildItems, meterOf, totalOf } from '../domain.ts';
 import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
-import { deadlineTime, readyFor, showTime, slaDue, suggestDeadline, type Job, type PlanConfig } from '../lib/capacity.ts';
+import { deadlineTime, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
 
 export function planConfig(raw: Record<string, string>): PlanConfig {
   const s = numericSettings(raw);
@@ -23,10 +23,11 @@ export function planConfig(raw: Record<string, string>): PlanConfig {
 export async function activeJobs(db: Db): Promise<Job[]> {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
+       o.deadline, o.customer_name, o.slot_at, o.pay_term,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`,
   ).bind(now() - 864e5).all<any>();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
+  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total, termin: r.pay_term === 'termin' }));
 }
 
 /** Bandingkan waktu selesai order baru dengan deadline (atau SLA standar bila kosong). */
@@ -110,6 +111,28 @@ capacityRoutes.post('/overtime', async (c) => {
     }
     await db.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind('overtime', JSON.stringify(list)).run();
     await audit(db, u.id, b.remove === true ? 'overtime_removed' : 'overtime_added', 'settings', day, b);
+  });
+  return c.json({ ok: true });
+});
+
+// Geser slot: CS menyetujui usulan sistem; SPV mendapat catatan untuk dimintai pertanggungjawaban.
+capacityRoutes.post('/shift', async (c) => {
+  await allow(c, ['cs', 'spv'], 'papan');
+  const b = await readJson(c);
+  const id = Number(b.order_id), before = Number(b.before_id);
+  if (!Number.isInteger(id) || !Number.isInteger(before)) throw bad('Usulan tidak valid');
+  const u = c.get('user');
+  await c.env.DB.tx(async (db) => {
+    const raw = await loadSettings(db), cfg = planConfig(raw);
+    const jobs = await activeJobs(db);
+    const hit = suggestShifts(jobs, now(), cfg, 50).find((s) => s.id === id && s.before === before);
+    if (!hit) throw conflict('Usulan sudah tidak berlaku. Muat ulang papan kapasitas.');
+    const K = jobs.find((j) => j.id === before)!;
+    await db.prepare('UPDATE orders SET slot_at = ? WHERE id = ?').bind((K.slot_at ?? K.created_at) - 1, id).run();
+    const cal = cfg.cal;
+    const reason = `${hit.order_no} (${hit.meter} m, batas ${showTime(hit.due, cal)}) dimajukan di depan ${hit.moved.map((m) => `${m.order_no} (${m.meter} m, batas ${showTime(m.due, cal)})`).join(', ')}. Selesai ${showTime(hit.finish_now, cal)} menjadi ${showTime(hit.finish_after, cal)}`;
+    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Geser Slot', ?, NULL, 0, ?, ?)").bind(hit.order_no, reason, u.code, now()).run();
+    await audit(db, u.id, 'slot_shifted', 'order', id, { before });
   });
   return c.json({ ok: true });
 });
