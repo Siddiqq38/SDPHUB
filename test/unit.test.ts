@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { addWorkSeconds, effectiveSeconds, localDay } from '../src/lib/calendar.ts';
 import { hashPassword, passwordProblem, verifyPassword } from '../src/lib/auth.ts';
-import { MORNING, RETAIL, buildItems, filmCm, tier, totalOf, FILE_CHECKS, QC_CHECKS } from '../src/domain.ts';
+import { MORNING, RETAIL, buildItems, filmCm, tier, totalOf, FILE_CHECKS, QC_CHECKS, GRANTABLE } from '../src/domain.ts';
 
 const wita = (iso: string) => Date.parse(iso + '+08:00');
 const fmt = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
@@ -53,4 +53,9 @@ test('hash password: salt acak dan verifikasi', async () => {
   assert.equal(await verifyPassword('Rahasia12345', a.hash, a.salt, a.iter), true);
   assert.equal(await verifyPassword('rahasia12345', a.hash, a.salt, a.iter), false);
   assert.ok(passwordProblem('pendek1'));
+});
+
+test('setiap menu di server punya halaman di app.js (tidak ada halaman yang hilang)', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  for (const page of [...GRANTABLE, 'atur', 'pengguna', 'akses', 'data', 'akun', 'masuk']) assert.ok(app.includes('V.' + page + '='), 'halaman hilang: ' + page);
 });
