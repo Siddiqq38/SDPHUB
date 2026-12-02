@@ -32688,7 +32688,7 @@ function plan(jobs, now2, cfg) {
       const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm2, cfg.cal)) : addWorkSeconds(start, meter * norm2 * 100 / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && !j.termin });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
     }
     last.set(j.id, previous);
   }
@@ -32812,7 +32812,7 @@ function board(jobs, now2, cfg, count = 7) {
         if (meter < 0.05) continue;
         const j = byId.get(sl.id);
         const kind = RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
         booked += meter;
       }
       let free = capacity - doneM - booked;
@@ -32845,11 +32845,11 @@ function planConfig(raw2) {
 async function activeJobs(db) {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
-       o.deadline, o.customer_name, o.slot_at, o.pay_term,
+       o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
   ).bind(now() - 864e5).all();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total, termin: r.pay_term === "termin" }));
+  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
 }
 async function evaluate(db, raw2, service, meter, deadline) {
   const cfg = planConfig(raw2);
@@ -32965,8 +32965,8 @@ async function withOrder(c, id, fn) {
 }
 var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
 async function release(db, orderId) {
-  const o = await db.prepare("SELECT status, total, pay_term FROM orders WHERE id = ?").bind(orderId).first();
-  if (o.status !== "bayar" || o.pay_term !== "termin" && await paidOf(db, orderId) < o.total) return false;
+  const o = await db.prepare("SELECT status, total FROM orders WHERE id = ?").bind(orderId).first();
+  if (o.status !== "bayar" || await paidOf(db, orderId) < o.total) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -32987,11 +32987,7 @@ orderRoutes.post("/", async (c) => {
   const fileKey = optStr(b, "file_key", 200);
   const deadline = optStr(b, "deadline", 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
-  const method = b.paid_method == null ? null : oneOf(b, "paid_method", METHODS2);
-  const termin = b.pay_term === "termin";
-  const terminDays = termin ? Number(b.termin_days) : null;
-  if (termin && (u.role === "store" || !Number.isInteger(terminDays) || terminDays < 1 || terminDays > 120)) throw bad("Termin 1 sampai 120 hari, hanya diinput CS");
-  if (termin && method) throw bad("Order termin tidak dicatat lunas saat input");
+  if (b.paid_method != null || b.pay_term != null) throw bad("Pembayaran dikonfirmasi FAT setelah customer membayar, bukan saat input order");
   const result = await c.env.DB.tx(async (db) => {
     const dup = await db.prepare("SELECT id, order_no, track_code FROM orders WHERE request_key = ?").bind(requestKey).first();
     if (dup) return { ...dup, duplicate: true };
@@ -33023,7 +33019,7 @@ orderRoutes.post("/", async (c) => {
         wa = reqStr(b, "wa", 40);
         const n = await db.prepare("SELECT COUNT(*) n FROM customers WHERE code LIKE 'BR-%'").first();
         const code = `BR-${String(n.n + 1).padStart(4, "0")}`;
-        const r2 = await db.prepare("INSERT INTO customers (code, name, wa, source, status, created_at) VALUES (?,?,?, 'Customer baru', 'aktif', ?)").bind(code, name, wa, now()).run();
+        const r2 = await db.prepare("INSERT INTO customers (code, name, wa, source, status, kind, created_at) VALUES (?,?,?, 'Customer baru', 'aktif', 'B2B', ?)").bind(code, name, wa, now()).run();
         customerId = r2.meta.last_row_id;
       }
     } else {
@@ -33036,7 +33032,7 @@ orderRoutes.post("/", async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku, pay_term, termin_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?,?,?)`
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?)`
     ).bind(
       "TMP-" + track,
       track,
@@ -33058,15 +33054,12 @@ orderRoutes.post("/", async (c) => {
       u.code,
       t,
       requestKey,
-      fabric,
-      termin ? "termin" : null,
-      terminDays
+      fabric
     ).run();
     const id = r.meta.last_row_id;
     const ymd = localDay(t).slice(2).replace(/-/g, "");
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, "0")}`;
     await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(orderNo, id).run();
-    if (method) await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at) VALUES (?,?,?,?,?)").bind(id, total, method, u.code, t).run();
     await audit(db, u.id, "order_created", "order", id);
     return { id, order_no: orderNo, track_code: track, total };
   });
@@ -33111,22 +33104,8 @@ orderRoutes.post("/:id/reject", async (c) => {
     return { ok: true, paid: await paidOf(db, o.id) };
   }));
 });
-orderRoutes.post("/:id/termin", async (c) => {
-  await allow(c, ["cs", "spv"], "bayar");
-  const b = await readJson(c);
-  const days2 = reqNum(b, "days", 0);
-  if (!Number.isInteger(days2) || days2 < 1 || days2 > 120) throw bad("Termin 1 sampai 120 hari");
-  return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
-    if (["selesai", "ditolak"].includes(o.status)) throw conflict("Order sudah " + o.status);
-    if (await paidOf(db, o.id) >= o.total) throw conflict("Order sudah lunas");
-    await db.prepare("UPDATE orders SET pay_term = 'termin', termin_days = ? WHERE id = ?").bind(days2, o.id).run();
-    const released = await release(db, o.id);
-    await audit(db, c.get("user").id, "termin_set", "order", o.id, { days: days2 });
-    return { ok: true, released };
-  }));
-});
 orderRoutes.post("/:id/payments", async (c) => {
-  await allow(c, ["cs", "store", "fat"]);
+  await allow(c, ["fat"], "bayar");
   const b = await readJson(c);
   const amount2 = reqNum(b, "amount", 0);
   if (!Number.isInteger(amount2)) throw bad("Nominal rupiah harus bilangan bulat");
@@ -33156,7 +33135,7 @@ orderRoutes.post("/:id/start", async (c) => {
   await allow(c, ["op", "spv"], "produksi");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (o.status !== "antrian") throw conflict("Order tidak berada di antrian");
-    if (o.pay_term !== "termin" && await paidOf(db, o.id) < o.total) throw conflict("Order belum lunas");
+    if (await paidOf(db, o.id) < o.total) throw conflict("Order belum lunas");
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
     if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
@@ -33558,7 +33537,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 12,
+    api: 13,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -33612,8 +33591,6 @@ stateRoutes.get("/", async (c) => {
       process: o.process,
       receiver: o.receiver,
       fabric: o.fabric_sku,
-      payTerm: o.pay_term,
-      terminDays: o.termin_days,
       slotAt: o.slot_at,
       createdBy: o.created_by,
       created: o.created_at,

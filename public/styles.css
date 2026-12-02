@@ -85,6 +85,9 @@ a.stat{color:inherit;text-decoration:none;transition:border-color .15s,transform
 .caps{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
 .cap{display:flex;flex-direction:column;gap:4px;color:inherit;text-decoration:none}a.cap:hover{border-color:var(--brand)}.cap h3{margin:0}
 .chev{width:38px;height:38px;padding:0;display:grid;place-items:center;border-radius:8px;flex:none}.chev .i{transition:transform .15s}.chev.open .i{transform:rotate(180deg)}@media (prefers-reduced-motion:reduce){.chev .i{transition:none}}
+.combowrap{position:relative}.combo{position:absolute;left:0;right:0;top:100%;z-index:20;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;max-height:320px;overflow:auto;box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.combo button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;border:0;border-radius:0;background:none;padding:9px 12px;min-height:0}.combo button:hover,.combo button:focus-visible{background:var(--soft)}
+.time24{display:flex;align-items:center;gap:6px}
 .board{display:grid;gap:10px}.brow{display:grid;grid-template-columns:78px minmax(0,1fr) 64px;gap:10px;align-items:center}
 .bday{font-size:13.5px;font-weight:600}.bday small{display:block;font-weight:600;color:var(--brand-ink);font-size:11.5px}
 .bbar{display:flex;gap:3px;height:54px}

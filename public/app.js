@@ -159,7 +159,7 @@ const home=()=>{const p=HOME[role()],ok=allowed();return ok.includes(p)?p:ok[0];
 function goto(p){if(location.hash.slice(1)===p)render();else location.hash=p;}
 const meterOf=o=>o.reworkM||o.meter;
 const paidOf=o=>o.pay.reduce((a,p)=>a+p.amount,0);
-function payState(o){const v=paidOf(o);if(v>=o.total)return['Lunas','ok'];if(o.payTerm==='termin')return['Termin '+o.terminDays+' hari','warn'];if(v>0)return['DP / sebagian','warn'];return['Belum bayar','bad'];}
+function payState(o){const v=paidOf(o);if(v>=o.total)return['Lunas','ok'];if(v>0)return['DP / sebagian','warn'];return['Belum bayar','bad'];}
 const busy=o=>o.status==='produksi'||o.status==='curing';
 const svcTag=s=>h('span',{class:'tag '+s},s==='dtf'?'DTF':'Sublim');
 const typeTag=t=>h('span',{class:'tag'},t==='retail'?'Retail':'B2B Maklon');
@@ -297,23 +297,34 @@ V.layanan=()=>{const isDtf=tab==='dtf',pick=(k,t)=>h('button',{class:tab===k?'pr
  card(h('h2',{},'Tanya jawab'),faq('Bagaimana cara order?','Kirim chat ke CS atau datang ke toko. CS atau Store Head yang memasukkan order.'),faq('File apa yang diterima?','CDR, PDF, atau PNG transparan, ukuran sesuai order, font sudah di-outline, resolusi minimal 300 DPI.'),faq('Apakah SDP membuatkan desain?','Tidak. Customer mengirim file yang sudah siap cetak.'),faq('Sampai tahap apa pekerjaan sublim?','Sampai press ke kain. Potong dan jahit tidak termasuk.'))];};
 
 let newOrder=null;
+// Jam 24 jam (WITA) dengan dua pilihan, tidak bergantung pada pengaturan AM/PM perangkat. .value bernilai "HH:MM" atau kosong.
+function timeField(id){const two=n=>String(n).padStart(2,'0'),hh=h('select',{id:id+'-h','aria-label':'Jam',style:'width:78px'},h('option',{value:''},'--'),...Array.from({length:24},(_,i)=>h('option',{value:two(i)},two(i)))),
+ mm=h('select',{id:id+'-m','aria-label':'Menit',style:'width:78px'},h('option',{value:''},'--'),...Array.from({length:12},(_,i)=>h('option',{value:two(i*5)},two(i*5)))),
+ wrap=h('div',{id,class:'time24'},hh,h('span',{},':'),mm,h('span',{class:'muted small'},'WITA'));
+ hh.addEventListener('change',()=>{if(hh.value&&!mm.value)mm.value='00';if(!hh.value)mm.value='';});
+ Object.defineProperty(wrap,'value',{get:()=>hh.value&&mm.value?hh.value+':'+mm.value:'',set:v=>{const[a,b]=String(v||'').split(':');hh.value=a||'';mm.value=b||'';}});return wrap;}
 let capOpen=false;
 V.input=()=>{const mine=role()==='store',requestKey=uid();
- const type=h('select',{id:'type'},h('option',{value:'retail'},'Retail'),h('option',{value:'maklon'},'B2B Maklon')),svc=h('select',{id:'svc'},h('option',{value:'dtfr'},'DTF retail per ukuran'),h('option',{value:'dtfm'},'DTF maklon per meter'),h('option',{value:'sub'},'Sublim print + press'));
+ const type=h('select',{id:'type'},h('option',{value:'retail'},'Retail'),h('option',{value:'maklon'},'B2B / Maklon')),svc=h('select',{id:'svc'},h('option',{value:'dtfr'},'DTF retail per ukuran'),h('option',{value:'dtfm'},'DTF maklon per meter'),h('option',{value:'sub'},'Sublim print + press'));
  const src=h('select',{id:'src'},(mine?['Toko']:['WhatsApp','Datang langsung','Toko']).map(x=>h('option',{},x))),detail=h('div'),sum=h('div',{class:'total'},'Rp 0'),who=h('div');
  let picked=null;
- const cust=h('input',{id:'cust'}),wa=h('input',{id:'wa',inputmode:'tel'}),file=h('input',{id:'file',placeholder:'nama file atau tautan Drive'}),up=h('input',{id:'upload',type:'file'}),dl=h('input',{id:'dl',type:'date'}),dlh=h('input',{id:'dlh',type:'time'}),eta=h('div',{class:'eta',role:'status'}),note=h('input',{id:'note'});
- const find=h('input',{id:'find',placeholder:'Cari nama, ID customer, atau nomor'}),found=h('div',{class:'found'});
- const canPick=()=>type.value==='maklon'||S.api>=11;
- async function searchCustomer(ev){const q=find.value.trim();if(q.length<2)return toast('Ketik minimal 2 huruf atau angka.');const b=ev?.currentTarget;if(b){b.disabled=true;b.classList.add('wait');}
-  try{const rows=S.api>=11?(await api('POST','/api/customers/search',{q})).rows:(S.customers||[]).filter(c=>(c.name+' '+c.code).toLowerCase().includes(q.toLowerCase()));
-   const list=rows.filter(c=>c.status!=='ditolak').slice(0,10);
-   found.replaceChildren(...list.length?list.map(c=>h('button',{type:'button',onclick:()=>{picked=c;drawWho();}},c.code+' · '+c.name+(c.active===0?' (tidak aktif)':''))):[h('p',{class:'small muted'},'Tidak ditemukan. Isi nama dan nomor di bawah untuk customer baru.')]);
-  }catch(e){oops(e);}finally{if(b){b.disabled=false;b.classList.remove('wait');}}}
- find.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchCustomer();}});
- const drawWho=()=>{found.replaceChildren();if(!canPick())picked=null;
+ const cust=h('input',{id:'cust'}),wa=h('input',{id:'wa',inputmode:'tel'}),file=h('input',{id:'file',placeholder:'nama file atau tautan Drive'}),up=h('input',{id:'upload',type:'file'}),dl=h('input',{id:'dl',type:'date'}),dlh=timeField('dlh'),eta=h('div',{class:'eta',role:'status'}),note=h('input',{id:'note'});
+ const find=h('input',{id:'find',placeholder:'Ketik nama, ID, atau nomor HP',autocomplete:'off',role:'combobox','aria-expanded':'false','aria-controls':'combo-list'}),found=h('div',{class:'combo',id:'combo-list',role:'listbox',hidden:true});
+ const canPick=()=>type.value==='maklon';
+ let findNo=0,findTimer=0;
+ const showFound=on=>{found.hidden=!on;find.setAttribute('aria-expanded',on?'true':'false');};
+ async function loadFound(){const q=find.value.trim(),no=++findNo;
+  try{const rows=(await api('POST','/api/customers/search',{q,kind:'B2B'})).rows.filter(c=>c.status!=='ditolak').slice(0,10);if(no!==findNo)return;
+   found.replaceChildren(...rows.length?rows.map(c=>h('button',{type:'button',role:'option',onmousedown:e=>e.preventDefault(),onclick:()=>{picked=c;drawWho();}},h('b',{},c.name),h('span',{class:'small muted'},[c.code,c.wa||'tanpa nomor',c.city,c.active===0?'tidak aktif':''].filter(Boolean).join(' · ')))):[h('p',{class:'small muted',style:'padding:8px 12px;margin:0'},q?'Tidak ditemukan. Isi nama dan nomor di bawah untuk customer baru.':'Belum ada customer B2B terdaftar.')]);
+   showFound(true);}catch(e){if(no===findNo)found.replaceChildren(h('p',{class:'small',style:'padding:8px 12px;margin:0;color:var(--bad)'},e.message||'Gagal memuat customer.'));showFound(true);}}
+ find.addEventListener('input',()=>{clearTimeout(findTimer);findTimer=setTimeout(loadFound,220);});
+ find.addEventListener('focus',loadFound);
+ find.addEventListener('blur',()=>setTimeout(()=>showFound(false),150));
+ find.addEventListener('keydown',e=>{if(e.key==='Escape')showFound(false);if(e.key==='Enter'){e.preventDefault();const first=found.querySelector('button');if(first)first.click();}});
+ const drawWho=()=>{showFound(false);if(!canPick())picked=null;
   who.replaceChildren(...[picked?h('div',{class:'card notice ok'},h('b',{},picked.code+' · '+picked.name),h('div',{class:'small muted'},[picked.wa||'Nomor belum ada',picked.city].filter(Boolean).join(' · ')),h('button',{type:'button',onclick:()=>{picked=null;drawWho();}},'Ganti customer'))
-   :[canPick()?h('div',{class:'f'},lab('Customer terdaftar',find),h('div',{},h('button',{type:'button',onclick:searchCustomer},icon('search'),'Cari')))  :null,found,h('div',{class:'f'},lab(type.value==='maklon'?'Nama bisnis baru':'Nama customer',cust),lab('Nomor WhatsApp',wa)),type.value==='maklon'?h('p',{class:'small muted'},'Customer baru otomatis masuk database.'):null]].flat().filter(Boolean));};
+   :canPick()?[h('div',{class:'combowrap'},lab('Customer B2B terdaftar (pilih dari daftar atau ketik untuk mencari)',find),found),h('p',{class:'small muted'},'Belum terdaftar? Isi nama dan nomor WhatsApp di bawah, customer baru otomatis masuk database.'),h('div',{class:'f'},lab('Nama bisnis baru',cust),lab('Nomor WhatsApp',wa))]
+   :[h('div',{class:'f'},lab('Nama customer',cust),lab('Nomor telepon / WhatsApp',wa))]].flat().filter(Boolean));};
  const qtyInputs={};let meterInput,widthSel;
  const fabricSel=sel('Bahan kain',[['','Pilih kain'],...(S.fabrics||[]).map(k=>[k.code,k.code+' · '+k.name+' · bebas '+num(k.free)+' m'])],{id:'fabric',onchange:()=>stale()});
  // Pratinjau saja; harga resmi dihitung server.
@@ -338,25 +349,21 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
  const draw=()=>{if(svc.value==='dtfr')detail.replaceChildren(h('div',{class:'f'},Object.entries(RETAIL).map(([k,d])=>{qtyInputs[k]=h('input',{id:'q-'+k.replace(' ',''),type:'number',min:0,step:1,placeholder:'0',oninput:preview});return lab(k+', '+d.s+' (pcs)',qtyInputs[k]);})));
   else{meterInput=h('input',{id:'meter',type:'number',min:0,step:'0.01',oninput:preview});widthSel=h('select',{id:'width',onchange:preview},WIDTHS.map(([k,t])=>h('option',{value:k},t)));detail.replaceChildren(h('div',{class:'f'},lab('Panjang (meter)',meterInput),svc.value==='sub'?lab('Lebar kain',widthSel):null,svc.value==='sub'&&S.api>=6&&S.fabrics?.length?lab('Bahan kain',fabricSel):null));}sum.textContent='Rp 0';stale();};
  svc.addEventListener('change',draw);type.addEventListener('change',()=>{svc.value=type.value==='retail'?'dtfr':'dtfm';draw();drawWho();});draw();drawWho();
- const termin=h('input',{type:'checkbox',id:'termin'}),tdays=h('input',{type:'number',min:1,max:120,value:30,id:'tdays','aria-label':'Hari termin',style:'width:90px'}),paid=h('input',{type:'checkbox',id:'paid'}),method=sel('Metode bayar',['Transfer','QRIS','Tunai'].map(x=>[x,x]),{id:'method',style:'width:auto'});
  const send=ev=>act(ev,async()=>{
   if(!file.value.trim()&&!up.files.length)throw new Error('Isi nama file / tautan, atau unggah berkas.');
   if(dlh.value&&!dl.value)throw new Error('Isi tanggal deadline untuk jam tersebut.');
   if(svc.value==='sub'&&S.api>=6&&S.fabrics?.length&&!fabricSel.value)throw new Error('Pilih bahan kain.');
-  if(termin.checked&&paid.checked)throw new Error('Pilih salah satu: pembayaran lunas atau termin.');
-  if(termin.checked&&!(Number.isInteger(Number(tdays.value))&&Number(tdays.value)>=1&&Number(tdays.value)<=120))throw new Error('Isi termin 1 sampai 120 hari.');
   const body={request_key:requestKey,type:type.value,service:svc.value,source:src.value,deadline:deadlineValue()||undefined,note:note.value||undefined,
    ...(picked?{customer_code:picked.code}:{name:cust.value,wa:wa.value}),
-   ...sizeBody(),
-   paid_method:paid.checked?method.value:undefined,...(termin.checked?{pay_term:'termin',termin_days:Number(tdays.value)}:{})};
+   ...sizeBody()};
   if(up.files.length)body.file_key=await upload('artwork',up.files[0]);
   body.file_ref=file.value.trim()||up.files[0].name;
   let r;try{r=await api('POST','/api/orders',body);}catch(e){if(e.status===409&&/Kapasitas/.test(e.message))check();throw e;}newOrder=r.id;location.hash=mine?'toko':'cs';return r;},r=>'Order '+r.order_no+' dikirim ke Operator untuk cek file.');
  return[h('h1',{},'Input order'),h('p',{class:'muted'},(mine?'Masukkan order customer yang datang ke toko.':'Terima file (CDR, PDF, PNG transparan), ukuran, dan qty dari chat atau customer yang datang.')+' Operator akan memeriksa file.'),
- card(h('div',{class:'f'},lab('Jenis customer',type),lab('Sumber order',src),lab('Layanan',svc),lab('Nama file / tautan Drive',file),lab('Unggah berkas (opsional, maks '+(SHEETS?8:50)+' MB)',up),lab('Tanggal deadline',dl),S.api>=2?lab('Jam deadline (WITA)',dlh):null,lab('Catatan',note))),
+ card(h('div',{class:'f'},lab('Sales Type',type),lab('Sumber order',src),lab('Layanan',svc),lab('Nama file / tautan Drive',file),lab('Unggah berkas (opsional, maks '+(SHEETS?8:50)+' MB)',up),lab('Tanggal deadline',dl),S.api>=2?lab('Jam deadline (24 jam)',dlh):null,lab('Catatan',note))),
  hasCap()?(()=>{const body=capTable('all'),btn=h('button',{type:'button',class:'chev'+(capOpen?' open':''),'aria-expanded':capOpen?'true':'false','aria-label':'Buka atau tutup kapasitas tersedia',onclick:()=>{capOpen=!capOpen;body.hidden=!capOpen;btn.classList.toggle('open',capOpen);btn.setAttribute('aria-expanded',capOpen?'true':'false');}},icon('chev'));body.hidden=!capOpen;return card(h('div',{style:'display:flex;align-items:center;justify-content:space-between;gap:12px'},h('h2',{style:'margin:0'},'Kapasitas tersedia 7 hari kerja'),btn),body);})():null,
  card(h('h2',{},'Customer'),who),
- card(h('h2',{},'Rincian'),detail,h('div',{class:'mt'},sum),hasCap()?h('div',{class:'mt'},h('button',{onclick:check},icon('search'),'Cek kapasitas')):null,eta,h('div',{class:'row mt'},h('label',{class:'row'},paid,'Pembayaran lunas sudah diterima'),method),S.api>=12&&!mine?h('div',{class:'row mt'},h('label',{class:'row'},termin,'Customer PKS: termin'),tdays,h('span',{class:'muted small'},'hari. Boleh diproses tanpa lunas; pelunasan dicatat FAT nanti.')):null,h('div',{class:'mt'},h('button',{class:'pri',onclick:send},'Simpan dan kirim ke Operator')))];};
+ card(h('h2',{},'Rincian'),detail,h('div',{class:'mt'},sum),hasCap()?h('div',{class:'mt'},h('button',{onclick:check},icon('search'),'Cek kapasitas')):null,eta,h('p',{class:'small muted mt'},'Semua order wajib lunas sebelum dicetak. Setelah customer membayar, FAT memverifikasi dan menekan Konfirmasi lunas di menu Pembayaran.'),h('div',{class:'mt'},h('button',{class:'pri',onclick:send},'Simpan dan kirim ke Operator')))];};
 
 V.toko=()=>{const list=S.orders.filter(o=>role()==='store'?o.createdBy===me.code:o.source==='Toko').slice().reverse();
  return[h('h1',{},'Order toko saya'),h('p',{class:'muted'},'Status order yang dimasukkan dari toko.'),card(table([['Order',o=>h('span',{},o.id,h('br'),h('span',{class:'small muted'},o.customer))],['Rincian',itemsText],['Total',o=>money(o.total)],['Status',stTag],['Bayar',payTag],['Resi',resiBox]],list,'Belum ada order dari toko.'))];};
@@ -646,7 +653,7 @@ V.cs=()=>{const list=S.orders.filter(o=>['cek','revisi','bayar'].includes(o.stat
  let body;
  if(o.status==='cek')body=h('span',{class:'tag warn'},'Menunggu Operator memeriksa file');
  else if(o.status==='revisi')body=[h('button',{onclick:()=>copy('Halo '+o.customer+', file order '+o.id+' belum layak cetak: '+o.issue+'. Mohon kirim file revisi.','Pesan revisi disalin.')},'Salin permintaan revisi'),next,nextUp,h('button',{class:'pri',onclick:ev=>act(ev,async()=>{if(!next.value.trim()&&!nextUp.files.length)throw new Error('Isi atau unggah file revisi dari customer.');const key=nextUp.files.length?await upload('artwork',nextUp.files[0]):undefined;return api('POST',`/api/orders/${o.dbId}/revise`,{file_ref:next.value.trim()||nextUp.files[0].name,file_key:key});},'File revisi dikirim ke Operator.')},'Kirim ulang ke Operator')];
- else body=[h('button',{onclick:()=>copy(billText(o),'Pesan tagihan disalin.')},'Salin pesan tagihan'),h('a',{class:'btn pri',href:'#bayar'},'Catat pembayaran')];
+ else body=[h('button',{onclick:()=>copy(billText(o),'Pesan tagihan disalin.')},'Salin pesan tagihan'),h('span',{class:'tag warn'},'Menunggu verifikasi dan konfirmasi lunas FAT')];
  return card(h('div',{class:'row'},h('h3',{},o.id+' · '+o.customer),svcTag(o.service),typeTag(o.type),stTag(o),payTag(o)),h('p',{},itemsText(o),h('br'),'Sumber '+o.source+' · '+o.wa+' · File: ',fileView(o),h('br'),num(meterOf(o))+' m · Total '+money(o.total)+(o.deadline?' · Deadline '+dlText(o.deadline):'')+(o.note?' · '+o.note:''),' ',lateTag(o),' ',holdTag(o)),resiBox(o),o.status==='revisi'?h('p',{class:'small',style:'color:var(--bad)'},'Catatan Operator: '+o.issue):null,acting?h('div',{class:'row'},body,why,reject):null);}):card(h('p',{},'Tidak ada order yang menunggu CS.'))];};
 
 V.cekfile=()=>{const list=S.orders.filter(o=>o.status==='cek'),acting=is('op','spv');
@@ -724,50 +731,15 @@ V.qc=()=>{const wait=S.orders.filter(o=>o.status==='qc'),pack=S.orders.filter(o=
 
 V.serah=()=>[h('h1',{},'Serah terima'),card(table([['Order',o=>o.id+' · '+o.customer],['Ambil di',o=>o.store==='-'?'Workshop SDP':o.store],['Layanan',o=>svcTag(o.service)],['Bayar',payTag],['Penerima',o=>{if(!is('cs','spv','gudang'))return'-';const n=h('input',{placeholder:'Nama penerima','aria-label':'Nama penerima'});return h('div',{class:'row'},n,h('button',{class:'pri',onclick:ev=>{if(!n.value.trim())return toast('Isi nama penerima.');act(ev,()=>api('POST',`/api/orders/${o.dbId}/handover`,{receiver:n.value}),'Diserahkan. Order selesai.');}},'Serahkan'));}]],S.orders.filter(o=>o.status==='siap'),'Belum ada hasil siap diambil'))];
 
-V.bayar=()=>{const record=is('cs','store','fat'),open=live().filter(o=>paidOf(o)<o.total),requestKey=uid();
- const which=sel('Order',open.map(o=>[o.dbId,o.id+' · '+o.customer+' · sisa '+money(o.total-paidOf(o))])),amt=h('input',{type:'number',placeholder:'Nominal Rp','aria-label':'Nominal'}),met=sel('Metode',['Transfer','QRIS','Tunai'].map(x=>[x,x]));
- const tDays=h('input',{type:'number',min:1,max:120,value:30,'aria-label':'Hari termin',style:'width:110px'}),tWhich=sel('Order',open.filter(o=>o.payTerm!=='termin').map(o=>[o.dbId,o.id+' · '+o.customer+' · '+money(o.total)])),owed=live().filter(o=>o.payTerm==='termin'&&paidOf(o)<o.total).sort((a,b)=>(a.created+a.terminDays*864e5)-(b.created+b.terminDays*864e5));
- const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid()}),'Pelunasan dicatat. Order lunas.');
- const terminCard=S.api>=12&&is('cs','spv')&&tWhich.options.length?card(h('h2',{},'Tetapkan termin (PKS)'),h('p',{class:'small muted'},'Customer PKS boleh diproses tanpa lunas. Pelunasan dicatat nanti saat uang diterima.'),h('div',{class:'row'},tWhich,tDays,h('span',{class:'muted'},'hari'),h('button',{onclick:ev=>{const d=Number(tDays.value);if(!(Number.isInteger(d)&&d>=1&&d<=120))return toast('Isi termin 1 sampai 120 hari.');act(ev,()=>api('POST',`/api/orders/${tWhich.value}/termin`,{days:d}),r=>r.released?'Termin ditetapkan. Order masuk antrian cetak.':'Termin ditetapkan.');}},'Jadikan termin'))):null;
- const owedCard=owed.length?card(h('h2',{},'Piutang termin'),table([['Order',o=>o.id+' · '+o.customer],['Sisa',o=>money(o.total-paidOf(o))],['Jatuh tempo',o=>{const due=o.created+o.terminDays*864e5;return h('span',{class:'tag '+(Date.now()>due?'bad':'warn')},dt(due).replace(' WITA',''));}],['Aksi',o=>record?h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Tandai lunas'):'']],owed)):null;
+V.bayar=()=>{const record=is('fat'),open=live().filter(o=>paidOf(o)<o.total);
+ const met=sel('Metode pembayaran',['Transfer','QRIS','Tunai'].map(x=>[x,x]),{style:'width:auto'});
+ const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid()}),r=>r.released?'Lunas dikonfirmasi. Order masuk antrian cetak.':'Lunas dikonfirmasi. Order menunggu Operator memeriksa file.');
  const all=S.orders.flatMap(o=>o.pay.map(p=>({o,p}))).sort((a,b)=>b.p.at-a.p.at).slice(0,100);
- return[h('h1',{},'Pembayaran'),h('p',{class:'muted'},'Order wajib lunas sebelum diproses, kecuali customer PKS yang diberi termin. CS, Store Head, atau FAT mencatat pembayaran yang sudah diterima.'),
- record&&open.length?card(h('h2',{},'Catat pembayaran diterima'),h('div',{class:'row'},which,amt,met,h('button',{class:'pri',onclick:ev=>{const n=Number(amt.value);if(!(Number.isInteger(n)&&n>0))return toast('Isi nominal rupiah lebih dari 0.');act(ev,()=>api('POST',`/api/orders/${which.value}/payments`,{amount:n,method:met.value,request_key:requestKey}),r=>r.released?'Lunas. Order masuk antrian cetak.':'Pembayaran dicatat.');}},'Catat'))):null,terminCard,owedCard,
- card(h('h2',{},'Status per order'),table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Dibayar',o=>money(paidOf(o))],['Sisa',o=>money(o.total-paidOf(o))],['Status',payTag],['Aksi',o=>record&&o.status!=='ditolak'&&paidOf(o)<o.total?h('button',{onclick:ev=>settle(o,ev)},'Tandai lunas'):''],['Resi',o=>h('button',{onclick:()=>copy(resiText(o),'Pesan resi disalin.')},'Salin resi '+o.track)]],live().slice().reverse())),
- card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],['Dicatat oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
-
-// ---------- Papan kapasitas: kotak per hari, usulan geser, dan catatan untuk SPV ----------
-let papanM='dtf';
-const shortNo=n=>String(n||'').split('-').pop();
-const dueShort=t=>new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar',day:'numeric',month:'short'});
-const recentShifts=()=>(S?.shifts||[]).filter(x=>x.at>Date.now()-864e5);
-function shiftNotice(){const r=recentShifts();if(!(S?.api>=12)||!r.length||!is('spv','manager'))return null;
- return h('div',{class:'card notice',role:'status'},h('b',{},r.length+' geseran slot dalam 24 jam terakhir. '),'Terakhir oleh '+r[0].by+' untuk '+r[0].id_order+'. ',h('a',{href:'#papan'},'Lihat papan kapasitas'));}
-function segEl(s){const wide=s.meter>=25,tip=s.order_no?s.order_no+' · '+(s.customer||'')+' · '+num(s.meter)+' m · batas '+dt(s.due)+(s.unpaid?' · belum lunas':'')+(s.termin?' · termin':''):({free:'Kosong ',done:'Selesai hari ini ',lost:'Waktu terlewat '}[s.kind]||'')+num(s.meter)+' m';
- const label={free:'Kosong',done:'Selesai',lost:'Terlewat'}[s.kind];
- const body=s.order_no?[h('b',{},wide&&s.customer?s.customer:'#'+shortNo(s.order_no)),h('span',{},(wide?'#'+shortNo(s.order_no)+' · ':'')+num(s.meter)+' m'+(wide?' · '+dueShort(s.due):'')+(s.unpaid&&wide?' · belum lunas':'')+(s.termin&&wide?' · termin':''))]:[h('span',{},s.meter>=12?label:''),s.meter>=12?h('b',{},num(s.meter)+' m'):null];
- return h('div',{class:'seg '+s.kind+(s.unpaid?' unpaid':''),style:'flex:'+Math.max(s.meter,1)+' 1 0',title:tip},body);}
-V.papan=()=>{const cap=S.capacity;
- if(!cap?.board)return[h('h1',{},'Papan kapasitas'),card(h('p',{},'Papan kapasitas belum tersedia. Server spreadsheet perlu diperbarui lebih dulu.'))];
- const machines=[...new Set(cap.board.map(r=>r.machine))],cur=machines.includes(papanM)?papanM:machines[0],rows=cap.board.filter(r=>r.machine===cur);
- const booked=rows.reduce((a,r)=>a+r.segs.filter(s=>['run','sch','late'].includes(s.kind)).reduce((b,s)=>b+s.meter,0),0),free=rows.reduce((a,r)=>a+r.free,0),late=new Set(rows.flatMap(r=>r.segs.filter(s=>s.kind==='late').map(s=>s.order_no))).size;
- const metric=(t,v,c)=>h('div',{class:'metric'},h('div',{class:'small muted'},t),h('div',{class:'kpi '+(c||'')},v));
- const chips=h('div',{class:'row'},machines.map(m=>h('button',{class:cur===m?'pri':'','aria-pressed':cur===m?'true':'false',onclick:()=>{papanM=m;render();}},MACHINES[m].n)));
- const lg=(k,t)=>h('span',{class:'lg'},h('i',{class:'sw '+k}),t);
- const custOf=id=>S.orders.find(o=>o.dbId===id)?.customer||'';
- const sug=cap.suggest||[];
- const sugCards=sug.length?sug.map(s=>card(h('div',{class:'row'},h('span',{class:'tag bad'},'Melewati batas'),h('b',{},s.order_no+' · '+custOf(s.id)+' · '+num(s.meter)+' m')),
-  h('p',{},'Diperkirakan selesai '+dt(s.finish_now)+', batas '+dt(s.due)+'. Usulan: majukan di depan '+s.moved.map(m=>m.order_no+' ('+num(m.meter)+' m, batas '+dueShort(m.due)+')').join(', ')+'. Selesai menjadi '+dt(s.finish_after)+'; order yang digeser tetap sebelum batasnya.'),
-  is('cs','spv')?h('button',{class:'pri',onclick:ev=>act(ev,()=>api('POST','/api/capacity/shift',{order_id:s.id,before_id:s.before}),'Slot digeser. SPV mendapat catatannya.')},'Setujui geser'):h('p',{class:'small muted'},'Persetujuan oleh CS atau SPV.'))):[card(h('p',{},icon('check'),' Tidak ada order yang diperkirakan melewati batasnya.'))];
- const sh=S.shifts||[],rec=recentShifts();
- return[h('h1',{},'Papan kapasitas'),h('p',{class:'muted'},'Order yang sudah dinotakan mengambil slot kosong paling awal. Slot kuning masih bisa digeser sampai Operator menekan Mulai. Kapasitas dijual 90% dari jam efektif.'),
-  shiftNotice(),
-  card(chips,h('div',{class:'metrics mt'},metric('Kapasitas terjadwal',num(booked)+' m'),metric('Masih kosong',num(free)+' m','up'),metric('Melewati batas',late?late+' order':'Tidak ada',late?'down':'')),
-   h('div',{class:'blegend mt'},lg('free','Kosong'),lg('sch','Terjadwal, belum dimulai'),lg('run','Sedang berjalan'),lg('late','Melewati batas'),lg('unpaid','Garis putus: belum lunas'),lg('done','Selesai hari ini')),
-   h('div',{class:'board mt'},rows.map(r=>h('div',{class:'brow'},h('div',{class:'bday'},dayText(r.day),r.today?h('small',{},'Hari ini'):null),h('div',{class:'bbar'},r.segs.map(segEl)),h('div',{class:'bleft'},h('b',{},num(r.free)+' m'),'sisa'))))),
-  h('h2',{},'Usulan geser slot'),h('p',{class:'small muted'},'Sistem hanya mengusulkan. Order yang sedang berjalan atau berprioritas SPV tidak digeser.'),...sugCards,
-  card(h('h2',{},'Catatan geser slot'+(rec.length?' ('+rec.length+' dalam 24 jam)':'')),table([['Waktu',x=>dt(x.at)],['Oleh',x=>x.by],['Perubahan',x=>x.reason]],sh,'Belum ada geseran'))];};
-{const dash=V.dashboard;V.dashboard=()=>{const r=dash(),n=shiftNotice();return n?[n,...(Array.isArray(r)?r:[r])]:r;};}
+ return[h('h1',{},'Pembayaran'),h('p',{class:'muted'},'Alur: CS menotakan di Moka dan mengirim struk ke customer, customer membayar, FAT memverifikasi lalu menekan Konfirmasi lunas, baru order boleh dicetak. Berlaku untuk semua order: DTF dan Sublim, retail maupun B2B.'),
+ card(h('div',{class:'row'},h('h2',{},'Menunggu verifikasi pembayaran'),record?h('span',{class:'row'},h('span',{class:'muted small'},'Metode:'),met):null),record?null:h('p',{class:'small muted'},'Konfirmasi lunas hanya dilakukan oleh FAT.'),
+  table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Sudah dibayar',o=>money(paidOf(o))],['Status order',stTag],['Aksi',o=>record?h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Konfirmasi lunas'):h('span',{class:'tag warn'},'Menunggu FAT')]],open.slice().reverse(),'Tidak ada order yang menunggu pembayaran')),
+ card(h('h2',{},'Status per order'),table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Dibayar',o=>money(paidOf(o))],['Sisa',o=>money(o.total-paidOf(o))],['Status',payTag],['Resi',o=>h('button',{onclick:()=>copy(resiText(o),'Pesan resi disalin.')},'Salin resi '+o.track)]],live().slice().reverse())),
+ card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],['Dikonfirmasi oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
 
 // ---------- Inventory per roll / kemasan ----------
 let stockTab='ringkas',stockSku='',grDone=null;
@@ -874,7 +846,7 @@ function render(){
  document.getElementById('menu').replaceChildren(...GROUPS.flatMap(([title,keys])=>{const ks=keys.filter(k=>ok.includes(k));return ks.length?[h('span',{class:'grp'},title),...ks.map(k=>h('a',{href:'#'+k,'aria-current':k===p?'page':null},icon(PAGE_ICON[k]),PAGES[k]))]:[];}));
  if(p!==shownPage){shownPage=p;const nav=document.getElementById('menu'),on=nav.querySelector('[aria-current]');if(on){const n=nav.getBoundingClientRect(),r=on.getBoundingClientRect();if(r.top<n.top||r.bottom>n.bottom)nav.scrollTop+=r.top-n.top-n.height/2;if(r.left<n.left||r.right>n.right)nav.scrollLeft+=r.left-n.left-12;}}
  try{const made=S&&(p==='cs'||p==='toko')&&S.orders.find(o=>o.dbId===newOrder);
-  const top=[S&&!(S.api>=12)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui. '),'Tempel Code.gs terbaru di Apps Script lalu deploy versi baru. Sebelum itu fitur terbaru (papan kapasitas, termin PKS, tombol lunas FAT) belum aktif.'):null,
+  const top=[S&&!(S.api>=13)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui. '),'Tempel Code.gs terbaru di Apps Script lalu deploy versi baru. Sebelum itu fitur terbaru (papan kapasitas, konfirmasi lunas oleh FAT) belum aktif.'):null,
    made?h('div',{class:'card notice ok'},h('div',{class:'row'},h('h2',{},'Order '+made.id+' tersimpan'),h('button',{onclick:()=>{newOrder=null;render();}},'Tutup')),h('p',{},'Kirim nomor resi ini ke customer untuk melacak order.'),resiBox(made)):null];
   document.getElementById('view').replaceChildren(...[top,V[p]()].flat(Infinity).filter(Boolean));}
  catch(e){console.error(e);document.getElementById('view').replaceChildren(card(h('p',{},'Halaman gagal ditampilkan: '+e.message)));}

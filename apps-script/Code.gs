@@ -362,7 +362,7 @@ function activeJobs_(db) {
   var since = Date.now() - 864e5, paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
-    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at, termin: o.pay_term === 'termin' };
+    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
   }).sort(function (a, b) { return a.id - b.id; });
 }
 function effective_(start, end, c) {
@@ -399,7 +399,7 @@ function plan_(jobs, now, cfg) {
       var end = running ? Math.max(now, addWork_(start, meter * norm, cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid && !j.termin });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid });
     });
     last[j.id] = previous;
   });
@@ -503,7 +503,7 @@ function board_(jobs, now, cfg, count) {
         var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
         if (meter < 0.05) return;
         var j = byId[sl.id], kind = RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
-        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid });
         booked += meter;
       });
       var free = capacity - doneM - booked, lost = 0;
@@ -1031,7 +1031,7 @@ function buildItems_(b, s) {
 }
 function paidOf_(db, id) { return db.filter('payments', function (p) { return p.order_id === id; }).reduce(function (a, p) { return a + p.amount; }, 0); }
 function release_(db, o) {
-  if (o.status !== 'bayar' || (o.pay_term !== 'termin' && paidOf_(db, o.id) < o.total)) return false;
+  if (o.status !== 'bayar' || paidOf_(db, o.id) < o.total) return false;
   db.update('orders', o, { status: 'antrian', approved_at: Date.now() });
   return true;
 }
@@ -1061,11 +1061,8 @@ function createOrder_(ctx, b) {
   var service = one_(b, 'service', ['dtfr', 'dtfm', 'sub']);
   var source = u.role === 'store' ? 'Toko' : one_(b, 'source', ['WhatsApp', 'Datang langsung', 'Toko']);
   var fileRef = str_(b, 'file_ref', 300), fileKey = opt_(b, 'file_key', 200), deadline = deadline_(b);
-  var method = b.paid_method == null ? null : one_(b, 'paid_method', ['Transfer', 'QRIS', 'Tunai']);
-  // Termin (PKS): hanya CS; lunas dicatat kemudian saat FAT menerima pembayaran.
-  var termin = b.pay_term === 'termin', terminDays = termin ? Number(b.termin_days) : null;
-  if (termin && (u.role === 'store' || terminDays % 1 !== 0 || !(terminDays >= 1) || terminDays > 120)) throw err_(400, 'Termin 1 sampai 120 hari, hanya diinput CS');
-  if (termin && method) throw err_(400, 'Order termin tidak dicatat lunas saat input');
+  // Semua order lunas dulu baru dicetak. Lunas dikonfirmasi FAT, bukan saat input.
+  if (b.paid_method != null || b.pay_term != null) throw err_(400, 'Pembayaran dikonfirmasi FAT setelah customer membayar, bukan saat input order');
   var dup = db.find('orders', function (o) { return o.request_key === requestKey; });
   if (dup) return { status: 201, data: { id: dup.id, order_no: dup.order_no, track_code: dup.track_code, duplicate: true } };
   if (fileKey) checkFile_(ctx, fileKey, 'artwork');
@@ -1094,7 +1091,7 @@ function createOrder_(ctx, b) {
     name = str_(b, 'name', 150); wa = str_(b, 'wa', 40);
     if (type === 'maklon') {
       var n = db.filter('customers', function (c) { return c.code.indexOf('BR-') === 0; }).length;
-      customerId = db.insert('customers', { code: 'BR-' + ('000' + (n + 1)).slice(-4), name: name, wa: wa, source: 'Customer baru', status: 'aktif', created_at: Date.now() }).id;
+      customerId = db.insert('customers', { code: 'BR-' + ('000' + (n + 1)).slice(-4), name: name, wa: wa, source: 'Customer baru', status: 'aktif', kind: 'B2B', created_at: Date.now() }).id;
     }
   }
   var t = Date.now(), svc = service === 'sub' ? 'sub' : 'dtf', track = newResi_();
@@ -1105,9 +1102,8 @@ function createOrder_(ctx, b) {
   db.insert('orders', {
     id: id, order_no: orderNo, track_code: track, type: type, service: svc, customer_id: customerId, customer_name: name, wa: wa, source: source,
     store: source === 'Toko' ? u.store || opt_(b, 'store', 100) || 'Toko' : null, items: JSON.stringify(items), meter: meter, total: total, file_ref: fileRef, file_key: fileKey,
-    deadline: deadline, note: opt_(b, 'note', 500), status: 'cek', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric, pay_term: termin ? 'termin' : null, termin_days: terminDays
+    deadline: deadline, note: opt_(b, 'note', 500), status: 'cek', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric
   });
-  if (method) db.insert('payments', { order_id: id, amount: total, method: method, by_user: u.code, at: t });
   audit_(ctx, 'order_created', 'order', id);
   return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total } };
 }
@@ -1115,7 +1111,7 @@ function createOrder_(ctx, b) {
 function orderAction_(ctx, id, action, b) {
   var db = ctx.db, u = ctx.user, now = Date.now();
   var rules = {
-    'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['cs', 'store', 'fat'], null], termin: [['cs', 'spv'], 'bayar'],
+    'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['fat'], 'bayar'],
     priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], curing: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
     qc: [['op', 'qc', 'spv'], 'qc'], pack: [['op', 'qc', 'spv'], 'qc'], handover: [['cs', 'spv', 'gudang'], 'serah']
   };
@@ -1160,14 +1156,6 @@ function orderAction_(ctx, id, action, b) {
     db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk });
     return done({ ok: true, released: release_(db, o) }, 201);
   }
-  if (action === 'termin') {
-    var tdays = num_(b, 'days');
-    if (tdays % 1 !== 0 || tdays < 1 || tdays > 120) throw err_(400, 'Termin 1 sampai 120 hari');
-    need(o.status !== 'selesai' && o.status !== 'ditolak', 'Order sudah ' + o.status);
-    need(paidOf_(db, o.id) < o.total, 'Order sudah lunas');
-    db.update('orders', o, { pay_term: 'termin', termin_days: tdays });
-    return done({ ok: true, released: release_(db, o) });
-  }
   if (action === 'priority') {
     need(o.status === 'antrian', 'Hanya order di antrian yang dapat diprioritaskan');
     db.update('orders', o, { priority: b.on ? 1 : 0 });
@@ -1176,7 +1164,7 @@ function orderAction_(ctx, id, action, b) {
   var busy = function (x) { return x.status === 'produksi' || x.status === 'curing'; };
   if (action === 'start') {
     need(o.status === 'antrian', 'Order tidak berada di antrian');
-    need(o.pay_term === 'termin' || paidOf_(db, o.id) >= o.total, 'Order belum lunas');
+    need(paidOf_(db, o.id) >= o.total, 'Order belum lunas');
     var day = localDay_(now, calendar_(settings_(db)));
     var reports = db.filter('qc_reports', function (r) { return r.machine === o.stage && r.day === day; });
     need(reports.length && reports[reports.length - 1].status === 'siap', 'QC pagi mesin ini belum disetujui leader');
@@ -1458,7 +1446,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 12, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 13, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1472,7 +1460,7 @@ function state_(ctx) {
       return {
         dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: custCode[o.customer_id] || null, customer: o.customer_name, wa: contact ? o.wa : '', source: o.source, store: o.store || '-',
         items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key, deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-        receiver: o.receiver, fabric: o.fabric_sku, payTerm: o.pay_term || null, terminDays: o.termin_days == null ? null : o.termin_days, slotAt: o.slot_at == null ? null : o.slot_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
+        receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at == null ? null : o.slot_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
       };
     });
   }

@@ -7,7 +7,7 @@ export const MACHINE_LIST: Machine[] = ['dtf', 'subp', 'cal'];
 export interface Job {
   id: number; order_no: string; service: 'dtf' | 'sub'; status: string; stage: Machine; meter: number; rework_m: number | null;
   priority: number; approved_at: number | null; started_at: number | null; created_at: number; finished_at: number | null; paid: boolean; fabric_sku?: string | null;
-  deadline?: string | null; customer_name?: string; slot_at?: number | null; termin?: boolean;
+  deadline?: string | null; customer_name?: string; slot_at?: number | null;
 }
 export interface PlanConfig {
   cal: CalendarConfig;
@@ -51,7 +51,7 @@ export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
       const end = running ? Math.max(now, addWorkSeconds(start, meter * norm, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid && !j.termin });
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
     }
     last.set(j.id, previous);
   }
@@ -159,7 +159,7 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
 }
 
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost';
-export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; termin?: boolean }
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean }
 /** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
 export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
   const { slots, last } = plan(jobs, now, cfg);
@@ -190,7 +190,7 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         if (meter < 0.05) continue;
         const j = byId.get(sl.id)!;
         const kind: SegKind = RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid && !j.termin, termin: !!j.termin });
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
         booked += meter;
       }
       let free = capacity - doneM - booked;

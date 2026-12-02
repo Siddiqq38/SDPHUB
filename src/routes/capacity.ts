@@ -23,11 +23,11 @@ export function planConfig(raw: Record<string, string>): PlanConfig {
 export async function activeJobs(db: Db): Promise<Job[]> {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
-       o.deadline, o.customer_name, o.slot_at, o.pay_term,
+       o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`,
   ).bind(now() - 864e5).all<any>();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total, termin: r.pay_term === 'termin' }));
+  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
 }
 
 /** Bandingkan waktu selesai order baru dengan deadline (atau SLA standar bila kosong). */

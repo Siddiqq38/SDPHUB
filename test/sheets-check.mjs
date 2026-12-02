@@ -61,22 +61,22 @@ console.log('  ok   aturan Code.gs sama dengan server');
   for (const t of [now, now + 4 * 3600000, now + 30 * 3600000]) assert.equal(g.slaDue_(t, gcal), slaDue(t, cal));
   console.log('  ok   jadwal kapasitas Code.gs sama dengan server');
 
-  // Papan kapasitas dan usulan geser: order belum lunas tetap memakai slot, termin tidak ditandai belum lunas.
+  // Papan kapasitas dan usulan geser: order belum lunas tetap memakai slot.
   const at = Date.parse('2026-11-27T02:15:00Z');
   const sched = [
     job(1, { status: 'produksi', started_at: at - 600000, customer_name: 'Berjalan' }),
     job(2, { meter: 150, deadline: '2026-12-03', created_at: at - 7200000, customer_name: 'Besar' }),
     job(3, { meter: 20, deadline: '2026-11-27 17:00', created_at: at - 3600000, status: 'bayar', paid: false, customer_name: 'Mendesak' }),
-    job(4, { meter: 30, status: 'bayar', paid: false, termin: true, created_at: at - 1000, customer_name: 'PKS' }),
+    job(4, { meter: 30, status: 'bayar', paid: false, created_at: at - 1000, customer_name: 'Belum lunas' }),
     job(5, { service: 'sub', stage: 'subp', meter: 25, created_at: at - 500, customer_name: 'Sublim' }),
     job(6, { meter: 10, slot_at: at - 7300000, created_at: at - 100, customer_name: 'Sudah digeser' }),
-  ].map((j) => ({ ...j, termin: j.termin ?? false }));
+  ];
   const shifts = suggestShifts(sched, at, cfg);
   assert.ok(shifts.length >= 1 && shifts[0].order_no === 'O3', 'usulan geser untuk order mendesak');
   assert.deepEqual(plain(g.suggestShifts_(sched, at, gcfg)), plain(shifts));
   assert.deepEqual(plain(g.board_(sched, at, gcfg)), plain(board(sched, at, cfg)));
   assert.deepEqual(plain(g.plan_(sched, at, gcfg).slots), plain(plan(sched, at, cfg).slots));
-  assert.ok(plan(sched, at, cfg).slots.some((x) => x.order_no === 'O3' && x.hold) && !plan(sched, at, cfg).slots.some((x) => x.order_no === 'O4' && x.hold), 'belum lunas menahan slot, termin tidak');
+  assert.ok(plan(sched, at, cfg).slots.some((x) => x.order_no === 'O3' && x.hold) && plan(sched, at, cfg).slots.some((x) => x.order_no === 'O4' && x.hold) && !plan(sched, at, cfg).slots.some((x) => x.order_no === 'O2' && x.hold), 'belum lunas tetap menahan slot');
   console.log('  ok   papan kapasitas dan usulan geser Code.gs sama dengan server');
 
   const skus = [{ code: 'F1', machine: 'dtf', unit: 'meter' }, { code: 'P1', machine: 'subp', unit: 'meter' }, { code: 'K1', machine: 'cal', unit: 'meter' }, { code: 'K2', machine: 'cal', unit: 'meter' }, { code: 'SDP-SUB-TSU-01', machine: 'cal', unit: 'meter' }];

@@ -108,10 +108,11 @@ async function main() {
   check('operator meloloskan file; belum lunas tidak masuk antrian', r.status === 200 && r.data.released === false && (await get(A)).status === 'bayar', r);
   r = await pay(C.FAT, A, 100000);
   check('FAT mencatat pelunasan; bayar sebagian tetap tertahan', r.status === 201 && r.data.released === false, r);
-  check('bayar melebihi sisa ditolak', (await pay(C.CS, A, 999999)).status === 409);
+  check('bayar melebihi sisa ditolak', (await pay(C.FAT, A, 999999)).status === 409);
+  check('CS tidak bisa mengonfirmasi lunas', (await pay(C.CS, A, 1000)).status === 403);
   const k = key();
-  await pay(C.CS, A, 130000, { request_key: k });
-  r = await pay(C.CS, A, 130000, { request_key: k });
+  await pay(C.FAT, A, 130000, { request_key: k });
+  r = await pay(C.FAT, A, 130000, { request_key: k });
   check('pembayaran tidak tercatat ganda', r.data.duplicate === true, r);
   let o = await get(A);
   check('lunas -> antrian cetak', o.status === 'antrian' && o.pay.reduce((a, p) => a + p.amount, 0) === 230000, o);
@@ -140,8 +141,9 @@ async function main() {
   await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'siap' });
 
   console.log('# Produksi DTF, QC, kemas, serah terima');
-  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, paid_method: 'Tunai' }));
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
   const B = r.data.id;
+  await pay(C.FAT, B, r.data.total, { method: 'Tunai' });
   await post(C.OPR, B, 'file-check', { ok: true, checks: [true, true, true, true] });
   check('lunas saat input -> langsung antrian setelah file layak', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
@@ -212,9 +214,10 @@ async function main() {
   check('order sublim wajib memilih kain', (await call(C.CS, 'POST', '/api/orders', order({ service: 'sub', width: 'priceSub160', meter: 20, customer_code: 'TK-0002' }))).status === 400);
   r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'sub', width: 'priceSub160', meter: 500, fabric_sku: 'KIM001', deadline: new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10) });
   check('cek kapasitas memperingatkan bahan kurang', r.data.materials.some((m) => m.stage === 'cal' && m.free < m.need), r);
-  r = await call(C.CS, 'POST', '/api/orders', order({ service: 'sub', width: 'priceSub160', meter: 20, customer_code: 'TK-0002', paid_method: 'QRIS', file_key: art, fabric_sku: 'KIM001' }));
+  r = await call(C.CS, 'POST', '/api/orders', order({ service: 'sub', width: 'priceSub160', meter: 20, customer_code: 'TK-0002', file_key: art, fabric_sku: 'KIM001' }));
   check('order sublim dengan berkas unggahan', r.status === 201 && r.data.total === 520000, r);
   const S1 = r.data.id;
+  await pay(C.FAT, S1, r.data.total, { method: 'QRIS' });
   check('operator mengunduh berkas', (await call(C.OPR, 'GET', '/api/files/' + art, undefined, { raw: true })).status === 200);
   check('FAT tidak bisa mengunduh artwork', (await call(C.FAT, 'GET', '/api/files/' + art)).status === 404);
   check('tidak layak butuh alasan', (await post(C.OPR, S1, 'file-check', { ok: false })).status === 400);
@@ -250,8 +253,9 @@ async function main() {
   console.log('# Customer baru tanpa verifikasi, resi, dan jam deadline');
   const wita = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
   const soon = wita(Date.now() + 5 * 864e5);
-  r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Brand Baru', wa: '0899', paid_method: 'Transfer', deadline: soon }));
+  r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Brand Baru', wa: '0899', deadline: soon }));
   const N = r.data.id, resi = r.data.track_code;
+  await pay(C.FAT, N, r.data.total);
   check('order customer baru dibuat', r.status === 201, r);
   check('resi otomatis berformat RS-XXXXX-XXXXX', /^RS-[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/.test(resi), resi);
   check('jam deadline tersimpan', (await get(N)).deadline === soon);
@@ -263,7 +267,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 12);
+  check('versi server dikirim', (await state(C.CS)).api === 13);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -312,8 +316,8 @@ async function main() {
   let st = await state(C.STH);
   check('Store Head hanya melihat order miliknya, sumber Toko', st.orders.length === 1 && st.orders[0].source === 'Toko' && st.orders[0].store === 'Toko STH', st.orders);
   check('Store Head lain tidak melihat', (await state(C.STH2)).orders.length === 0);
-  check('Store Head lain tidak bisa membayar order itu', (await pay(C.STH2, T, 1000)).status === 404);
-  check('Store Head mencatat pembayaran order sendiri', (await pay(C.STH, T, 276000)).status === 201);
+  check('Store Head tidak bisa mengonfirmasi lunas', (await pay(C.STH, T, 276000)).status === 403);
+  check('FAT mengonfirmasi lunas order toko', (await pay(C.FAT, T, 276000)).status === 201);
   st = await state(C.GDG);
   check('gudang tidak menerima nomor telepon', st.orders.every((x) => x.wa === '') && st.users.length === 0);
   st = await state(C.FAT);
@@ -443,7 +447,7 @@ async function main() {
   const last = (await daily(C.MGR)).data.morning.filter((q) => q.machine === 'dtf').at(-1);
   check('bukti tambahan disimpan, label asing diabaikan', r.status === 201 && last.photos.map((p) => p.label).join() === 'Nozzle check,Test print,Hasil press,Bukti tambahan 1', last?.photos);
 
-  console.log('# Papan kapasitas, termin, dan geser slot');
+  console.log('# Papan kapasitas, geser slot, dan konfirmasi lunas FAT');
   const papan = (await state(C.CS)).capacity;
   check('papan kapasitas: CS melihat kotak per mesin dan hari', Array.isArray(papan.board) && papan.board.some((d) => d.machine === 'dtf' && d.today && d.segs.length) && papan.board.filter((d) => d.machine === 'dtf').length === 7, papan.board?.[0]);
   check('papan kapasitas: sisa dan usulan geser tersedia', papan.board.every((d) => typeof d.free === 'number') && Array.isArray(papan.suggest), papan.suggest);
@@ -454,33 +458,21 @@ async function main() {
   check('catatan geser slot tidak mengotori daftar loss sales', (await state(C.SPV)).loss.every((l) => l.type !== 'Geser Slot'));
   check('estimasi norma sublim aktif tanpa diatur', Number((await state(master)).settings.normSubPrint) > 0 && Number((await state(master)).settings.normPress) > 0);
 
-  r = await call(C.STH, 'POST', '/api/orders', order({ type: 'retail', service: 'dtfr', qty: { 'DTF C': 1 }, name: 'Pembeli T', wa: '0856', source: 'WhatsApp', pay_term: 'termin', termin_days: 30 }));
-  check('Store Head tidak bisa membuat order termin', r.status === 400, r);
-  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 0 }));
-  check('termin 0 hari ditolak', r.status === 400, r);
-  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 30, paid_method: 'Transfer' }));
-  check('order termin tidak boleh dicatat lunas bersamaan', r.status === 400, r);
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, paid_method: 'Tunai' }));
+  check('order tidak boleh langsung ditandai lunas saat input', r.status === 400, r);
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, pay_term: 'termin', termin_days: 30 }));
-  check('CS membuat order termin PKS 30 hari', r.status === 201, r);
-  const TM = r.data.id;
-  check('order termin tercatat', (await get(TM)).payTerm === 'termin' && (await get(TM)).terminDays === 30);
-  r = await post(C.SPV, TM, 'file-check', { ok: true, checks: [true, true, true, true] });
-  check('termin: file layak langsung masuk antrian tanpa lunas', r.status === 200 && r.data.released === true && (await get(TM)).status === 'antrian', r);
-  const tmNo = (await get(TM)).id;
-  check('termin: slot di papan tidak ditandai belum lunas', (await state(C.CS)).capacity.slots.some((x) => x.order_no === tmNo && x.hold === false));
-  r = await pay(C.FAT, TM, 46000);
-  check('FAT mencatat pelunasan termin', r.status === 201 && (await get(TM)).pay.reduce((a, p) => a + p.amount, 0) === 46000, r);
-
+  check('DTF dan Sublim tidak memakai termin', r.status === 400, r);
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
-  const UP = r.data.id;
+  const UP = r.data.id, upTotal = r.data.total;
   await post(C.SPV, UP, 'file-check', { ok: true, checks: [true, true, true, true] });
   const upNo = (await get(UP)).id;
   check('belum lunas tetap memakai slot di jadwal', (await get(UP)).status === 'bayar' && (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === true));
-  check('FAT tidak bisa menetapkan termin', (await post(C.FAT, UP, 'termin', { days: 14 })).status === 403);
-  check('termin 0 hari ditolak (order berjalan)', (await post(C.CS, UP, 'termin', { days: 0 })).status === 400);
-  r = await post(C.CS, UP, 'termin', { days: 14 });
-  check('CS menetapkan termin 14 hari: order dilepas ke antrian', r.status === 200 && r.data.released === true && (await get(UP)).status === 'antrian' && (await get(UP)).terminDays === 14, r);
-  check('order termin yang sudah lunas tidak bisa diberi termin lagi', (await post(C.CS, TM, 'termin', { days: 7 })).status === 409);
+  check('CS tidak bisa mengonfirmasi lunas', (await pay(C.CS, UP, upTotal)).status === 403);
+  check('termin tidak tersedia lagi', (await post(C.CS, UP, 'termin', { days: 14 })).status === 404);
+  r = await pay(C.FAT, UP, upTotal);
+  check('FAT mengonfirmasi lunas: order masuk antrian', r.status === 201 && r.data.released === true && (await get(UP)).status === 'antrian', r);
+  check('slot tidak lagi ditandai belum lunas', (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === false));
+  check('customer B2B baru masuk database sebagai B2B (dropdown)', (await find(C.CS, { q: 'Brand Baru', kind: 'B2B' })).rows.some((x) => x.name === 'Brand Baru'));
 
   console.log('# Lacak publik');
   r = await call(anon, 'GET', '/api/public/track/' + trackA);
@@ -492,8 +484,9 @@ async function main() {
   console.log('# Kelola Data (khusus master)');
   check('SPV tidak bisa mengelola data', (await call(C.SPV, 'DELETE', '/api/manage/orders/' + A)).status === 403);
   check('CS tidak bisa membersihkan data', (await call(C.CS, 'POST', '/api/manage/reset', { confirm: 'HAPUS SEMUA' })).status === 403);
-  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', paid_method: 'Tunai' }));
+  r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001' }));
   const E = r.data.id;
+  await pay(C.FAT, E, r.data.total, { method: 'Tunai' });
   check('master mengubah order', (await call(master, 'PATCH', '/api/manage/orders/' + E, { customer_name: 'Nama Baru', status: 'antrian', note: 'diubah' })).status === 200);
   o = await get(E);
   check('perubahan tersimpan', o.customer === 'Nama Baru' && o.status === 'antrian' && o.note === 'diubah', o);
