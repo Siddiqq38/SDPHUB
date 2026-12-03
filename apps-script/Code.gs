@@ -13,7 +13,7 @@ var SCHEMA = {
   settings: 'key,value',
   role_access: 'role,pages',
   customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#',
-  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#',
+  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#,gi_no',
   payments: 'id#,order_id#,amount#,method,by_user,at#,request_key',
   skus: 'code,name,svc,unit,stock#,min_stock#,use_per_m#,machine',
   stock_ledger: 'id#,sku_code,type,qty#,ref,by_user,at#,lot_code,note,request_key',
@@ -28,7 +28,9 @@ var SCHEMA = {
 
 var PBKDF2_ITER = 20000;               // tersimpan per akun; server Supabase memverifikasi hash yang sama
 var SESSION_TTL_MS = 12 * 3600 * 1000;
-var MAX_FILE_BYTES = 8 * 1024 * 1024;  // batas praktis unggah lewat Apps Script
+var MAX_FILE_BYTES = 8 * 1024 * 1024;  // satu kali kirim lewat Apps Script
+var MAX_BIG_BYTES = 50 * 1024 * 1024;  // berkas desain besar: dikirim per potongan
+var PART_BYTES = 3 * 1024 * 1024;      // ukuran satu potongan
 var MAX_PHOTO_BYTES = 20 * 1024 * 1024; // foto QC dari HP disimpan sesuai aslinya
 var PHOTO_TYPES = /^image\/(jpeg|png|webp|heic|heif)$/;
 
@@ -37,11 +39,11 @@ var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'guda
 var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'];
 var ACCESS_DEFAULT = {
   manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
-  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'cekfile', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   cs: ['dashboard', 'papan', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   crm: ['pelanggan', 'layanan', 'lacak'],
   store: ['input', 'harian', 'toko', 'layanan', 'lacak'],
-  op: ['cekfile', 'harian', 'produksi', 'qc', 'stok'],
+  op: ['harian', 'produksi', 'qc', 'stok'],
   qc: ['qc', 'harian', 'produksi'],
   gudang: ['stok', 'serah'],
   fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak']
@@ -479,6 +481,10 @@ function suggestShifts_(jobs, now, cfg, limit) {
   return out;
 }
 // Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong.
+function closing_(start, cal) {
+  var D = 864e5, blocks = blocksOf_(Math.floor((start + cal.offsetMin * 60000) / D), cal);
+  return start + Math.max.apply(null, blocks.map(function (b) { return b[1]; })) * 60000;
+}
 function board_(jobs, now, cfg, count) {
   count = count || 7;
   var pl = plan_(jobs, now, cfg), slots = pl.slots, last = pl.last, D = 864e5, byId = {}, out = [];
@@ -494,7 +500,7 @@ function board_(jobs, now, cfg, count) {
       var seconds = effective_(start, start + D, cfg.cal);
       if (!seconds) continue;
       n++;
-      var capacity = seconds / perMeter, isToday = start <= now, segs = [], doneM = 0, booked = 0;
+      var capacity = seconds / perMeter, isToday = start <= now, segs = [], doneM = 0, booked = 0, open = addWork_(start, 0, cfg.cal), lastEnd = open;
       if (isToday) {
         doneM = jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0);
         if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
@@ -503,8 +509,10 @@ function board_(jobs, now, cfg, count) {
         var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
         if (meter < 0.05) return;
         var j = byId[sl.id], kind = RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
-        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid });
+        var from = Math.max(sl.start, start), to = Math.min(sl.end, start + D);
+        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
         booked += meter;
+        lastEnd = Math.max(lastEnd, to);
       });
       var free = capacity - doneM - booked, lost = 0;
       if (isToday) {
@@ -512,8 +520,8 @@ function board_(jobs, now, cfg, count) {
         lost = free - fr;
         free = fr;
       }
-      if (free > 0.05) segs.push({ kind: 'free', meter: round(free) });
-      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost) });
+      if (free > 0.05) segs.push({ kind: 'free', meter: round(free), start: Math.max(lastEnd, isToday ? now : open), end: closing_(start, cfg.cal) });
+      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost), start: open, end: now });
       out.push({ day: localDay_(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs: segs });
     }
   });
@@ -1031,7 +1039,7 @@ function buildItems_(b, s) {
 }
 function paidOf_(db, id) { return db.filter('payments', function (p) { return p.order_id === id; }).reduce(function (a, p) { return a + p.amount; }, 0); }
 function release_(db, o) {
-  if (o.status !== 'bayar' || paidOf_(db, o.id) < o.total) return false;
+  if (['cek', 'bayar'].indexOf(o.status) < 0 || paidOf_(db, o.id) < o.total) return false; // 'cek' hanya untuk order lama
   db.update('orders', o, { status: 'antrian', approved_at: Date.now() });
   return true;
 }
@@ -1102,7 +1110,7 @@ function createOrder_(ctx, b) {
   db.insert('orders', {
     id: id, order_no: orderNo, track_code: track, type: type, service: svc, customer_id: customerId, customer_name: name, wa: wa, source: source,
     store: source === 'Toko' ? u.store || opt_(b, 'store', 100) || 'Toko' : null, items: JSON.stringify(items), meter: meter, total: total, file_ref: fileRef, file_key: fileKey,
-    deadline: deadline, note: opt_(b, 'note', 500), status: 'cek', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric
+    deadline: deadline, note: opt_(b, 'note', 500), status: 'bayar', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric
   });
   audit_(ctx, 'order_created', 'order', id);
   return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total } };
@@ -1112,7 +1120,7 @@ function orderAction_(ctx, id, action, b) {
   var db = ctx.db, u = ctx.user, now = Date.now();
   var rules = {
     'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['fat'], 'bayar'],
-    priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], curing: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
+    priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
     qc: [['op', 'qc', 'spv'], 'qc'], pack: [['op', 'qc', 'spv'], 'qc'], handover: [['cs', 'spv', 'gudang'], 'serah']
   };
   var rule = rules[action];
@@ -1172,18 +1180,13 @@ function orderAction_(ctx, id, action, b) {
     db.update('orders', o, { status: 'produksi', started_at: now });
     return done({ ok: true, stage: o.stage });
   }
-  if (action === 'curing') {
-    need(o.stage === 'dtf' && o.status === 'produksi', 'Order tidak sedang dicetak di mesin DTF');
-    db.update('orders', o, { status: 'curing' });
-    return done();
-  }
   if (action === 'finish') {
     var process = null;
     if (o.stage === 'subp') need(o.status === 'produksi', 'Order tidak sedang dicetak');
+    else if (o.stage === 'dtf') need(o.status === 'produksi' || o.status === 'curing', 'Order tidak sedang dicetak di mesin DTF'); // satu langkah; 'curing' hanya untuk order lama
     else {
-      need(o.status === (o.stage === 'dtf' ? 'curing' : 'produksi'), o.stage === 'dtf' ? 'Order belum masuk tahap curing' : 'Order tidak sedang dipress');
+      need(o.status === 'produksi', 'Order tidak sedang dipress');
       var temp = num_(b, 'temp'), sec = num_(b, 'seconds');
-      if (o.stage === 'dtf' && (temp < CURING.minC || temp > CURING.maxC || sec < CURING.minS || sec > CURING.maxS)) throw err_(400, 'Standar curing ' + CURING.minC + ' sampai ' + CURING.maxC + ' °C selama ' + CURING.minS + ' sampai ' + CURING.maxS + ' detik');
       process = temp + ' °C, ' + sec + ' detik';
     }
     var rolls = consumeForOrder_(ctx, o, b.materials);
@@ -1212,8 +1215,12 @@ function orderAction_(ctx, id, action, b) {
   }
   var receiver = str_(b, 'receiver', 120);
   need(o.status === 'siap', 'Order belum siap kirim');
-  db.update('orders', o, { status: 'selesai', receiver: receiver, handed_at: now });
-  return done();
+  // Nomor Goods Issue berurutan per hari: GI-YYMMDD-001.
+  var giPrefix = 'GI-' + localDay_(now, calendar_(settings_(db))).slice(2).replace(/-/g, '') + '-';
+  var giTaken = db.filter('orders', function (x) { return x.gi_no && x.gi_no.indexOf(giPrefix) === 0; }).length;
+  var giNo = giPrefix + ('00' + (giTaken + 1)).slice(-3);
+  db.update('orders', o, { status: 'selesai', receiver: receiver, handed_at: now, gi_no: giNo });
+  return done({ ok: true, gi_no: giNo });
 }
 
 // ---------- Inventory per roll / kemasan (sama dengan src/routes/inventory.ts) ----------
@@ -1446,7 +1453,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 13, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 14, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1460,7 +1467,7 @@ function state_(ctx) {
       return {
         dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: custCode[o.customer_id] || null, customer: o.customer_name, wa: contact ? o.wa : '', source: o.source, store: o.store || '-',
         items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key, deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-        receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at == null ? null : o.slot_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
+        receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at == null ? null : o.slot_at, giNo: o.gi_no || null, handed: o.handed_at == null ? null : o.handed_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
       };
     });
   }
@@ -1625,11 +1632,47 @@ function route_(req) {
     audit_(ctx, 'file_uploaded', 'file', key);
     return { status: 201, data: { ok: true, key: key, file_name: driveName, size_bytes: bytes.length, drive_id: photo ? file.getId() : null, shared: shared } };
   }
+  if (path === '/api/files/upload-part' && method === 'POST') {
+    if (['master', 'cs', 'store'].indexOf(me.role) < 0) throw err_(403, 'Tidak punya hak akses');
+    var pTotal = num_(b, 'total_size'), pIdx = num_(b, 'index', true);
+    if (pTotal % 1 !== 0 || pTotal <= 0 || pTotal > MAX_BIG_BYTES) throw err_(400, 'Ukuran file maksimal ' + MAX_BIG_BYTES / 1048576 + ' MB. File lebih besar: bagikan tautan Drive.');
+    if (pIdx % 1 !== 0 || pIdx < 0) throw err_(400, 'Urutan potongan tidak valid');
+    var pBytes = Utilities.base64Decode(str_(b, 'data', Math.ceil(PART_BYTES * 4 / 3) + 8));
+    if (!pBytes.length || pBytes.length > PART_BYTES) throw err_(400, 'Potongan berkas terlalu besar');
+    var pRow;
+    if (pIdx === 0) {
+      var pName = str_(b, 'file_name', 200).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'file';
+      var pType = typeof b.content_type === 'string' && b.content_type.length < 100 ? b.content_type : 'application/octet-stream';
+      pRow = db.insert('files', { key: 'artwork/' + random_(16), kind: 'artwork', file_name: pName, content_type: pType, size_bytes: 0, uploaded_by: me.id, uploaded_at: Date.now(), confirmed: 0, drive_id: '[]' });
+    } else {
+      var pKey = str_(b, 'key', 80);
+      pRow = db.find('files', function (x) { return x.key === pKey && x.kind === 'artwork' && x.uploaded_by === me.id && x.confirmed === 0; });
+      if (!pRow) throw err_(404, 'Unggahan tidak ditemukan');
+    }
+    var pIds = JSON.parse(pRow.drive_id || '[]');
+    if (pIds.length !== pIdx) throw err_(409, 'Urutan potongan tidak sesuai');
+    var pSize = (pRow.size_bytes || 0) + pBytes.length, pLast = b.last === true;
+    if (pSize > pTotal || (pLast && pSize !== pTotal)) throw err_(400, 'Ukuran berkas tidak cocok');
+    var pFolder = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('FOLDER_ID'));
+    pIds.push(pFolder.createFile(Utilities.newBlob(pBytes, 'application/octet-stream', pRow.file_name + '.part' + ('000' + pIdx).slice(-3))).getId());
+    db.update('files', pRow, { drive_id: JSON.stringify(pIds), size_bytes: pSize, confirmed: pLast ? 1 : 0 });
+    if (pLast) audit_(ctx, 'file_uploaded', 'file', pRow.key);
+    return { status: 201, data: { ok: true, key: pRow.key, received: pSize, done: pLast } };
+  }
+  if (method === 'GET' && (m = /^\/api\/files\/artwork\/([A-Za-z0-9_-]+)\/part\/(\d+)$/.exec(path))) {
+    var gf = db.find('files', function (x) { return x.key === 'artwork/' + m[1] && x.confirmed === 1; });
+    if (!gf || ['master', 'manager', 'spv', 'cs', 'store', 'op'].indexOf(me.role) < 0 || (me.role === 'store' && gf.uploaded_by !== me.id)) throw err_(404, 'Data tidak ditemukan');
+    var gIds = JSON.parse(gf.drive_id);
+    if (!(Number(m[2]) < gIds.length)) throw err_(404, 'Potongan tidak ditemukan');
+    return { status: 200, data: { data: Utilities.base64Encode(DriveApp.getFileById(gIds[Number(m[2])]).getBlob().getBytes()) } };
+  }
   if (method === 'GET' && (m = /^\/api\/files\/(artwork|qc_photo)\/([A-Za-z0-9_-]+)$/.exec(path))) {
     var f = db.find('files', function (x) { return x.key === m[1] + '/' + m[2]; });
     var readers = m[1] === 'artwork' ? ['master', 'manager', 'spv', 'cs', 'store', 'op'] : ['master', 'manager', 'spv', 'op', 'qc'];
     if (!f || readers.indexOf(me.role) < 0 || (me.role === 'store' && f.uploaded_by !== me.id)) throw err_(404, 'Data tidak ditemukan');
     // Berkas Drive tetap privat; isinya dikirim hanya setelah hak akses diperiksa.
+    // Berkas besar tersimpan per potongan: layar mengambilnya satu per satu.
+    if (String(f.drive_id).charAt(0) === '[') return { status: 200, data: { file_name: f.file_name, content_type: f.content_type, parts: JSON.parse(f.drive_id).length, size_bytes: f.size_bytes } };
     return { status: 200, data: { file_name: f.file_name, content_type: f.content_type, data: Utilities.base64Encode(DriveApp.getFileById(f.drive_id).getBlob().getBytes()) } };
   }
 

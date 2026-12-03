@@ -100,12 +100,8 @@ async function main() {
   const get = async (id, cl = master) => (await state(cl)).orders.find((o) => o.dbId === id);
   const pay = (cl, id, amount, extra = {}) => call(cl, 'POST', `/api/orders/${id}/payments`, { amount, method: 'Transfer', request_key: key(), ...extra });
   const post = (cl, id, path, b = {}) => call(cl, 'POST', `/api/orders/${id}/${path}`, b);
-  check('status awal menunggu cek file', (await get(A)).status === 'cek');
-  check('mulai sebelum cek file ditolak', (await post(C.OPR, A, 'start')).status === 409);
-  check('CS tidak bisa meloloskan file', (await post(C.CS, A, 'file-check', { ok: true, checks: [true, true, true, true] })).status === 403);
-  check('file layak butuh semua butir', (await post(C.OPR, A, 'file-check', { ok: true, checks: [true, true, false, true] })).status === 400);
-  r = await post(C.OPR, A, 'file-check', { ok: true, checks: [true, true, true, true] });
-  check('operator meloloskan file; belum lunas tidak masuk antrian', r.status === 200 && r.data.released === false && (await get(A)).status === 'bayar', r);
+  check('status awal menunggu pelunasan (tanpa cek file)', (await get(A)).status === 'bayar');
+  check('mulai sebelum lunas ditolak', (await post(C.OPR, A, 'start')).status === 409);
   r = await pay(C.FAT, A, 100000);
   check('FAT mencatat pelunasan; bayar sebagian tetap tertahan', r.status === 201 && r.data.released === false, r);
   check('bayar melebihi sisa ditolak', (await pay(C.FAT, A, 999999)).status === 409);
@@ -144,8 +140,7 @@ async function main() {
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
   const B = r.data.id;
   await pay(C.FAT, B, r.data.total, { method: 'Tunai' });
-  await post(C.OPR, B, 'file-check', { ok: true, checks: [true, true, true, true] });
-  check('lunas saat input -> langsung antrian setelah file layak', (await get(B)).status === 'antrian');
+  check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
   check('GDG membuat bin', (await call(C.GDG, 'POST', '/api/stock/bin', { code: 'a1.2', note: 'Rak A' })).status === 201);
@@ -185,9 +180,6 @@ async function main() {
   check('operator memulai cetak', (await post(C.OPR, B === 0 ? B : A, 'start')).status === 200);
   r = await post(C.OPR, B, 'start');
   check('satu mesin satu order', r.status === 409 && /Mesin/.test(r.data.error), r);
-  check('selesai tanpa curing ditolak', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70 })).status === 409);
-  check('lanjut curing', (await post(C.OPR, A, 'curing')).status === 200);
-  check('suhu curing di luar standar ditolak', (await post(C.OPR, A, 'finish', { temp: 120, seconds: 70 })).status === 400);
   const plan = (await state(C.OPR)).materials;
   const needA = plan.needs.find((n) => n.id === A && n.stage === 'dtf');
   check('roll direkomendasikan untuk order berjalan', needA.picks.length === 1 && needA.picks[0].lot === 'FLM001-01' && needA.picks[0].take === 10 && needA.picks[0].bin === 'A1.2' && needA.short === 0, needA);
@@ -195,9 +187,9 @@ async function main() {
   check('selesai tanpa catatan roll ditolak', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70 })).status === 400);
   check('roll bahan lain ditolak', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'RCVKN001-01', produksi: 10 }] })).status === 400);
   check('pemakaian melebihi sisa ditolak saat selesai', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'FLM001-01', produksi: 900 }] })).status === 409);
-  check('order tetap curing setelah ditolak', (await get(A)).status === 'curing' && (await skuStock()) === 100);
+  check('order tetap berjalan setelah ditolak', (await get(A)).status === 'produksi' && (await skuStock()) === 100);
   r = await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'FLM001-01', produksi: 10, test: 0.5 }] });
-  check('curing selesai, roll terpotong', r.status === 200 && r.data.next === 'qc' && r.data.rolls === 1 && (await skuStock()) === 89.5, r);
+  check('selesai cetak satu langkah, roll terpotong, langsung QC', r.status === 200 && r.data.next === 'qc' && r.data.rolls === 1 && (await skuStock()) === 89.5, r);
   const orderA = (await get(A)).id;
   check('kartu stok mencatat nomor order', (await state(C.OPR)).ledger.filter((l) => l.ref === orderA).length === 2);
   check('order tidak dikenal ditolak', (await call(C.OPR, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-01', produksi: 1, order_no: 'SDP-X' })).status === 400);
@@ -206,7 +198,9 @@ async function main() {
   check('petugas QC meloloskan', (await post(C.QC1, A, 'qc', { pass: true, checks: [true, true, true, true, true] })).status === 200);
   check('operator mengemas', (await post(C.OPR, A, 'pack')).status === 200);
   check('serah terima butuh nama penerima', (await post(C.GDG, A, 'handover', {})).status === 400);
-  check('gudang menyerahkan', (await post(C.GDG, A, 'handover', { receiver: 'Budi' })).status === 200);
+  r = await post(C.GDG, A, 'handover', { receiver: 'Budi' });
+  check('gudang menyerahkan dan mendapat nomor Goods Issue', r.status === 200 && /^GI-\d{6}-001$/.test(r.data.gi_no), r);
+  const giA = r.data.gi_no;
   check('status selesai', (await get(A)).status === 'selesai');
 
   console.log('# Sublim: revisi, print, press, reject, cetak ulang');
@@ -220,12 +214,7 @@ async function main() {
   await pay(C.FAT, S1, r.data.total, { method: 'QRIS' });
   check('operator mengunduh berkas', (await call(C.OPR, 'GET', '/api/files/' + art, undefined, { raw: true })).status === 200);
   check('FAT tidak bisa mengunduh artwork', (await call(C.FAT, 'GET', '/api/files/' + art)).status === 404);
-  check('tidak layak butuh alasan', (await post(C.OPR, S1, 'file-check', { ok: false })).status === 400);
-  await post(C.OPR, S1, 'file-check', { ok: false, issue: 'resolusi rendah' });
-  check('status menunggu revisi', (await get(S1)).status === 'revisi');
-  check('CS kirim revisi', (await post(C.CS, S1, 'revise', { file_ref: 'rev.pdf' })).status === 200);
-  r = await post(C.OPR, S1, 'file-check', { ok: true, checks: [true, true, true, true] });
-  check('sudah lunas -> antrian', r.data.released === true, r);
+  check('sublim lunas -> antrian tanpa cek file', (await get(S1)).status === 'antrian');
   for (const [machine, count, labels] of [['subp', 4, ['Nozzle check / test print']], ['cal', 3, ['Hasil press']]]) {
     await morning(C.OPR, machine, count, labels);
     q = (await state(C.SPV)).qcReports.at(-1);
@@ -246,7 +235,8 @@ async function main() {
   check('kain terpotong 20 + 3 meter', (await skuStock('KIM001')) === 75.5);
   await post(C.OPR, S1, 'qc', { pass: true, checks: [true, true, true, true, true] });
   await post(C.OPR, S1, 'pack');
-  await post(C.CS, S1, 'handover', { receiver: 'Andi' });
+  r = await post(C.CS, S1, 'handover', { receiver: 'Andi' });
+  check('nomor Goods Issue berurutan per hari', r.status === 200 && /^GI-\d{6}-002$/.test(r.data.gi_no) && (await get(S1)).giNo === r.data.gi_no && (await get(A)).giNo === giA, r);
   check('sublim selesai setelah cetak ulang', (await get(S1)).status === 'selesai');
   check('Log QC tercatat', (await state(C.SPV)).loss.some((l) => l.type === 'Reject' && /3 m/.test(l.reason)));
 
@@ -262,12 +252,12 @@ async function main() {
   for (const bad of ['2026-11-27 25:00', '27/11/2026', '2026-11-27 12']) {
     check('deadline tidak valid ditolak: ' + bad, (await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', deadline: bad }))).status === 400);
   }
-  check('langsung bisa dicek Operator tanpa CRM', (await post(C.OPR, N, 'file-check', { ok: true, checks: [true, true, true, true] })).status === 200);
+  check('customer baru langsung masuk antrian setelah lunas', (await get(N)).status === 'antrian');
   check('customer baru berstatus aktif', (await call(C.CRM, 'POST', '/api/customers/search', { q: 'brand baru' })).data.rows[0].active === 1);
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 13);
+  check('versi server dikirim', (await state(C.CS)).api === 14);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -326,7 +316,7 @@ async function main() {
   check('manager tidak mencatat pemakaian', (await call(C.MGR, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-01', produksi: 1 })).status === 403);
 
   console.log('# Hak akses dan sesi');
-  check('master mencabut menu produksi operator', (await call(master, 'PUT', '/api/admin/access', { role: 'op', pages: ['cekfile', 'qc'] })).status === 200);
+  check('master mencabut menu produksi operator', (await call(master, 'PUT', '/api/admin/access', { role: 'op', pages: ['qc', 'stok'] })).status === 200);
   check('tindakan ikut dicabut', (await post(C.OPR, B, 'start')).status === 403);
   await call(master, 'DELETE', '/api/admin/access');
   check('dikembalikan: operator bisa lagi', (await post(C.OPR, B, 'start')).status === 200);
@@ -464,7 +454,6 @@ async function main() {
   check('DTF dan Sublim tidak memakai termin', r.status === 400, r);
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
   const UP = r.data.id, upTotal = r.data.total;
-  await post(C.SPV, UP, 'file-check', { ok: true, checks: [true, true, true, true] });
   const upNo = (await get(UP)).id;
   check('belum lunas tetap memakai slot di jadwal', (await get(UP)).status === 'bayar' && (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === true));
   check('CS tidak bisa mengonfirmasi lunas', (await pay(C.CS, UP, upTotal)).status === 403);
@@ -473,6 +462,29 @@ async function main() {
   check('FAT mengonfirmasi lunas: order masuk antrian', r.status === 201 && r.data.released === true && (await get(UP)).status === 'antrian', r);
   check('slot tidak lagi ditandai belum lunas', (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === false));
   check('customer B2B baru masuk database sebagai B2B (dropdown)', (await find(C.CS, { q: 'Brand Baru', kind: 'B2B' })).rows.some((x) => x.name === 'Brand Baru'));
+
+  if (SHEETS) {
+    console.log('# Unggah berkas besar per potongan (Apps Script)');
+    const { randomBytes } = await import('node:crypto');
+    const PART = 3 * 1024 * 1024, total = 7 * 1024 * 1024 + 123, blob = randomBytes(total), n = Math.ceil(total / PART);
+    let key, last;
+    for (let i = 0; i < n; i++) {
+      last = await call(C.CS, 'POST', '/api/files/upload-part', { index: i, total_size: total, last: i === n - 1, file_name: 'besar.cdr', content_type: 'application/octet-stream', key, data: blob.subarray(i * PART, Math.min(total, (i + 1) * PART)).toString('base64') });
+      if (i === 0) check('potongan pertama diterima', last.status === 201 && !!last.data.key, last);
+      key = last.data.key;
+    }
+    check('berkas 7 MB terunggah per potongan', last.status === 201 && last.data.done === true && last.data.received === total, last);
+    const meta = await call(C.SPV, 'GET', '/api/files/' + key);
+    check('berkas besar dibaca per potongan oleh Operator', meta.status === 200 && meta.data.parts === 3 && meta.data.size_bytes === total, meta);
+    const got = [];
+    for (let i = 0; i < meta.data.parts; i++) got.push(Buffer.from((await call(C.SPV, 'GET', '/api/files/' + key + '/part/' + i)).data.data, 'base64'));
+    check('isi berkas besar utuh setelah disusun ulang', Buffer.concat(got).equals(blob));
+    check('FAT tidak bisa mengunduh berkas besar', (await call(C.FAT, 'GET', '/api/files/' + key)).status === 404);
+    check('berkas di atas 50 MB ditolak', (await call(C.CS, 'POST', '/api/files/upload-part', { index: 0, total_size: 60 * 1024 * 1024, file_name: 'x.cdr', data: 'AAAA' })).status === 400);
+    check('potongan tidak berurutan ditolak', (await call(C.CS, 'POST', '/api/files/upload-part', { index: 3, total_size: total, key, file_name: 'besar.cdr', data: 'AAAA' })).status === 404);
+    r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1, file_key: key }));
+    check('berkas besar bisa dilampirkan ke order', r.status === 201, r);
+  }
 
   console.log('# Lacak publik');
   r = await call(anon, 'GET', '/api/public/track/' + trackA);

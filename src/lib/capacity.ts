@@ -159,7 +159,7 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
 }
 
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost';
-export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean }
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number }
 /** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
 export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
   const { slots, last } = plan(jobs, now, cfg);
@@ -181,6 +181,8 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
       const segs: Seg[] = [];
       let doneM = 0;
       let booked = 0;
+      const open = addWorkSeconds(start, 0, cfg.cal);
+      let lastEnd = open;
       if (isToday) {
         doneM = jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0);
         if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
@@ -190,8 +192,10 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         if (meter < 0.05) continue;
         const j = byId.get(sl.id)!;
         const kind: SegKind = RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
+        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY);
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
         booked += meter;
+        lastEnd = Math.max(lastEnd, to);
       }
       let free = capacity - doneM - booked;
       let lost = 0;
@@ -200,8 +204,8 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         lost = free - fr;
         free = fr;
       }
-      if (free > 0.05) segs.push({ kind: 'free', meter: round(free) });
-      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost) });
+      if (free > 0.05) segs.push({ kind: 'free', meter: round(free), start: Math.max(lastEnd, isToday ? now : open), end: closing(start, cfg.cal) });
+      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost), start: open, end: now });
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
     }
   }

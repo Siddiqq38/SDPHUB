@@ -31946,11 +31946,11 @@ var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "guda
 var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan"];
 var ACCESS_DEFAULT = {
   manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "loss", "layanan", "lacak"],
-  spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "cekfile", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
+  spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
   cs: ["dashboard", "papan", "harian", "input", "cs", "pelanggan", "bayar", "produksi", "serah", "stok", "loss", "layanan", "lacak"],
   crm: ["pelanggan", "layanan", "lacak"],
   store: ["input", "harian", "toko", "layanan", "lacak"],
-  op: ["cekfile", "harian", "produksi", "qc", "stok"],
+  op: ["harian", "produksi", "qc", "stok"],
   qc: ["qc", "harian", "produksi"],
   gudang: ["stok", "serah"],
   fat: ["bayar", "harian", "laporan", "analysis", "layanan", "lacak"]
@@ -31980,7 +31980,6 @@ var QC_CHECKS = {
   sub: ["Warna sesuai", "Bebas garis", "Tidak ghosting atau berbayang", "Hasil press merata", "Qty dan ukuran sesuai"]
   // usulan, menunggu SOP
 };
-var CURING = { minC: 130, maxC: 150, minS: 60, maxS: 90 };
 var step = (time, title, checks, photo) => ({ time, title, checks, photo });
 var MORNING = {
   dtf: [
@@ -32803,6 +32802,8 @@ function board(jobs, now2, cfg, count = 7) {
       const segs = [];
       let doneM = 0;
       let booked = 0;
+      const open = addWorkSeconds(start, 0, cfg.cal);
+      let lastEnd = open;
       if (isToday) {
         doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
         if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
@@ -32812,8 +32813,10 @@ function board(jobs, now2, cfg, count = 7) {
         if (meter < 0.05) continue;
         const j = byId.get(sl.id);
         const kind = RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
+        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY2);
+        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
         booked += meter;
+        lastEnd = Math.max(lastEnd, to);
       }
       let free = capacity - doneM - booked;
       let lost = 0;
@@ -32822,8 +32825,8 @@ function board(jobs, now2, cfg, count = 7) {
         lost = free - fr;
         free = fr;
       }
-      if (free > 0.05) segs.push({ kind: "free", meter: round(free) });
-      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost) });
+      if (free > 0.05) segs.push({ kind: "free", meter: round(free), start: Math.max(lastEnd, isToday ? now2 : open), end: closing(start, cfg.cal) });
+      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost), start: open, end: now2 });
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
     }
   }
@@ -32966,7 +32969,7 @@ async function withOrder(c, id, fn) {
 var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
 async function release(db, orderId) {
   const o = await db.prepare("SELECT status, total FROM orders WHERE id = ?").bind(orderId).first();
-  if (o.status !== "bayar" || await paidOf(db, orderId) < o.total) return false;
+  if (!["cek", "bayar"].includes(o.status) || await paidOf(db, orderId) < o.total) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -33032,7 +33035,7 @@ orderRoutes.post("/", async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?)`
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?)`
     ).bind(
       "TMP-" + track,
       track,
@@ -33145,14 +33148,6 @@ orderRoutes.post("/:id/start", async (c) => {
     return { ok: true, stage: o.stage };
   }));
 });
-orderRoutes.post("/:id/curing", async (c) => {
-  await allow(c, ["op", "spv"], "produksi");
-  return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
-    if (o.stage !== "dtf" || o.status !== "produksi") throw conflict("Order tidak sedang dicetak di mesin DTF");
-    await db.prepare("UPDATE orders SET status = 'curing' WHERE id = ?").bind(o.id).run();
-    return { ok: true };
-  }));
-});
 orderRoutes.post("/:id/finish", async (c) => {
   await allow(c, ["op", "spv"], "produksi");
   const b = await readJson(c);
@@ -33160,14 +33155,12 @@ orderRoutes.post("/:id/finish", async (c) => {
     let process2 = null;
     if (o.stage === "subp") {
       if (o.status !== "produksi") throw conflict("Order tidak sedang dicetak");
+    } else if (o.stage === "dtf") {
+      if (!["produksi", "curing"].includes(o.status)) throw conflict("Order tidak sedang dicetak di mesin DTF");
     } else {
-      const expected = o.stage === "dtf" ? "curing" : "produksi";
-      if (o.status !== expected) throw conflict(o.stage === "dtf" ? "Order belum masuk tahap curing" : "Order tidak sedang dipress");
+      if (o.status !== "produksi") throw conflict("Order tidak sedang dipress");
       const temp = reqNum(b, "temp", 0);
       const sec = reqNum(b, "seconds", 0);
-      if (o.stage === "dtf" && (temp < CURING.minC || temp > CURING.maxC || sec < CURING.minS || sec > CURING.maxS)) {
-        throw bad(`Standar curing ${CURING.minC} sampai ${CURING.maxC} \xB0C selama ${CURING.minS} sampai ${CURING.maxS} detik`);
-      }
       process2 = `${temp} \xB0C, ${sec} detik`;
     }
     const meter = o.rework_m ?? o.meter;
@@ -33219,9 +33212,12 @@ orderRoutes.post("/:id/handover", async (c) => {
   const receiver = reqStr(b, "receiver", 120);
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (o.status !== "siap") throw conflict("Order belum siap kirim");
-    await db.prepare("UPDATE orders SET status = 'selesai', receiver = ?, handed_at = ? WHERE id = ?").bind(receiver, now(), o.id).run();
-    await audit(db, c.get("user").id, "handover", "order", o.id);
-    return { ok: true };
+    const prefix = `GI-${localDay(now(), calendarOf(await loadSettings(db))).slice(2).replace(/-/g, "")}-`;
+    const taken = (await db.prepare("SELECT COUNT(*) n FROM orders WHERE gi_no LIKE ?").bind(prefix + "%").first()).n;
+    const giNo = prefix + String(taken + 1).padStart(3, "0");
+    await db.prepare("UPDATE orders SET status = 'selesai', receiver = ?, handed_at = ?, gi_no = ? WHERE id = ?").bind(receiver, now(), giNo, o.id).run();
+    await audit(db, c.get("user").id, "handover", "order", o.id, { gi_no: giNo });
+    return { ok: true, gi_no: giNo };
   }));
 });
 
@@ -33537,7 +33533,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 13,
+    api: 14,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -33592,6 +33588,8 @@ stateRoutes.get("/", async (c) => {
       receiver: o.receiver,
       fabric: o.fabric_sku,
       slotAt: o.slot_at,
+      giNo: o.gi_no,
+      handed: o.handed_at,
       createdBy: o.created_by,
       created: o.created_at,
       approved: o.approved_at,

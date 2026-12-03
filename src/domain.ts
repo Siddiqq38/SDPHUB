@@ -8,11 +8,11 @@ export type Page = (typeof GRANTABLE)[number] | 'atur' | 'pengguna' | 'akses' | 
 
 export const ACCESS_DEFAULT: Record<Exclude<Role, 'master'>, Page[]> = {
   manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
-  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'cekfile', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   cs: ['dashboard', 'papan', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   crm: ['pelanggan', 'layanan', 'lacak'],
   store: ['input', 'harian', 'toko', 'layanan', 'lacak'],
-  op: ['cekfile', 'harian', 'produksi', 'qc', 'stok'],
+  op: ['harian', 'produksi', 'qc', 'stok'],
   qc: ['qc', 'harian', 'produksi'],
   gudang: ['stok', 'serah'],
   fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak'],

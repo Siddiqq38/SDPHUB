@@ -31,7 +31,7 @@ const paidOf = async (db: Db, orderId: number) =>
 /** Order masuk antrian cetak hanya bila file sudah layak (status bayar) dan lunas. */
 async function release(db: Db, orderId: number): Promise<boolean> {
   const o = await db.prepare('SELECT status, total FROM orders WHERE id = ?').bind(orderId).first<any>();
-  if (o.status !== 'bayar' || (await paidOf(db, orderId)) < o.total) return false;
+  if (!['cek', 'bayar'].includes(o.status) || (await paidOf(db, orderId)) < o.total) return false; // 'cek' hanya untuk order lama
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -102,7 +102,7 @@ orderRoutes.post('/', async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'cek', ?,?,?,?,?)`,
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?)`,
     ).bind('TMP-' + track, track, type, svc, customerId, name, wa, source, source === 'Toko' ? (u.store || optStr(b, 'store', 100) || 'Toko') : null,
       JSON.stringify(items), meterOf(items), total, fileRef, fileKey, deadline, optStr(b, 'note', 500), svc === 'dtf' ? 'dtf' : 'subp', u.code, t, requestKey, fabric).run();
     const id = r.meta.last_row_id;
@@ -205,15 +205,6 @@ orderRoutes.post('/:id/start', async (c) => {
   }));
 });
 
-orderRoutes.post('/:id/curing', async (c) => {
-  await allow(c, ['op', 'spv'], 'produksi');
-  return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
-    if (o.stage !== 'dtf' || o.status !== 'produksi') throw conflict('Order tidak sedang dicetak di mesin DTF');
-    await db.prepare("UPDATE orders SET status = 'curing' WHERE id = ?").bind(o.id).run();
-    return { ok: true };
-  }));
-});
-
 orderRoutes.post('/:id/finish', async (c) => {
   await allow(c, ['op', 'spv'], 'produksi');
   const b = await readJson(c);
@@ -221,14 +212,13 @@ orderRoutes.post('/:id/finish', async (c) => {
     let process: string | null = null;
     if (o.stage === 'subp') {
       if (o.status !== 'produksi') throw conflict('Order tidak sedang dicetak');
+    } else if (o.stage === 'dtf') {
+      // Satu langkah: selesai cetak langsung ke QC dan kemas. Status 'curing' hanya untuk order lama.
+      if (!['produksi', 'curing'].includes(o.status)) throw conflict('Order tidak sedang dicetak di mesin DTF');
     } else {
-      const expected = o.stage === 'dtf' ? 'curing' : 'produksi';
-      if (o.status !== expected) throw conflict(o.stage === 'dtf' ? 'Order belum masuk tahap curing' : 'Order tidak sedang dipress');
+      if (o.status !== 'produksi') throw conflict('Order tidak sedang dipress');
       const temp = reqNum(b, 'temp', 0);
       const sec = reqNum(b, 'seconds', 0);
-      if (o.stage === 'dtf' && (temp < CURING.minC || temp > CURING.maxC || sec < CURING.minS || sec > CURING.maxS)) {
-        throw bad(`Standar curing ${CURING.minC} sampai ${CURING.maxC} °C selama ${CURING.minS} sampai ${CURING.maxS} detik`);
-      }
       process = `${temp} °C, ${sec} detik`;
     }
     const meter = o.rework_m ?? o.meter;
@@ -286,9 +276,13 @@ orderRoutes.post('/:id/handover', async (c) => {
   const receiver = reqStr(b, 'receiver', 120);
   return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
     if (o.status !== 'siap') throw conflict('Order belum siap kirim');
-    await db.prepare("UPDATE orders SET status = 'selesai', receiver = ?, handed_at = ? WHERE id = ?").bind(receiver, now(), o.id).run();
-    await audit(db, c.get('user').id, 'handover', 'order', o.id);
-    return { ok: true };
+    // Nomor Goods Issue berurutan per hari: GI-YYMMDD-001.
+    const prefix = `GI-${localDay(now(), calendarOf(await loadSettings(db))).slice(2).replace(/-/g, '')}-`;
+    const taken = (await db.prepare('SELECT COUNT(*) n FROM orders WHERE gi_no LIKE ?').bind(prefix + '%').first<{ n: number }>())!.n;
+    const giNo = prefix + String(taken + 1).padStart(3, '0');
+    await db.prepare("UPDATE orders SET status = 'selesai', receiver = ?, handed_at = ?, gi_no = ? WHERE id = ?").bind(receiver, now(), giNo, o.id).run();
+    await audit(db, c.get('user').id, 'handover', 'order', o.id, { gi_no: giNo });
+    return { ok: true, gi_no: giNo };
   }));
 });
 
