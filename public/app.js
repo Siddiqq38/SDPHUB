@@ -28,7 +28,7 @@ const MORNING={
 // Nama bawaan akun master di data lama ditampilkan sebagai nama pemegang akunnya.
 const nameOf=u=>u.role==='master'&&u.name==='Admin Sistem'?'Ahmad Assidiq':u.name;
 // Ikon garis sederhana (24x24).
-const ICONS={grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
+const ICONS={sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z',moon:'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
  plusbox:'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM12 8v8M8 12h8',headset:'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z',
  store:'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5',users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M17 14.5a6 6 0 0 1 4 5.5',
  search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',file:'M6 3h8l5 5v13H6zM14 3v5h5M9 13h6M9 17h6',layers:'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
@@ -38,6 +38,12 @@ const ICONS={grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5
  login:'M14 4h5v16h-5M3 12h11M10 8l4 4-4 4',logout:'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',refresh:'M20 11a8 8 0 0 0-14-4.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4.5l2-2.5M20 20v-5h-5',
  truck:'M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',coins:'M4 7c0-3 11-3 11 0s-11 3-11 0zM4 7v8c0 2 4 3 7 2M4 11c0 2 4 3 7 2M11 15c0-3 10-3 10 0s-10 3-10 0zM11 15v4c0 3 10 3 10 0v-4',alert:'M12 4l10 17H2zM12 10v5M12 18h.01',camera:'M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z',image:'M4 5h16v14H4zM4 16l5-5 5 5 2-2 4 4M15.5 9.5h.01',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',clock:'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',board:'M3 5h18v3H3zM3 10.5h12v3H3zM3 16h16v3H3z',chev:'M6 9l6 6 6-6',eyeoff:'M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8M6.6 6.6A16.5 16.5 0 0 0 2 12s4 6 10 6a9.7 9.7 0 0 0 4-.9M9.9 9.9a3 3 0 0 0 4.2 4.2'};
 const PAGE_ICON={masuk:'login',dashboard:'grid',papan:'board',harian:'file',laporan:'chart',analysis:'trend',input:'plusbox',cs:'headset',toko:'store',pelanggan:'users',lacak:'search',cekfile:'file',produksi:'layers',qc:'check',serah:'box',bayar:'wallet',stok:'archive',loss:'trend',layanan:'tag',atur:'sliders',pengguna:'user',akses:'shield',data:'database',akun:'user'};
+// Mode terang / malam: disimpan di perangkat; tanpa pilihan mengikuti pengaturan sistem.
+const themeNow=()=>document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('sdp-theme',t);}catch{}}
+try{const t=localStorage.getItem('sdp-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}
+function themeBtn(){const dark=themeNow()==='dark',label=dark?'Ganti ke mode terang':'Ganti ke mode malam';
+ const b=h('button',{class:'themebtn',type:'button',title:label,'aria-label':label,onclick:()=>{setTheme(themeNow()==='dark'?'light':'dark');b.replaceWith(themeBtn());}},icon(dark?'sun':'moon'));return b;}
 function icon(name){const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),p=document.createElementNS(NS,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','i');svg.setAttribute('aria-hidden','true');p.setAttribute('d',ICONS[name]);svg.append(p);return svg;}
 
 /** Kolom password dengan tombol mata untuk melihat atau menyembunyikan isinya. */
@@ -500,6 +506,8 @@ function nextSlot(svc,meters){const pct=S.settings.capPct||90,fin=(svc==='dtf'?S
 // PET film terpakai (meter order + spasi antar file + nama customer) ditampilkan bila lebih panjang dari meter order.
 const filmNote=o=>o.service==='dtf'&&!o.reworkM&&o.filmM>o.meter?' · film '+num(o.filmM)+' m':'';
 const detailText=o=>(o.type==='retail'&&o.service==='dtf'?itemsText(o):num(meterOf(o))+' m')+filmNote(o);
+// Jam saja bila hari ini, selain itu hari singkat + jam (mis. Sen 09.00).
+const shortTime=t=>{const day=x=>new Date(x).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar'});return day(t)===day(Date.now())?hm(t):new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar',weekday:'short'})+' '+hm(t);};
 const hm=t=>new Date(t).toLocaleTimeString('id-ID',{timeZone:'Asia/Makassar',hour:'2-digit',minute:'2-digit',hour12:false}).replace(':','.');
 // Cetak Goods Issue: jendela cetak sederhana; simpan sebagai PDF lewat dialog cetak browser.
 function printGI(o){const w=window.open('','_blank');if(!w)return toast('Izinkan pop-up untuk mencetak Goods Issue.');
@@ -520,7 +528,11 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
  return[h('div',{class:'head'},h('div',{},h('h1',{},'Dashboard SDP'),h('p',{class:'muted'},'Ringkasan operasional DTF & Sublimasi')),
    h('div',{class:'row'},sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
   period==='all'?null:h('p',{class:'small muted'},'Angka mencakup order yang diinput dalam periode terpilih. SKU di bawah minimum selalu kondisi saat ini.'),
-  h('div',{class:'stats'},(()=>{const go=openTo(['papan']);return h(go?'a':'div',{class:'stat nextslot',...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),...['dtf','sub'].map(svc=>{const r=nextSlot(svc,10);return h('div',{class:'small'},h('b',{},svc==='dtf'?'DTF: ':'Sublim: '),r?'mesin bebas mulai '+dt(r.start)+'; order 10 m selesai ±'+dt(r.end):'norma waktu belum diatur');})));})(),
+  h('div',{class:'stats'},(()=>{const go=openTo(['papan']),r={dtf:nextSlot('dtf',10),sub:nextSlot('sub',10)};
+   // Ringkas: jam mesin bebas per layanan. Detail (order 10 m selesai) ada di tooltip dan Capacity Board.
+   const line=svc=>h('div',{class:'nx'},h('span',{class:'small muted'},svc==='dtf'?'DTF':'Sublim'),h('b',{},r[svc]?shortTime(r[svc].start):'-'));
+   const tip=['dtf','sub'].map(svc=>(svc==='dtf'?'DTF':'Sublim')+': '+(r[svc]?'mesin bebas '+dt(r[svc].start)+', order 10 m selesai ±'+dt(r[svc].end):'norma waktu belum diatur')).join('\n');
+   return h(go?'a':'div',{class:'stat nextslot',title:tip,...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),h('div',{class:'nxs'},line('dtf'),line('sub')),h('div',{class:'small muted'},'Jam mesin bebas untuk order baru.')));})(),
       stat('layers','Antrian DTF',num(sumOf(dtf,meterOf))+' m',dtf.length+' order di antrian produksi.',['produksi'],'dtf'),stat('layers','Antrian Sublim',num(sumOf(sub,meterOf))+' m',sub.length+' order, print dan press.',['produksi'],'sub'),
    stat('wallet','Menunggu pelunasan',n('cek','revisi','bayar'),'Belum boleh diproses.',['bayar','cs']),stat('box','QC dan kemas',n('qc','packing'),'Order dalam proses QC dan pengemasan.',['qc']),
    stat('truck','Siap kirim',n('siap'),'Order siap diserahkan.',['serah','toko']),stat('coins','Nilai order berjalan',money(sumOf(open,o=>o.total)),'Belum tentu sudah dibayar.',['laporan','bayar']),
@@ -933,8 +945,8 @@ function render(){
  if(p==='lacak'&&parts[1])trackArg=parts[1];
  if(!ok.includes(p))p=home();
  const out=async()=>{try{await api('POST','/api/auth/logout',{});}catch(e){}me=null;S=null;setToken('');if(await connect()){goto('masuk');toast('Anda sudah keluar.');}};
- document.getElementById('who').replaceChildren(...(me?[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},nameOf(me)),h('span',{},ROLES[me.role]+' · '+me.code))),h('div',{class:'acts'},S?h('button',{onclick:ev=>act(ev,async()=>{},'Data dimuat ulang.')},icon('refresh'),'Muat ulang'):null,h('button',{onclick:out},icon('logout'),'Keluar'))]
-  :[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},'Belum masuk'))),h('div',{class:'acts'},h('a',{class:'btn',href:'#masuk'},icon('login'),'Masuk'))]));
+ document.getElementById('who').replaceChildren(...(me?[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},nameOf(me)),h('span',{},ROLES[me.role]+' · '+me.code)),themeBtn()),h('div',{class:'acts'},S?h('button',{onclick:ev=>act(ev,async()=>{},'Data dimuat ulang.')},icon('refresh'),'Muat ulang'):null,h('button',{onclick:out},icon('logout'),'Keluar'))]
+  :[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},'Belum masuk')),themeBtn()),h('div',{class:'acts'},h('a',{class:'btn',href:'#masuk'},icon('login'),'Masuk'))]));
  document.getElementById('menu').replaceChildren(...GROUPS.flatMap(([title,keys])=>{const ks=keys.filter(k=>ok.includes(k));return ks.length?[h('span',{class:'grp'},title),...ks.map(k=>h('a',{href:'#'+k,'aria-current':k===p?'page':null},icon(PAGE_ICON[k]),PAGES[k]))]:[];}));
  if(p!==shownPage){shownPage=p;const nav=document.getElementById('menu'),on=nav.querySelector('[aria-current]');if(on){const n=nav.getBoundingClientRect(),r=on.getBoundingClientRect();if(r.top<n.top||r.bottom>n.bottom)nav.scrollTop+=r.top-n.top-n.height/2;if(r.left<n.left||r.right>n.right)nav.scrollLeft+=r.left-n.left-12;}}
  try{const made=S&&(p==='cs'||p==='toko')&&S.orders.find(o=>o.dbId===newOrder);

@@ -180,3 +180,8 @@ main>.login{margin:4vh auto 0}
 .monitor{flex-direction:column;align-items:stretch}.machine-icon{align-self:center}.tip{left:50%;transform:translateX(-50%)}
 .head h1{font-size:28px}.kpi.l{font-size:20px}.kpi.xl{font-size:17px}
 }
+
+/* Estimasi order berikutnya: ringkas, satu baris per layanan */
+.nxs{display:flex;flex-direction:column;margin:2px 0}.nx{display:flex;align-items:baseline;gap:8px;line-height:1.25}.nx span{min-width:46px}.nx b{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* Tombol mode terang / malam, di samping nama akun */
+.themebtn{margin-left:auto;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border-radius:50%;background:transparent;color:inherit;border:1px solid var(--side-line)}.themebtn:hover{background:rgba(255,255,255,.08)}.themebtn .i{width:18px;height:18px}
