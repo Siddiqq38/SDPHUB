@@ -3,7 +3,7 @@ import { getCookie } from 'hono/cookie';
 import { sha256 } from './lib/auth.ts';
 import type { Db } from './db.ts';
 import type { Storage } from './storage.ts';
-import { ACCESS_DEFAULT, RuleError, type Page, type Role } from './domain.ts';
+import { ACCESS_DEFAULT, GRANTABLE, RuleError, type Page, type Role } from './domain.ts';
 import { DEFAULT_CALENDAR, parseBlocks, withOvertime, type CalendarConfig } from './lib/calendar.ts';
 
 export type Env = {
@@ -103,7 +103,8 @@ export function numericSettings(s: Record<string, string>): Record<string, numbe
 }
 /** Angka perencanaan kapasitas: persen kapasitas dijual, menit tahan slot, estimasi menit finishing. */
 // normSubPrint dan normPress: estimasi umum (menit per meter x 60) sampai norma aktual diukur; bisa diubah di Pengaturan.
-export const PLAN_DEFAULT: Record<string, number> = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
+// filmGapCm dan filmNameCm: margin PET film DTF (spasi antar file per file, ruang nama customer per order), 0 = tidak dipakai.
+export const PLAN_DEFAULT: Record<string, number> = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2 };
 /** Jam produksi efektif (menit prepare dan test print sudah dikeluarkan). */
 export const WORK_BLOCKS_DEFAULT = '09:00-12:00,13:00-21:30';
 export function overtimeOf(s: Record<string, string>): { day: string; start: string; end: string; reason: string; by: string }[] {
@@ -130,7 +131,8 @@ export function calendarOf(s: Record<string, string>): CalendarConfig {
 export async function pagesOf(db: Db, role: Role): Promise<Page[]> {
   if (role === 'master') return [];
   const row = await db.prepare('SELECT pages FROM role_access WHERE role = ?').bind(role).first<{ pages: string }>();
-  return row ? (JSON.parse(row.pages) as Page[]) : ACCESS_DEFAULT[role];
+  const pages = row ? (JSON.parse(row.pages) as Page[]) : ACCESS_DEFAULT[role];
+  return pages.filter((p) => (GRANTABLE as readonly string[]).includes(p)); // menu yang sudah dihapus (cekfile) diabaikan
 }
 
 /**

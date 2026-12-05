@@ -167,7 +167,7 @@ const validBlocks = (v: string) => {
     return true;
   });
 };
-const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'finSub', 'work_blocks', 'shift2_start'];
+const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'work_blocks', 'shift2_start'];
 opsRoutes.put('/admin/settings', async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -179,7 +179,9 @@ opsRoutes.put('/admin/settings', async (c) => {
     } else if (k === 'work_blocks') {
       if (typeof v !== 'string' || !validBlocks(v)) throw bad('Jam produksi ditulis seperti 09:00-12:00,13:00-21:30');
     } else if (k === 'capPct' && v !== null && (v as number) > 100) throw bad('Persen kapasitas maksimal 100');
-    if (k !== 'work_blocks' && k !== 'shift2_start' && v !== null && !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e9)) throw bad(`Nilai "${k}" harus angka lebih dari 0, atau kosong`);
+    const margin = k === 'filmGapCm' || k === 'filmNameCm';
+    if (margin && v !== null && !(typeof v === 'number' && v >= 0 && v <= 20)) throw bad('Margin film diisi 0 sampai 20 cm');
+    if (!margin && k !== 'work_blocks' && k !== 'shift2_start' && v !== null && !(typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e9)) throw bad(`Nilai "${k}" harus angka lebih dari 0, atau kosong`);
     if (k === 'priceDtf' && v === null) throw bad('Harga DTF tidak boleh kosong');
     if (k.startsWith('price') && v !== null && !Number.isInteger(v)) throw bad('Harga rupiah harus bilangan bulat');
     stmts.push(c.env.DB.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, v === null ? '' : String(v)));

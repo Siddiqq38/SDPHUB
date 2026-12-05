@@ -4,7 +4,7 @@ import {
   allow, audit, authn, bad, calendarOf, conflict, loadSettings, now, numericSettings, optStr, overtimeOf, readJson, reqStr, oneOf, rule, type AppEnv,
 } from '../core.ts';
 import type { Db } from '../db.ts';
-import { DEADLINE_RE, buildItems, meterOf, totalOf } from '../domain.ts';
+import { DEADLINE_RE, buildItems, filesOf, filmMeter, meterOf, totalOf } from '../domain.ts';
 import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
@@ -19,10 +19,10 @@ export function planConfig(raw: Record<string, string>): PlanConfig {
   };
 }
 
-/** Order yang memakai kapasitas (aktif) dan yang selesai cetak dalam 24 jam terakhir. */
+/** Order yang memakai kapasitas (aktif) dan yang selesai cetak dalam 24 jam terakhir. `meter` = panjang film termasuk margin bila ada. */
 export async function activeJobs(db: Db): Promise<Job[]> {
   const rows = await db.prepare(
-    `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
+    `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
        o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`,
@@ -51,7 +51,9 @@ async function quote(db: Db, b: Record<string, any>) {
   const raw = await loadSettings(db);
   const items = rule(() => buildItems({ service, qty: b.qty, meter: b.meter, width: b.width }, numericSettings(raw)));
   const meter = meterOf(items);
-  return { raw, meter, total: totalOf(items), deadline, result: await evaluate(db, raw, service === 'sub' ? 'sub' : 'dtf', meter, deadline), service };
+  const files = rule(() => filesOf(service, items, b.files));
+  const film = filmMeter(service === 'sub' ? 'sub' : 'dtf', meter, files, numericSettings(raw));
+  return { raw, meter, files, film, total: totalOf(items), deadline, result: await evaluate(db, raw, service === 'sub' ? 'sub' : 'dtf', film, deadline), service };
 }
 
 export const capacityRoutes = new Hono<AppEnv>();
@@ -67,9 +69,9 @@ capacityRoutes.post('/check', async (c) => {
   const fabric = typeof body.fabric_sku === 'string' ? body.fabric_sku : null;
   const materials = stages.map((stage) => {
     const codes = candidates(plan.skus, stage, fabric);
-    return { stage, need: q.meter, free: freeOf(codes, plan.lots, plan.booked) };
+    return { stage, need: q.film, free: freeOf(codes, plan.lots, plan.booked) };
   });
-  return c.json({ meter: q.meter, total: q.total, ...q.result, materials });
+  return c.json({ meter: q.meter, files: q.files, film: q.film, total: q.total, ...q.result, materials });
 });
 
 // Customer batal karena jadwal penuh: dicatat sebagai loss sales tanpa membuat order.
