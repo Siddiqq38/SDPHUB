@@ -530,10 +530,10 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
    h('div',{class:'row'},themeBtn('top'),sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
   period==='all'?null:h('p',{class:'small muted'},'Angka mencakup order yang diinput dalam periode terpilih. SKU di bawah minimum selalu kondisi saat ini.'),
   h('div',{class:'stats'},(()=>{const go=openTo(['papan']),r={dtf:nextSlot('dtf',10),sub:nextSlot('sub',10)};
-   // Ringkas: jam mesin bebas per layanan. Detail (order 10 m selesai) ada di tooltip dan Capacity Board.
+   // Ringkas: jam mesin bebas per layanan, tanpa keterangan. Detail (order 10 m selesai) ada di tooltip dan Capacity Board.
    const line=svc=>h('div',{class:'nx'},h('span',{class:'small muted'},svc==='dtf'?'DTF':'Sublim'),h('b',{},r[svc]?shortTime(r[svc].start):'-'));
    const tip=['dtf','sub'].map(svc=>(svc==='dtf'?'DTF':'Sublim')+': '+(r[svc]?'mesin bebas '+dt(r[svc].start)+', order 10 m selesai ±'+dt(r[svc].end):'norma waktu belum diatur')).join('\n');
-   return h(go?'a':'div',{class:'stat nextslot',title:tip,...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),h('div',{class:'nxs'},line('dtf'),line('sub')),h('div',{class:'small muted'},'Jam mesin bebas untuk order baru.')));})(),
+   return h(go?'a':'div',{class:'stat nextslot',title:tip,...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),h('div',{class:'nxs'},line('dtf'),line('sub'))));})(),
       stat('layers','Antrian DTF',num(sumOf(dtf,meterOf))+' m',dtf.length+' order di antrian produksi.',['produksi'],'dtf'),stat('layers','Antrian Sublim',num(sumOf(sub,meterOf))+' m',sub.length+' order, print dan press.',['produksi'],'sub'),
    stat('wallet','Menunggu pelunasan',n('cek','revisi','bayar'),'Belum boleh diproses.',['bayar','cs']),stat('box','QC dan kemas',n('qc','packing'),'Order dalam proses QC dan pengemasan.',['qc']),
    stat('truck','Siap kirim',n('siap'),'Order siap diserahkan.',['serah','toko']),stat('coins','Nilai order berjalan',money(sumOf(open,o=>o.total)),'Belum tentu sudah dibayar.',['laporan','bayar']),
