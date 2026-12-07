@@ -42,8 +42,9 @@ const PAGE_ICON={masuk:'login',dashboard:'grid',papan:'board',harian:'file',lapo
 const themeNow=()=>document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
 function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('sdp-theme',t);}catch{}}
 try{const t=localStorage.getItem('sdp-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}
-function themeBtn(){const dark=themeNow()==='dark',label=dark?'Ganti ke mode terang':'Ganti ke mode malam';
- const b=h('button',{class:'themebtn',type:'button',title:label,'aria-label':label,onclick:()=>{setTheme(themeNow()==='dark'?'light':'dark');b.replaceWith(themeBtn());}},icon(dark?'sun':'moon'));return b;}
+// Semua tombol mode (sidebar dan kepala Dashboard) ikut diperbarui saat salah satunya ditekan.
+function paintThemeBtn(b){const dark=themeNow()==='dark',label=dark?'Ganti ke mode terang':'Ganti ke mode malam';b.title=label;b.setAttribute('aria-label',label);b.replaceChildren(icon(dark?'sun':'moon'));return b;}
+function themeBtn(extra){return paintThemeBtn(h('button',{class:'themebtn'+(extra?' '+extra:''),type:'button',onclick:()=>{setTheme(themeNow()==='dark'?'light':'dark');document.querySelectorAll('.themebtn').forEach(paintThemeBtn);}}));}
 function icon(name){const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),p=document.createElementNS(NS,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','i');svg.setAttribute('aria-hidden','true');p.setAttribute('d',ICONS[name]);svg.append(p);return svg;}
 
 /** Kolom password dengan tombol mata untuk melihat atau menyembunyikan isinya. */
@@ -526,7 +527,7 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
    ['QC dan kemas','Pemeriksaan hasil dan pengemasan.',c('qc','packing'),['qc']],['Siap kirim','Siap diserahkan ke pelanggan.',c('siap'),['serah','toko']]];
   return card(h('div',{class:'row'},h('h2',{},title),svcTag(svc)),h('ol',{class:'flow'},steps.map(([t,d,count,pages],i)=>{const go=openTo(pages,svc);return h('li',{},h(go?'a':'div',{class:'step',...go},h('span',{class:'no'},i+1),h('span',{class:'tx'},h('b',{},t),h('span',{class:'small muted'},d)),h('span',{class:'cnt'+(count?' on':'')},count)));})));};
  return[h('div',{class:'head'},h('div',{},h('h1',{},'Dashboard SDP'),h('p',{class:'muted'},'Ringkasan operasional DTF & Sublimasi')),
-   h('div',{class:'row'},sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
+   h('div',{class:'row'},themeBtn('top'),sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
   period==='all'?null:h('p',{class:'small muted'},'Angka mencakup order yang diinput dalam periode terpilih. SKU di bawah minimum selalu kondisi saat ini.'),
   h('div',{class:'stats'},(()=>{const go=openTo(['papan']),r={dtf:nextSlot('dtf',10),sub:nextSlot('sub',10)};
    // Ringkas: jam mesin bebas per layanan. Detail (order 10 m selesai) ada di tooltip dan Capacity Board.
