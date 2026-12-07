@@ -13,7 +13,7 @@ var SCHEMA = {
   settings: 'key,value',
   role_access: 'role,pages',
   customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#',
-  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#,gi_no',
+  orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#,gi_no,files#,film_m#',
   payments: 'id#,order_id#,amount#,method,by_user,at#,request_key',
   skus: 'code,name,svc,unit,stock#,min_stock#,use_per_m#,machine',
   stock_ledger: 'id#,sku_code,type,qty#,ref,by_user,at#,lot_code,note,request_key',
@@ -36,7 +36,8 @@ var PHOTO_TYPES = /^image\/(jpeg|png|webp|heic|heif)$/;
 
 // ---------- Aturan bisnis (harus sama dengan src/domain.ts) ----------
 var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'];
-var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'];
+var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'];
+// 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk operator sudah final.
 var ACCESS_DEFAULT = {
   manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
   spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
@@ -48,7 +49,7 @@ var ACCESS_DEFAULT = {
   gudang: ['stok', 'serah'],
   fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak']
 };
-var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
+var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
 var RETAIL = {
   'DTF Logo': { w: 15, l: 10, p: [6000, 5500, 4500] },
   'DTF A': { w: 21, l: 15, p: [10000, 9000, 7000] },
@@ -63,7 +64,13 @@ var NORM_KEY = { dtf: 'normDtf', subp: 'normSubPrint', cal: 'normPress' };
 var EXTRA_PHOTOS = ['Bukti tambahan 1', 'Bukti tambahan 2', 'Bukti tambahan 3'];
 var SHIFT2_DEFAULT = '16:30';
 // normSubPrint dan normPress: estimasi umum (detik per meter) sampai norma aktual diukur; bisa diubah di Pengaturan.
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2 };
+// Margin PET film per order DTF: spasi antar file (per file) + ruang tulis nama customer (sekali per order).
+// Contoh: order 1 m dengan 3 file = 1 + (3 x 2 + 2) / 100 = 1,08 m film. Bisa diubah di Pengaturan (0 = tidak dipakai).
+function filmOf_(service, meter, files, s) {
+  if (service !== 'dtf') return meter;
+  return round2_(meter + ((s.filmGapCm || 0) * files + (s.filmNameCm || 0)) / 100);
+}
 var WORK_BLOCKS_DEFAULT = '09:00-12:00,13:00-21:30';
 var FILE_CHECK_COUNT = 4;
 var QC_CHECK_COUNT = { dtf: 5, sub: 5 };
@@ -341,7 +348,7 @@ function childFolder_(parent, name) {
 }
 function pages_(db, role) {
   var row = db.find('role_access', function (r) { return r.role === role; });
-  return row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role] || [];
+  return (row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role] || []).filter(function (p) { return GRANTABLE.indexOf(p) >= 0; });
 }
 function allow_(ctx, roles, page) {
   var u = ctx.user;
@@ -364,7 +371,7 @@ function activeJobs_(db) {
   var since = Date.now() - 864e5, paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
-    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
+    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.film_m || o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
   }).sort(function (a, b) { return a.id - b.id; });
 }
 function effective_(start, end, c) {
@@ -541,21 +548,29 @@ function evaluate_(db, raw, service, meter, deadline) {
   return { ready: ready, target: target, fits: fits, byDeadline: !!deadline, suggest: ready === null ? null : suggestDeadline_(ready, cfg.cal),
     message: fits ? '' : 'Kapasitas tidak cukup untuk ' + (deadline ? 'deadline' : 'SLA standar') + ' ' + showTime_(target, cfg.cal) + '. Paling cepat selesai ' + showTime_(ready, cfg.cal) + '.' };
 }
+// Jumlah file desain dalam satu order (untuk spasi antar file). Kosong: maklon 1, retail = jumlah ukuran.
+function filesOf_(b, items) {
+  if (b.files === undefined || b.files === null || b.files === '') return b.service === 'dtfr' ? items.length : 1;
+  var n = Number(b.files);
+  if (!(n >= 1 && n <= 1000 && n % 1 === 0)) throw err_(400, 'Jumlah file harus bilangan bulat 1 sampai 1000');
+  return n;
+}
 function quote_(db, b) {
   var service = one_(b, 'service', ['dtfr', 'dtfm', 'sub']), deadline = deadline_(b), raw = settings_(db);
   var items = buildItems_(b, numeric_(raw));
   var meter = round2_(items.reduce(function (a, i) { return a + i.meter; }, 0));
   var total = Math.round(items.reduce(function (a, i) { return a + i.price * i.qty; }, 0));
-  return { raw: raw, meter: meter, total: total, result: evaluate_(db, raw, service === 'sub' ? 'sub' : 'dtf', meter, deadline) };
+  var svc = service === 'sub' ? 'sub' : 'dtf', files = filesOf_(b, items), film = filmOf_(svc, meter, files, numeric_(raw));
+  return { raw: raw, meter: meter, files: files, film: film, total: total, result: evaluate_(db, raw, svc, film, deadline) };
 }
 function capacityRoute_(ctx, action, b) {
   var db = ctx.db, u = ctx.user;
   if (action === 'check') {
     allow_(ctx, ['cs', 'store'], 'input');
-    var q = quote_(db, b), data = { meter: q.meter, total: q.total };
+    var q = quote_(db, b), data = { meter: q.meter, files: q.files, film: q.film, total: q.total };
     Object.keys(q.result).forEach(function (k) { data[k] = q.result[k]; });
     var plan = materialPlan_(db), fab = typeof b.fabric_sku === 'string' ? b.fabric_sku : null;
-    data.materials = (b.service === 'sub' ? ['subp', 'cal'] : ['dtf']).map(function (stage) { return { stage: stage, need: q.meter, free: freeOf_(candidates_(plan.skus, stage, fab), plan.lots, plan.booked) }; });
+    data.materials = (b.service === 'sub' ? ['subp', 'cal'] : ['dtf']).map(function (stage) { return { stage: stage, need: q.film, free: freeOf_(candidates_(plan.skus, stage, fab), plan.lots, plan.booked) }; });
     return { status: 200, data: data };
   }
   if (action === 'loss') {
@@ -1078,6 +1093,7 @@ function createOrder_(ctx, b) {
   var items = buildItems_(b, numeric_(raw));
   var total = Math.round(items.reduce(function (a, i) { return a + i.price * i.qty; }, 0));
   var meter = round2_(items.reduce(function (a, i) { return a + i.meter; }, 0));
+  var files = filesOf_(b, items), film = filmOf_(service === 'sub' ? 'sub' : 'dtf', meter, files, numeric_(raw));
   // Order sublim memilih kain (bila SKU kain sudah terdaftar) agar roll bisa direkomendasikan.
   var fabric = null;
   if (service === 'sub') {
@@ -1087,7 +1103,7 @@ function createOrder_(ctx, b) {
     if (!fabric && fabrics.length) throw err_(400, 'Pilih bahan kain');
   }
   // Order hanya diterima bila jadwal masih cukup (deadline, atau SLA standar bila kosong).
-  var capacity = evaluate_(db, raw, service === 'sub' ? 'sub' : 'dtf', meter, deadline);
+  var capacity = evaluate_(db, raw, service === 'sub' ? 'sub' : 'dtf', film, deadline);
   if (!capacity.fits) throw err_(409, capacity.message);
   var customerId = null, name, wa;
   if (b.customer_code) {
@@ -1110,16 +1126,16 @@ function createOrder_(ctx, b) {
   db.insert('orders', {
     id: id, order_no: orderNo, track_code: track, type: type, service: svc, customer_id: customerId, customer_name: name, wa: wa, source: source,
     store: source === 'Toko' ? u.store || opt_(b, 'store', 100) || 'Toko' : null, items: JSON.stringify(items), meter: meter, total: total, file_ref: fileRef, file_key: fileKey,
-    deadline: deadline, note: opt_(b, 'note', 500), status: 'bayar', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric
+    deadline: deadline, note: opt_(b, 'note', 500), status: 'bayar', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric, files: files, film_m: film
   });
   audit_(ctx, 'order_created', 'order', id);
-  return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total } };
+  return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total, meter: meter, film: film } };
 }
 
 function orderAction_(ctx, id, action, b) {
   var db = ctx.db, u = ctx.user, now = Date.now();
   var rules = {
-    'file-check': [['op', 'spv'], 'cekfile'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['fat'], 'bayar'],
+    'file-check': [['op', 'spv'], 'produksi'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['fat'], 'bayar'],
     priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
     qc: [['op', 'qc', 'spv'], 'qc'], pack: [['op', 'qc', 'spv'], 'qc'], handover: [['cs', 'spv', 'gudang'], 'serah']
   };
@@ -1453,7 +1469,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 14, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 15, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1467,7 +1483,7 @@ function state_(ctx) {
       return {
         dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: custCode[o.customer_id] || null, customer: o.customer_name, wa: contact ? o.wa : '', source: o.source, store: o.store || '-',
         items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key, deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-        receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at == null ? null : o.slot_at, giNo: o.gi_no || null, handed: o.handed_at == null ? null : o.handed_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
+        receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at == null ? null : o.slot_at, giNo: o.gi_no || null, files: o.files || null, filmM: o.film_m || o.meter, handed: o.handed_at == null ? null : o.handed_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: pays[o.id] || []
       };
     });
   }
@@ -1799,10 +1815,11 @@ function route_(req) {
     if (!keys.length) throw err_(400, 'Tidak ada perubahan');
     keys.forEach(function (key2) {
       var v = b[key2];
-      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'finSub', 'work_blocks', 'shift2_start'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'work_blocks', 'shift2_start'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
       if (key2 === 'shift2_start') { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw err_(400, 'Jam mulai shift 2 ditulis seperti 16:30'); return; }
       if (key2 === 'work_blocks') { if (typeof v !== 'string' || !validBlocks_(v)) throw err_(400, 'Jam produksi ditulis seperti 09:00-12:00,13:00-21:30'); return; }
       if (key2 === 'capPct' && v !== null && v > 100) throw err_(400, 'Persen kapasitas maksimal 100');
+      if ((key2 === 'filmGapCm' || key2 === 'filmNameCm') && v !== null) { if (!(typeof v === 'number' && v >= 0 && v <= 20)) throw err_(400, 'Margin film diisi 0 sampai 20 cm'); return; }
       if (v !== null && !(typeof v === 'number' && isFinite(v) && v > 0 && v < 1e9)) throw err_(400, 'Nilai "' + key2 + '" harus angka lebih dari 0, atau kosong');
       if (key2 === 'priceDtf' && v === null) throw err_(400, 'Harga DTF tidak boleh kosong');
       if (key2.indexOf('price') === 0 && v !== null && v % 1 !== 0) throw err_(400, 'Harga rupiah harus bilangan bulat');

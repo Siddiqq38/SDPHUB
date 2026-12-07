@@ -182,7 +182,8 @@ async function main() {
   check('satu mesin satu order', r.status === 409 && /Mesin/.test(r.data.error), r);
   const plan = (await state(C.OPR)).materials;
   const needA = plan.needs.find((n) => n.id === A && n.stage === 'dtf');
-  check('roll direkomendasikan untuk order berjalan', needA.picks.length === 1 && needA.picks[0].lot === 'FLM001-01' && needA.picks[0].take === 10 && needA.picks[0].bin === 'A1.2' && needA.short === 0, needA);
+  // 10 m order DTF maklon, 1 file: film = 10 + (1 x 2 cm spasi + 2 cm nama customer) / 100 = 10,04 m.
+  check('roll direkomendasikan untuk order berjalan', needA.picks.length === 1 && needA.picks[0].lot === 'FLM001-01' && needA.picks[0].take === 10.04 && needA.picks[0].bin === 'A1.2' && needA.short === 0, needA);
   check('bahan terbooking dihitung', plan.booked['SDP-DTF-FLM-60'] >= 12, plan.booked);
   check('selesai tanpa catatan roll ditolak', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70 })).status === 400);
   check('roll bahan lain ditolak', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'RCVKN001-01', produksi: 10 }] })).status === 400);
@@ -257,7 +258,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 14);
+  check('versi server dikirim', (await state(C.CS)).api === 15);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -289,6 +290,22 @@ async function main() {
   check('lembur dihapus', (await capOf()) === capBefore);
   check('jam produksi salah ditolak', (await call(master, 'PUT', '/api/admin/settings', { work_blocks: '13:00-12:00' })).status === 400);
   check('persen kapasitas di atas 100 ditolak', (await call(master, 'PUT', '/api/admin/settings', { capPct: 120 })).status === 400);
+
+  console.log('# Margin PET film');
+  r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1, files: 3 });
+  check('film = meter + spasi per file + nama customer (1 m, 3 file = 1,08 m)', r.status === 200 && r.data.meter === 1 && r.data.files === 3 && r.data.film === 1.08 && r.data.materials[0].need === 1.08, r.data);
+  r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1 });
+  check('jumlah file kosong dihitung 1 untuk maklon', r.data.files === 1 && r.data.film === 1.04, r.data);
+  r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'sub', width: 'priceSub160', meter: 1, fabric_sku: 'KIM001', files: 3 });
+  check('sublim tanpa margin film', r.data.film === 1, r.data);
+  check('jumlah file tidak valid ditolak', (await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1, files: 0 })).status === 400);
+  check('margin film negatif ditolak', (await call(master, 'PUT', '/api/admin/settings', { filmGapCm: -1 })).status === 400);
+  check('margin film 0 diterima', (await call(master, 'PUT', '/api/admin/settings', { filmGapCm: 0, filmNameCm: 3 })).status === 200);
+  r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1, files: 5 });
+  check('margin film mengikuti Pengaturan', r.data.film === 1.03, r.data);
+  await call(master, 'PUT', '/api/admin/settings', { filmGapCm: null, filmNameCm: null });
+  r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1, files: 1 });
+  check('margin film kosong kembali ke 2 cm + 2 cm', r.data.film === 1.04, r.data);
 
   console.log('# Penolakan dan loss sales');
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001' }));

@@ -3,7 +3,8 @@
 export const ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'] as const;
+export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'] as const;
+// 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk ke operator sudah final.
 export type Page = (typeof GRANTABLE)[number] | 'atur' | 'pengguna' | 'akses' | 'data' | 'akun';
 
 export const ACCESS_DEFAULT: Record<Exclude<Role, 'master'>, Page[]> = {
@@ -19,7 +20,7 @@ export const ACCESS_DEFAULT: Record<Exclude<Role, 'master'>, Page[]> = {
 };
 
 // Menu yang menampilkan data order. Tanpa salah satunya, data order tidak dikirim ke browser.
-export const ORDER_PAGES: Page[] = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'cekfile', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
+export const ORDER_PAGES: Page[] = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
 
 // Price list retail DTF dari aplikasi DTF Manage Pro (price list 04 Nov 2026).
 export const RETAIL: Record<string, { s: string; w: number; l: number; p: [number, number, number] }> = {
@@ -131,3 +132,22 @@ export function buildItems(input: OrderInput, settings: Record<string, number | 
 
 export const totalOf = (items: Item[]) => Math.round(items.reduce((a, i) => a + i.price * i.qty, 0));
 export const meterOf = (items: Item[]) => Math.round(items.reduce((a, i) => a + i.meter, 0) * 100) / 100;
+
+/**
+ * Jumlah file desain dalam satu order, untuk spasi antar file di PET film.
+ * Kosong: maklon dihitung 1 file, retail = jumlah ukuran yang dipesan.
+ */
+export function filesOf(service: 'dtfr' | 'dtfm' | 'sub', items: { length: number }, files: unknown): number {
+  if (files === undefined || files === null || files === '') return service === 'dtfr' ? items.length : 1;
+  const n = Number(files);
+  if (!(Number.isInteger(n) && n >= 1 && n <= 1000)) throw new RuleError('Jumlah file harus bilangan bulat 1 sampai 1000');
+  return n;
+}
+/**
+ * Panjang PET film yang benar-benar terpakai untuk order DTF: meter order + spasi antar file + ruang tulis nama customer.
+ * Contoh: 1 m dengan 3 file, spasi 2 cm, nama 2 cm = 1 + (3 x 2 + 2) / 100 = 1,08 m. Sublim tidak diberi margin.
+ */
+export function filmMeter(service: 'dtf' | 'sub', meter: number, files: number, s: { filmGapCm?: number | null; filmNameCm?: number | null }): number {
+  if (service !== 'dtf') return meter;
+  return Math.round((meter + ((s.filmGapCm ?? 0) * files + (s.filmNameCm ?? 0)) / 100) * 100) / 100;
+}

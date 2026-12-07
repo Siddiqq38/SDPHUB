@@ -31943,7 +31943,7 @@ function validUsername(u) {
 
 // src/domain.ts
 var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "gudang", "fat"];
-var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan"];
+var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan"];
 var ACCESS_DEFAULT = {
   manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "loss", "layanan", "lacak"],
   spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
@@ -31955,7 +31955,7 @@ var ACCESS_DEFAULT = {
   gudang: ["stok", "serah"],
   fat: ["bayar", "harian", "laporan", "analysis", "layanan", "lacak"]
 };
-var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "cekfile", "produksi", "qc", "serah", "bayar", "papan"];
+var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "papan"];
 var RETAIL = {
   "DTF Logo": { s: "10 x 15 cm", w: 15, l: 10, p: [6e3, 5500, 4500] },
   "DTF A": { s: "A5, 15 x 21 cm", w: 21, l: 15, p: [1e4, 9e3, 7e3] },
@@ -32044,6 +32044,16 @@ function buildItems(input, settings) {
 }
 var totalOf = (items) => Math.round(items.reduce((a, i) => a + i.price * i.qty, 0));
 var meterOf = (items) => Math.round(items.reduce((a, i) => a + i.meter, 0) * 100) / 100;
+function filesOf(service, items, files) {
+  if (files === void 0 || files === null || files === "") return service === "dtfr" ? items.length : 1;
+  const n = Number(files);
+  if (!(Number.isInteger(n) && n >= 1 && n <= 1e3)) throw new RuleError("Jumlah file harus bilangan bulat 1 sampai 1000");
+  return n;
+}
+function filmMeter(service, meter, files, s) {
+  if (service !== "dtf") return meter;
+  return Math.round((meter + ((s.filmGapCm ?? 0) * files + (s.filmNameCm ?? 0)) / 100) * 100) / 100;
+}
 
 // src/lib/calendar.ts
 var DEFAULT_CALENDAR = {
@@ -32214,7 +32224,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -32238,7 +32248,8 @@ function calendarOf(s) {
 async function pagesOf(db, role) {
   if (role === "master") return [];
   const row = await db.prepare("SELECT pages FROM role_access WHERE role = ?").bind(role).first();
-  return row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role];
+  const pages = row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role];
+  return pages.filter((p) => GRANTABLE.includes(p));
 }
 async function allow(c, roles, page) {
   const u = c.get("user");
@@ -32847,7 +32858,7 @@ function planConfig(raw2) {
 }
 async function activeJobs(db) {
   const rows = await db.prepare(
-    `SELECT o.id, o.order_no, o.service, o.status, o.stage, o.meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
+    `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
        o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
@@ -32876,7 +32887,9 @@ async function quote(db, b) {
   const raw2 = await loadSettings(db);
   const items = rule(() => buildItems({ service, qty: b.qty, meter: b.meter, width: b.width }, numericSettings(raw2)));
   const meter = meterOf(items);
-  return { raw: raw2, meter, total: totalOf(items), deadline, result: await evaluate(db, raw2, service === "sub" ? "sub" : "dtf", meter, deadline), service };
+  const files = rule(() => filesOf(service, items, b.files));
+  const film2 = filmMeter(service === "sub" ? "sub" : "dtf", meter, files, numericSettings(raw2));
+  return { raw: raw2, meter, files, film: film2, total: totalOf(items), deadline, result: await evaluate(db, raw2, service === "sub" ? "sub" : "dtf", film2, deadline), service };
 }
 var capacityRoutes = new Hono3();
 capacityRoutes.use("*", authn);
@@ -32889,9 +32902,9 @@ capacityRoutes.post("/check", async (c) => {
   const fabric = typeof body.fabric_sku === "string" ? body.fabric_sku : null;
   const materials = stages.map((stage) => {
     const codes = candidates(plan2.skus, stage, fabric);
-    return { stage, need: q.meter, free: freeOf(codes, plan2.lots, plan2.booked) };
+    return { stage, need: q.film, free: freeOf(codes, plan2.lots, plan2.booked) };
   });
-  return c.json({ meter: q.meter, total: q.total, ...q.result, materials });
+  return c.json({ meter: q.meter, files: q.files, film: q.film, total: q.total, ...q.result, materials });
 });
 capacityRoutes.post("/loss", async (c) => {
   await allow(c, ["cs", "store"], "input");
@@ -33005,7 +33018,9 @@ orderRoutes.post("/", async (c) => {
       if (fabric && !fabrics.includes(fabric)) throw bad("Kain tidak dikenal");
       if (!fabric && fabrics.length) throw bad("Pilih bahan kain");
     }
-    const capacity = await evaluate(db, await loadSettings(db), service === "sub" ? "sub" : "dtf", meterOf(items), deadline);
+    const files = rule(() => filesOf(service, items, b.files));
+    const film2 = filmMeter(service === "sub" ? "sub" : "dtf", meterOf(items), files, settings);
+    const capacity = await evaluate(db, await loadSettings(db), service === "sub" ? "sub" : "dtf", film2, deadline);
     if (!capacity.fits) throw conflict(capacity.message);
     let customerId = null;
     let name;
@@ -33035,7 +33050,7 @@ orderRoutes.post("/", async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?)`
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku, files, film_m) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?,?,?)`
     ).bind(
       "TMP-" + track,
       track,
@@ -33057,19 +33072,21 @@ orderRoutes.post("/", async (c) => {
       u.code,
       t,
       requestKey,
-      fabric
+      fabric,
+      files,
+      film2
     ).run();
     const id = r.meta.last_row_id;
     const ymd = localDay(t).slice(2).replace(/-/g, "");
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, "0")}`;
     await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(orderNo, id).run();
     await audit(db, u.id, "order_created", "order", id);
-    return { id, order_no: orderNo, track_code: track, total };
+    return { id, order_no: orderNo, track_code: track, total, film: film2 };
   });
   return c.json(result, 201);
 });
 orderRoutes.post("/:id/file-check", async (c) => {
-  await allow(c, ["op", "spv"], "cekfile");
+  await allow(c, ["op", "spv"], "produksi");
   const b = await readJson(c);
   const ok = b.ok === true;
   if (ok && !(Array.isArray(b.checks) && b.checks.length === FILE_CHECKS.length && b.checks.every((x) => x === true))) throw bad("Centang semua butir, atau tandai tidak layak");
@@ -33382,7 +33399,7 @@ var validBlocks = (v) => {
     return true;
   });
 };
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "finSub", "work_blocks", "shift2_start"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "finSub", "filmGapCm", "filmNameCm", "work_blocks", "shift2_start"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -33394,7 +33411,9 @@ opsRoutes.put("/admin/settings", async (c) => {
     } else if (k === "work_blocks") {
       if (typeof v !== "string" || !validBlocks(v)) throw bad("Jam produksi ditulis seperti 09:00-12:00,13:00-21:30");
     } else if (k === "capPct" && v !== null && v > 100) throw bad("Persen kapasitas maksimal 100");
-    if (k !== "work_blocks" && k !== "shift2_start" && v !== null && !(typeof v === "number" && Number.isFinite(v) && v > 0 && v < 1e9)) throw bad(`Nilai "${k}" harus angka lebih dari 0, atau kosong`);
+    const margin = k === "filmGapCm" || k === "filmNameCm";
+    if (margin && v !== null && !(typeof v === "number" && v >= 0 && v <= 20)) throw bad("Margin film diisi 0 sampai 20 cm");
+    if (!margin && k !== "work_blocks" && k !== "shift2_start" && v !== null && !(typeof v === "number" && Number.isFinite(v) && v > 0 && v < 1e9)) throw bad(`Nilai "${k}" harus angka lebih dari 0, atau kosong`);
     if (k === "priceDtf" && v === null) throw bad("Harga DTF tidak boleh kosong");
     if (k.startsWith("price") && v !== null && !Number.isInteger(v)) throw bad("Harga rupiah harus bilangan bulat");
     stmts.push(c.env.DB.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(k, v === null ? "" : String(v)));
@@ -33533,7 +33552,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 14,
+    api: 15,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -33589,6 +33608,8 @@ stateRoutes.get("/", async (c) => {
       fabric: o.fabric_sku,
       slotAt: o.slot_at,
       giNo: o.gi_no,
+      files: o.files ?? null,
+      filmM: o.film_m ?? o.meter,
       handed: o.handed_at,
       createdBy: o.created_by,
       created: o.created_at,

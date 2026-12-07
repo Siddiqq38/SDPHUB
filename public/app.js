@@ -5,7 +5,7 @@ const ROLES={master:'Master Akun',manager:'Manager',spv:'SPV SDP',cs:'CS (DTF + 
 const PAGES={masuk:'Masuk',dashboard:'Dashboard',input:'Input Order',cs:'Customer Service Desk',cekfile:'Cek File',toko:'Order',produksi:'Production Board',qc:'QC',serah:'Goods Issue',bayar:'Payment',papan:'Capacity Board',
 pelanggan:'Database Customer',stok:'SKU & Inventory',loss:'Loss Sales & Log QC',harian:'Laporan Harian',laporan:'Report',analysis:'Analysis',layanan:'Layanan & Harga',lacak:'Tracking',atur:'Pengaturan',pengguna:'Pengguna',akses:'Hak Akses',data:'Kelola Data',akun:'Akun Saya'};
 const GROUPS=[['Ringkasan',['dashboard','papan','harian','laporan','analysis']],['Order',['input','cs','toko','pelanggan','lacak']],['Produksi',['produksi','qc','serah']],['Keuangan dan data',['bayar','stok','loss']],['Referensi',['layanan']],['Admin',['atur','pengguna','akses','data']],['Akun',['masuk','akun']]];
-const GRANTABLE=['dashboard','harian','laporan','analysis','input','cs','toko','pelanggan','cekfile','produksi','qc','serah','bayar','stok','loss','layanan','lacak','papan'];
+const GRANTABLE=['dashboard','harian','laporan','analysis','input','cs','toko','pelanggan','produksi','qc','serah','bayar','stok','loss','layanan','lacak','papan'];
 const STAFF_ROLES=Object.keys(ROLES).filter(r=>r!=='master');
 // Konstanta berikut harus sama dengan src/domain.ts (server yang menentukan harga dan aturan).
 const RETAIL={'DTF Logo':{s:'10 x 15 cm',w:15,l:10,p:[6000,5500,4500]},'DTF A':{s:'A5, 15 x 21 cm',w:21,l:15,p:[10000,9000,7000]},'DTF B':{s:'A4, 21 x 30 cm',w:30,l:21,p:[17000,16000,12000]},'DTF C':{s:'A3, 30 x 42 cm',w:42,l:30,p:[25000,23000,18000]},'DTF D':{s:'A2, 42 x 59 cm',w:59,l:42,p:[45000,41000,32000]}};
@@ -28,7 +28,7 @@ const MORNING={
 // Nama bawaan akun master di data lama ditampilkan sebagai nama pemegang akunnya.
 const nameOf=u=>u.role==='master'&&u.name==='Admin Sistem'?'Ahmad Assidiq':u.name;
 // Ikon garis sederhana (24x24).
-const ICONS={grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
+const ICONS={sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z',moon:'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
  plusbox:'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM12 8v8M8 12h8',headset:'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z',
  store:'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5',users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M17 14.5a6 6 0 0 1 4 5.5',
  search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',file:'M6 3h8l5 5v13H6zM14 3v5h5M9 13h6M9 17h6',layers:'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
@@ -38,6 +38,13 @@ const ICONS={grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5
  login:'M14 4h5v16h-5M3 12h11M10 8l4 4-4 4',logout:'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',refresh:'M20 11a8 8 0 0 0-14-4.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4.5l2-2.5M20 20v-5h-5',
  truck:'M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',coins:'M4 7c0-3 11-3 11 0s-11 3-11 0zM4 7v8c0 2 4 3 7 2M4 11c0 2 4 3 7 2M11 15c0-3 10-3 10 0s-10 3-10 0zM11 15v4c0 3 10 3 10 0v-4',alert:'M12 4l10 17H2zM12 10v5M12 18h.01',camera:'M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z',image:'M4 5h16v14H4zM4 16l5-5 5 5 2-2 4 4M15.5 9.5h.01',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',clock:'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',board:'M3 5h18v3H3zM3 10.5h12v3H3zM3 16h16v3H3z',chev:'M6 9l6 6 6-6',eyeoff:'M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8M6.6 6.6A16.5 16.5 0 0 0 2 12s4 6 10 6a9.7 9.7 0 0 0 4-.9M9.9 9.9a3 3 0 0 0 4.2 4.2'};
 const PAGE_ICON={masuk:'login',dashboard:'grid',papan:'board',harian:'file',laporan:'chart',analysis:'trend',input:'plusbox',cs:'headset',toko:'store',pelanggan:'users',lacak:'search',cekfile:'file',produksi:'layers',qc:'check',serah:'box',bayar:'wallet',stok:'archive',loss:'trend',layanan:'tag',atur:'sliders',pengguna:'user',akses:'shield',data:'database',akun:'user'};
+// Mode terang / malam: disimpan di perangkat; tanpa pilihan mengikuti pengaturan sistem.
+const themeNow=()=>document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('sdp-theme',t);}catch{}}
+try{const t=localStorage.getItem('sdp-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}
+// Semua tombol mode (sidebar dan kepala Dashboard) ikut diperbarui saat salah satunya ditekan.
+function paintThemeBtn(b){const dark=themeNow()==='dark',label=dark?'Ganti ke mode terang':'Ganti ke mode malam';b.title=label;b.setAttribute('aria-label',label);b.replaceChildren(icon(dark?'sun':'moon'));return b;}
+function themeBtn(extra){return paintThemeBtn(h('button',{class:'themebtn'+(extra?' '+extra:''),type:'button',onclick:()=>{setTheme(themeNow()==='dark'?'light':'dark');document.querySelectorAll('.themebtn').forEach(paintThemeBtn);}}));}
 function icon(name){const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg'),p=document.createElementNS(NS,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','i');svg.setAttribute('aria-hidden','true');p.setAttribute('d',ICONS[name]);svg.append(p);return svg;}
 
 /** Kolom password dengan tombol mata untuk melihat atau menyembunyikan isinya. */
@@ -292,10 +299,10 @@ const priceText=()=>['DAFTAR HARGA SDP','','DTF maklon: '+money(prices().priceDt
 const faq=(q,a)=>h('details',{},h('summary',{},q),h('p',{},a));
 V.layanan=()=>{const isDtf=tab==='dtf',pick=(k,t)=>h('button',{class:tab===k?'pri':'','aria-pressed':tab===k?'true':'false',onclick:()=>{tab=k;render();}},t);
  const flow=a=>h('ol',{class:'steps'},a.map(t=>h('li',{},t)));
- const dtf=[card(h('div',{class:'row'},svcTag('dtf'),h('h2',{},'DTF print transfer')),h('p',{},'Gambar dicetak di film, diberi powder, lalu dikeringkan. Hasilnya transfer siap press untuk kaos dan apparel.'),flow(['CS terima file','Operator cek file','Pelunasan','Cetak film','Powder dan curing','QC','Kemas dan label','Siap kirim'])),
+ const dtf=[card(h('div',{class:'row'},svcTag('dtf'),h('h2',{},'DTF print transfer')),h('p',{},'Gambar dicetak di film, diberi powder, lalu dikeringkan. Hasilnya transfer siap press untuk kaos dan apparel.'),flow(['CS terima file final','Pelunasan','Cetak film (powder dan curing di mesin)','QC','Kemas dan label','Siap kirim'])),
   card(h('h2',{},'Harga maklon'),h('p',{class:'total'},money(prices().priceDtf)+' per meter'),h('p',{class:'small muted'},'Lebar cetak 58 cm.')),
   card(h('h2',{},'Harga retail per lembar'),table([['Ukuran',([k,d])=>k+' ('+d.s+')'],['1 sampai 11 pcs',([,d])=>money(d.p[0])],['12 sampai 36 pcs',([,d])=>money(d.p[1])],['37 pcs ke atas',([,d])=>money(d.p[2])]],Object.entries(RETAIL)),h('p',{class:'small muted'},'Jumlah dihitung per ukuran dalam satu order.'))];
- const sub=[card(h('div',{class:'row'},svcTag('sub'),h('h2',{},'Sublim print dan press')),h('p',{},'Gambar dicetak di kertas sublim, lalu dipindahkan ke kain dengan press. Hasil diserahkan sampai tahap press, tanpa potong dan jahit.'),flow(['CS terima file','Operator cek file','Pelunasan','Print kertas','Press ke kain','QC','Kemas dan label','Siap kirim'])),
+ const sub=[card(h('div',{class:'row'},svcTag('sub'),h('h2',{},'Sublim print dan press')),h('p',{},'Gambar dicetak di kertas sublim, lalu dipindahkan ke kain dengan press. Hasil diserahkan sampai tahap press, tanpa potong dan jahit.'),flow(['CS terima file final','Pelunasan','Print kertas','Press ke kain','QC','Kemas dan label','Siap kirim'])),
   card(h('h2',{},'Harga per meter'),table([['Lebar kain',r=>r[1]],['Harga per meter',r=>money(prices()[r[0]])]],WIDTHS))];
  return[h('h1',{},'Layanan dan harga'),h('div',{class:'row'},pick('dtf','DTF'),pick('sub','Sublim'),h('button',{onclick:()=>copy(priceText(),'Daftar harga disalin. Tempel di chat WhatsApp.')},'Salin daftar harga untuk chat')),isDtf?dtf:sub,
  card(h('h2',{},'Tanya jawab'),faq('Bagaimana cara order?','Kirim chat ke CS atau datang ke toko. CS atau Store Head yang memasukkan order.'),faq('File apa yang diterima?','CDR, PDF, atau PNG transparan, ukuran sesuai order, font sudah di-outline, resolusi minimal 300 DPI.'),faq('Apakah SDP membuatkan desain?','Tidak. Customer mengirim file yang sudah siap cetak.'),faq('Sampai tahap apa pekerjaan sublim?','Sampai press ke kain. Potong dan jahit tidak termasuk.'))];};
@@ -339,16 +346,21 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
  const meterInput={get value(){return !cmInput||cmInput.value===''?'':String(Math.round(Number(cmInput.value))/100);}};
  const fabricSel=sel('Bahan kain',[['','Pilih kain'],...(S.fabrics||[]).map(k=>[k.code,k.code+' · '+k.name+' · bebas '+num(k.free)+' m'])],{id:'fabric',onchange:()=>stale()});
  const calc=h('div',{class:'small muted'});
+ const filesIn=h('input',{id:'files',type:'number',min:1,step:1,inputmode:'numeric',oninput:()=>preview()}),filmCalc=h('div',{class:'small muted'});
+ // Perkiraan PET film: meter order + spasi antar file + ruang nama customer (angka di Pengaturan). Server menghitung ulang.
+ const marginOn=()=>S.api>=15&&svc.value!=='sub';
+ const filmText=m=>{if(!marginOn()||!(m>0))return '';const gap=S.settings.filmGapCm??2,nm=S.settings.filmNameCm??2,n=Number(filesIn.value)||(svc.value==='dtfr'?Object.values(qtyInputs).filter(i=>Number(i.value)>0).length||1:1),f=Math.round((m+(gap*n+nm)/100)*100)/100;return 'PET film terpakai ±'+num(f)+' m ('+num(m)+' m + '+n+' file x '+num(gap)+' cm spasi + '+num(nm)+' cm nama customer).';};
  // Pratinjau saja; harga resmi dihitung server.
  const deadlineValue=()=>dl.value?dl.value+(dlh.value&&S.api>=2?' '+dlh.value:''):'';
  let checkNo=0;const stale=()=>{checkNo++;eta.replaceChildren();};
  const preview=()=>{stale();
-  if(svc.value==='dtfr'){let t=0;for(const[k,d]of Object.entries(RETAIL)){const n=Math.floor(Number(qtyInputs[k].value)||0),price=d.p[n>0?tier(n):0];cells[k].main.textContent=money(price);cells[k].sub.textContent=money(n>0?price*n:0);t+=n>0?price*n:0;}sum.textContent=money(t);return;}
+  if(svc.value==='dtfr'){let t=0;for(const[k,d]of Object.entries(RETAIL)){const n=Math.floor(Number(qtyInputs[k].value)||0),price=d.p[n>0?tier(n):0];cells[k].main.textContent=money(price);cells[k].sub.textContent=money(n>0?price*n:0);t+=n>0?price*n:0;}sum.textContent=money(t);filmCalc.textContent='';return;}
   const cm=Number(cmInput.value)||0,m=cm/100,p=svc.value==='dtfm'?S.settings.priceDtf:S.settings[widthSel.value];
   calc.textContent=cm>0?num(cm)+' cm = '+num(m)+' meter'+(p?' x '+money(p)+' per meter = '+money(m*p):''):'Isi panjang dalam cm (100 cm = 1 meter).';
-  sum.textContent=p?money(m*p):'Harga belum diatur';};
+  sum.textContent=p?money(m*p):'Harga belum diatur';filmCalc.textContent=filmText(m);};
  dl.addEventListener('change',stale);dlh.addEventListener('change',stale);
- const sizeBody=()=>svc.value==='dtfr'?{qty:Object.fromEntries(Object.entries(qtyInputs).map(([k,i])=>[k,Number(i.value)||0]))}:{meter:Number(meterInput.value),width:svc.value==='sub'?widthSel.value:undefined,fabric_sku:svc.value==='sub'?fabricSel.value||undefined:undefined};
+ const filesBody=()=>marginOn()&&filesIn.value!==''?{files:Number(filesIn.value)}:{};
+ const sizeBody=()=>svc.value==='dtfr'?{qty:Object.fromEntries(Object.entries(qtyInputs).map(([k,i])=>[k,Number(i.value)||0])),...filesBody()}:svc.value==='dtfm'?{meter:Number(meterInput.value),...filesBody()}:{meter:Number(meterInput.value),width:svc.value==='sub'?widthSel.value:undefined,fabric_sku:svc.value==='sub'?fabricSel.value||undefined:undefined};
  const custName=()=>cust.value.trim();
  let setCap=()=>{};
  async function check(ev){const b=ev?.currentTarget;if(b){b.disabled=true;b.classList.add('wait');}const no=++checkNo,payload={service:svc.value,...sizeBody(),deadline:deadlineValue()||undefined};
@@ -356,7 +368,7 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
    const short=(r.materials||[]).filter(m=>m.free<m.need).map(m=>h('div',{class:'card notice'},h('b',{},'Stok '+MATERIAL[m.stage]+' kurang: '),'bebas '+num3(m.free)+' m, perlu '+num3(m.need)+' m.'));
    if(r.ready==null)return eta.replaceChildren(...short,h('div',{class:'card notice'},'Norma waktu layanan ini belum diatur, kapasitas tidak diperiksa.'));
    const aim=(r.byDeadline?'deadline ':'SLA standar ')+dt(r.target);
-   eta.replaceChildren(...short,r.fits?h('div',{class:'card notice ok'},h('h3',{},'Kapasitas tersedia'),h('div',{},num(r.meter)+' m diperkirakan selesai '+dt(r.ready)+', sebelum '+aim+'.'),h('div',{class:'small muted'},'Sudah termasuk estimasi finishing. Berlaku bila diinput sekarang.'))
+   eta.replaceChildren(...short,r.fits?h('div',{class:'card notice ok'},h('h3',{},'Kapasitas tersedia'),h('div',{},num(r.meter)+' m diperkirakan selesai '+dt(r.ready)+', sebelum '+aim+'.'),h('div',{class:'small muted'},'Sudah termasuk estimasi finishing. Berlaku bila diinput sekarang.'),r.film>r.meter?h('div',{class:'small'},'PET film terpakai ±'+num(r.film)+' m untuk '+r.files+' file (termasuk spasi dan nama customer).'):null)
     :h('div',{class:'card notice bad'},h('h3',{},'Jadwal penuh'),h('p',{},num(r.meter)+' m paling cepat selesai '+dt(r.ready)+', melewati '+aim+'.'),h('div',{class:'row'},
      h('button',{class:'pri',onclick:()=>{dl.value=r.suggest.slice(0,10);dlh.value=r.suggest.slice(11);check();}},'Customer setuju jadwal '+dt(dlTime(r.suggest))),
      h('button',{class:'d',onclick:ev2=>{const name=custName();if(!name)return toast('Isi nama customer dahulu.');act(ev2,()=>api('POST','/api/capacity/loss',{...payload,name}),'Tercatat sebagai Loss Sales: kapasitas penuh.');}},'Customer menolak, catat Loss Sales'))));
@@ -364,9 +376,10 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
  const draw=()=>{
   if(svc.value==='dtfr'){const rows=Object.entries(RETAIL).map(([k,d])=>{const q=h('input',{id:'q-'+k.replace(' ',''),type:'number',min:0,step:1,placeholder:'0',oninput:preview,'aria-label':'Qty '+k}),main=h('div',{},money(d.p[0])),subc=h('td',{class:'num'},money(0));qtyInputs[k]=q;cells[k]={main,sub:subc};
     return h('tr',{},h('td',{},h('b',{},k),h('div',{class:'small muted'},d.s)),h('td',{class:'num'},main,h('div',{class:'small muted'},d.p.map(money).join(' / '))),h('td',{},q),subc);});
-   detail.replaceChildren(h('div',{class:'tw'},h('table',{class:'rt'},h('thead',{},h('tr',{},['Ukuran DTF','Harga per pcs','Qty','Sub total'].map(t=>h('th',{},t)))),h('tbody',{},rows))),h('p',{class:'small muted'},'Harga per pcs mengikuti jumlah per ukuran: 1-11 pcs, 12-36 pcs, atau 37 pcs ke atas (Panduan Ukuran DTF, update Oktober 2026). Baris kecil menunjukkan ketiga harga itu.'));}
+   detail.replaceChildren(S.api>=15?h('div',{class:'lin'},lab('Jumlah file desain (kosong = jumlah ukuran)',filesIn),h('p',{class:'small muted'},'Dipakai untuk menghitung spasi antar file dan ruang nama customer di PET film.')):null,h('div',{class:'tw'},h('table',{class:'rt'},h('thead',{},h('tr',{},['Ukuran DTF','Harga per pcs','Qty','Sub total'].map(t=>h('th',{},t)))),h('tbody',{},rows))),h('p',{class:'small muted'},'Harga per pcs mengikuti jumlah per ukuran: 1-11 pcs, 12-36 pcs, atau 37 pcs ke atas (Panduan Ukuran DTF, update Oktober 2026). Baris kecil menunjukkan ketiga harga itu.'));}
   else{cmInput=h('input',{id:'cm',type:'number',min:1,step:1,inputmode:'numeric',placeholder:'mis. 50',oninput:preview});widthSel=h('select',{id:'width',onchange:preview},WIDTHS.map(([k,t])=>h('option',{value:k},t)));
-   detail.replaceChildren(h('div',{class:'lin'},lab('Panjang (cm)',cmInput),calc,svc.value==='sub'?lab('Lebar kain',widthSel):null,svc.value==='sub'&&S.api>=6&&S.fabrics?.length?lab('Bahan kain',fabricSel):null));}
+   detail.replaceChildren(h('div',{class:'lin'},lab('Panjang (cm)',cmInput),calc,svc.value==='dtfm'&&S.api>=15?[lab('Jumlah file desain',filesIn),filmCalc]:null,svc.value==='sub'?lab('Lebar kain',widthSel):null,svc.value==='sub'&&S.api>=6&&S.fabrics?.length?lab('Bahan kain',fabricSel):null));}
+  filesIn.value='';filesIn.placeholder=svc.value==='dtfr'?'otomatis':'1';filmCalc.textContent='';
   sum.textContent='Rp 0';calc.textContent='Isi panjang dalam cm (100 cm = 1 meter).';stale();};
  svc.addEventListener('change',draw);type.addEventListener('change',()=>{setSvcOptions();drawWho();draw();});drawWho();draw();
  const send=ev=>act(ev,async()=>{
@@ -383,7 +396,7 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
  const capBody=hasCap()?h('div',{},h('div',{class:'row'},h('button',{type:'button',onclick:ev=>{setCap(true);check(ev);}},icon('search'),'Cek kapasitas')),eta,capTable('all')):null;
  const capBtn=hasCap()?h('button',{type:'button',class:'chev'+(capOpen?' open':''),'aria-expanded':capOpen?'true':'false','aria-label':'Buka atau tutup cek kapasitas'},icon('chev')):null;
  if(hasCap()){setCap=o=>{capOpen=o;capBody.hidden=!o;capBtn.classList.toggle('open',o);capBtn.setAttribute('aria-expanded',o?'true':'false');};capBtn.onclick=()=>setCap(!capOpen);capBody.hidden=!capOpen;}
- return[h('h1',{},'Input order'),h('p',{class:'muted'},(mine?'Masukkan order customer yang datang ke toko.':'Terima file (CDR, PDF, PNG transparan), ukuran, dan qty dari chat atau customer yang datang.')+' Operator akan memeriksa file.'),
+ return[h('h1',{},'Input order'),h('p',{class:'muted'},(mine?'Masukkan order customer yang datang ke toko.':'Terima file (CDR, PDF, PNG transparan), ukuran, dan qty dari chat atau customer yang datang.')+' File sudah final dari CS, langsung masuk antrian setelah lunas.'),
  card(h('div',{class:'lin'},lab('Sales Type',type),lab('Sumber order',src),lab('Layanan',svc),h('div',{class:'combowrap'},nameLabel,found),clearBtn,lab('Nomor HP / WhatsApp',wa),
   h('div',{},h('h3',{style:'margin:4px 0 8px'},'Rincian'),detail,h('div',{class:'totalrow'},h('span',{},'Total'),sum)),
   lab('Pilih berkas (opsional, maks '+(SHEETS&&!(S.api>=14)?8:50)+' MB)',up),lab('Nama file',file),fileHint,
@@ -491,7 +504,11 @@ const svcTabs=(value,set)=>h('div',{class:'tabs'},[['all','Semua'],['dtf','DTF']
 function nextSlot(svc,meters){const pct=S.settings.capPct||90,fin=(svc==='dtf'?S.settings.finDtf:S.settings.finSub)||0,chain=svc==='dtf'?['dtf']:['subp','cal'],slots=S.capacity?.slots||[];let prev=Date.now(),first=null;
  for(const m of chain){const n=S.settings[MACHINES[m].norm];if(!n)return null;const last=Math.max(Date.now(),...slots.filter(x=>x.machine===m).map(x=>x.end)),start=addWork(Math.max(last,prev),0);if(first===null)first=start;prev=addWork(start,meters*n*100/pct);}
  return{start:first,end:addWork(prev,fin*60)};}
-const detailText=o=>o.type==='retail'&&o.service==='dtf'?itemsText(o):num(meterOf(o))+' m';
+// PET film terpakai (meter order + spasi antar file + nama customer) ditampilkan bila lebih panjang dari meter order.
+const filmNote=o=>o.service==='dtf'&&!o.reworkM&&o.filmM>o.meter?' · film '+num(o.filmM)+' m':'';
+const detailText=o=>(o.type==='retail'&&o.service==='dtf'?itemsText(o):num(meterOf(o))+' m')+filmNote(o);
+// Jam saja bila hari ini, selain itu hari singkat + jam (mis. Sen 09.00).
+const shortTime=t=>{const day=x=>new Date(x).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar'});return day(t)===day(Date.now())?hm(t):new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar',weekday:'short'})+' '+hm(t);};
 const hm=t=>new Date(t).toLocaleTimeString('id-ID',{timeZone:'Asia/Makassar',hour:'2-digit',minute:'2-digit',hour12:false}).replace(':','.');
 // Cetak Goods Issue: jendela cetak sederhana; simpan sebagai PDF lewat dialog cetak browser.
 function printGI(o){const w=window.open('','_blank');if(!w)return toast('Izinkan pop-up untuk mencetak Goods Issue.');
@@ -510,9 +527,13 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
    ['QC dan kemas','Pemeriksaan hasil dan pengemasan.',c('qc','packing'),['qc']],['Siap kirim','Siap diserahkan ke pelanggan.',c('siap'),['serah','toko']]];
   return card(h('div',{class:'row'},h('h2',{},title),svcTag(svc)),h('ol',{class:'flow'},steps.map(([t,d,count,pages],i)=>{const go=openTo(pages,svc);return h('li',{},h(go?'a':'div',{class:'step',...go},h('span',{class:'no'},i+1),h('span',{class:'tx'},h('b',{},t),h('span',{class:'small muted'},d)),h('span',{class:'cnt'+(count?' on':'')},count)));})));};
  return[h('div',{class:'head'},h('div',{},h('h1',{},'Dashboard SDP'),h('p',{class:'muted'},'Ringkasan operasional DTF & Sublimasi')),
-   h('div',{class:'row'},sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
+   h('div',{class:'row'},themeBtn('top'),sel('Periode order',PERIODS,{value:period,onchange:e=>{period=e.target.value;render();}}),allowed().includes('input')?h('a',{class:'btn pri big',href:'#input'},icon('plus'),'Input Order'):null)),
   period==='all'?null:h('p',{class:'small muted'},'Angka mencakup order yang diinput dalam periode terpilih. SKU di bawah minimum selalu kondisi saat ini.'),
-  h('div',{class:'stats'},(()=>{const go=openTo(['papan']);return h(go?'a':'div',{class:'stat nextslot',...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),...['dtf','sub'].map(svc=>{const r=nextSlot(svc,10);return h('div',{class:'small'},h('b',{},svc==='dtf'?'DTF: ':'Sublim: '),r?'mesin bebas mulai '+dt(r.start)+'; order 10 m selesai ±'+dt(r.end):'norma waktu belum diatur');})));})(),
+  h('div',{class:'stats'},(()=>{const go=openTo(['papan']),r={dtf:nextSlot('dtf',10),sub:nextSlot('sub',10)};
+   // Ringkas: jam mesin bebas per layanan. Detail (order 10 m selesai) ada di tooltip dan Capacity Board.
+   const line=svc=>h('div',{class:'nx'},h('span',{class:'small muted'},svc==='dtf'?'DTF':'Sublim'),h('b',{},r[svc]?shortTime(r[svc].start):'-'));
+   const tip=['dtf','sub'].map(svc=>(svc==='dtf'?'DTF':'Sublim')+': '+(r[svc]?'mesin bebas '+dt(r[svc].start)+', order 10 m selesai ±'+dt(r[svc].end):'norma waktu belum diatur')).join('\n');
+   return h(go?'a':'div',{class:'stat nextslot',title:tip,...go},h('span',{class:'ico'},icon('clock')),h('div',{},h('div',{class:'st'},'Estimasi order berikutnya'),h('div',{class:'nxs'},line('dtf'),line('sub')),h('div',{class:'small muted'},'Jam mesin bebas untuk order baru.')));})(),
       stat('layers','Antrian DTF',num(sumOf(dtf,meterOf))+' m',dtf.length+' order di antrian produksi.',['produksi'],'dtf'),stat('layers','Antrian Sublim',num(sumOf(sub,meterOf))+' m',sub.length+' order, print dan press.',['produksi'],'sub'),
    stat('wallet','Menunggu pelunasan',n('cek','revisi','bayar'),'Belum boleh diproses.',['bayar','cs']),stat('box','QC dan kemas',n('qc','packing'),'Order dalam proses QC dan pengemasan.',['qc']),
    stat('truck','Siap kirim',n('siap'),'Order siap diserahkan.',['serah','toko']),stat('coins','Nilai order berjalan',money(sumOf(open,o=>o.total)),'Belum tentu sudah dibayar.',['laporan','bayar']),
@@ -787,9 +808,12 @@ let papanM='dtf';
 // Penggaris jam di atas papan: skala jam efektif standar (09.00-12.00, 13.00-21.30); hari lembur mengikuti kapasitasnya sendiri.
 const blocksOfSettings=()=>String(S.workBlocks||'09:00-12:00,13:00-21:30').split(',').map(x=>x.trim().split('-').map(t=>{const[a,b]=t.split(':');return Number(a)*60+Number(b);})).filter(b=>b.length===2&&b[1]>b[0]);
 function ruler(){const bl=blocksOfSettings(),total=bl.reduce((a,b)=>a+b[1]-b[0],0),ticks=[];if(!total)return null;let before=0;
- for(const[s0,e0]of bl){for(let t=Math.ceil(s0/60)*60;t<=e0;t+=60){const pos=(before+t-s0)/total*100,label=String(Math.floor(t/60)).padStart(2,'0')+'.00',last=ticks[ticks.length-1];if(last&&Math.abs(last.pos-pos)<0.01)last.label+=' | '+label;else ticks.push({pos,label});}before+=e0-s0;}
- const first=bl[0][0];if(first%60){ticks.unshift({pos:0,label:String(Math.floor(first/60)).padStart(2,'0')+'.'+String(first%60).padStart(2,'0')});}
- return h('div',{class:'brow ruler','aria-hidden':'true'},h('div',{}),h('div',{class:'rule'},ticks.map(t=>h('span',{style:'left:'+t.pos+'%'},t.label))),h('div',{}));}
+ const hhmm=t=>String(Math.floor(t/60)).padStart(2,'0')+'.'+String(t%60).padStart(2,'0');
+ // Jam penuh berlabel "09.00", setengah jam berlabel ".30", seperempat jam garis kecil tanpa label.
+ for(const[s0,e0]of bl){for(let t=Math.ceil(s0/15)*15;t<=e0;t+=15){const pos=(before+t-s0)/total*100,kind=t%60===0?'h':t%30===0?'m':'q',label=kind==='h'?hhmm(t):kind==='m'?'.'+String(t%60):'',last=ticks[ticks.length-1];
+   if(last&&Math.abs(last.pos-pos)<0.01){if(label)last.label+=' | '+hhmm(t);if(kind!=='q')last.kind='h';}else ticks.push({pos,label,kind});}before+=e0-s0;}
+ if(ticks.length&&ticks[0].pos>0.01)ticks.unshift({pos:0,label:hhmm(bl[0][0]),kind:'h'});else if(ticks.length){ticks[0].label=hhmm(bl[0][0]);ticks[0].kind='h';}
+ return h('div',{class:'brow ruler','aria-hidden':'true'},h('div',{}),h('div',{class:'rule'},ticks.map(t=>h('span',{class:t.kind,style:'left:'+t.pos+'%'},t.label))),h('div',{}));}
 const shortNo=n=>String(n||'').split('-').pop();
 const dueShort=t=>new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar',day:'numeric',month:'short'});
 const recentShifts=()=>(S?.shifts||[]).filter(x=>x.at>Date.now()-864e5);
@@ -888,10 +912,11 @@ V.stok=()=>{const head=h('div',{},h('h1',{},'SKU dan inventory'),h('p',{class:'m
 
 V.loss=()=>[h('h1',{},'Loss sales dan Log QC (FRM-OPR-005)'),card(table([['Waktu',l=>dt(l.at)],['Order',l=>l.id],['Jenis',l=>l.type],['Alasan',l=>l.reason],['Nilai',l=>l.type==='Reject'?'-':money(l.value)],['Dihitung',l=>l.type==='Reject'?'Mutu':l.count?'Ya':'Tidak']],S.loss,'Belum ada catatan.'))];
 
-V.atur=()=>{const cap=S.api>=3,keys=['priceDtf','priceSub120','priceSub160','priceSub180','normDtf','normSubPrint','normPress',...(cap?['capPct','holdMin','finDtf','finSub']:[])],inputs={},f=(k,t)=>lab(t,inputs[k]=h('input',{id:'s-'+k,type:'number',value:S.settings[k]??'',placeholder:'Belum diatur'}));
+V.atur=()=>{const cap=S.api>=3,keys=['priceDtf','priceSub120','priceSub160','priceSub180','normDtf','normSubPrint','normPress',...(cap?['capPct','holdMin','finDtf','finSub']:[]),...(S.api>=15?['filmGapCm','filmNameCm']:[])],inputs={},f=(k,t)=>lab(t,inputs[k]=h('input',{id:'s-'+k,type:'number',value:S.settings[k]??'',placeholder:'Belum diatur'}));
  const blocks=h('input',{id:'s-blocks',value:S.workBlocks??''}),shift2=h('input',{id:'s-shift2',type:'time',value:S.shift2Start??''});
  return[h('h1',{},'Pengaturan'),card(h('h2',{},'Harga per meter (Rp)'),h('div',{class:'f'},f('priceDtf','DTF maklon'),WIDTHS.map(([k,t])=>f(k,'Sublim, '+t.toLowerCase()))),h('h2',{class:'mt'},'Norma waktu (detik per meter)'),h('div',{class:'f'},f('normDtf','DTF'),f('normSubPrint','Print sublim'),f('normPress','Press')),
   cap?[h('h2',{class:'mt'},'Kapasitas dan SLA'),h('div',{class:'f'},lab('Jam produksi efektif (WITA)',blocks),S.api>=9?lab('Mulai shift 2 (WITA)',shift2):null,f('capPct','Kapasitas yang dijual (%)'),f('holdMin','Tahan bahan order belum lunas (menit)'),f('finDtf','Estimasi finishing DTF (menit)'),f('finSub','Estimasi finishing sublim (menit)'))]:null,
+  S.api>=15?[h('h2',{class:'mt'},'Margin PET film DTF (cm)'),h('div',{class:'f'},f('filmGapCm','Spasi antar file, per file'),f('filmNameCm','Ruang nama customer, per order')),h('p',{class:'small muted'},'Film terpakai = meter order + (jumlah file x spasi + nama customer) / 100. Contoh 1 m dengan 3 file: 1 + (3 x 2 + 2) / 100 = 1,08 m. Isi 0 bila tidak dipakai. Angka ini dipakai di jadwal kapasitas dan rekomendasi roll agar sama dengan SO PET film.')]:null,
   h('div',{class:'mt'},h('button',{class:'pri',onclick:ev=>act(ev,()=>api('PUT','/api/admin/settings',{...Object.fromEntries(keys.map(k=>[k,inputs[k].value===''?null:Number(inputs[k].value)])),...(cap?{work_blocks:blocks.value.trim()}:{}),...(S.api>=9&&shift2.value?{shift2_start:shift2.value}:{})}),'Pengaturan tersimpan. Harga baru berlaku untuk order baru.')},'Simpan')),
   h('p',{class:'small muted'},'Norma DTF 240 detik (4 menit) per meter. Jam efektif 09:00-12:00 dan 13:00-21:30 menghasilkan 172,5 m per hari sebelum batas jual. Angka finishing masih estimasi sampai norma finishing dibuat. Norma print sublim (180 detik) dan press (120 detik) per meter adalah estimasi umum sampai diukur; isi angka aktual di atas bila sudah ada.'))];};
 
@@ -921,8 +946,8 @@ function render(){
  if(p==='lacak'&&parts[1])trackArg=parts[1];
  if(!ok.includes(p))p=home();
  const out=async()=>{try{await api('POST','/api/auth/logout',{});}catch(e){}me=null;S=null;setToken('');if(await connect()){goto('masuk');toast('Anda sudah keluar.');}};
- document.getElementById('who').replaceChildren(...(me?[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},nameOf(me)),h('span',{},ROLES[me.role]+' · '+me.code))),h('div',{class:'acts'},S?h('button',{onclick:ev=>act(ev,async()=>{},'Data dimuat ulang.')},icon('refresh'),'Muat ulang'):null,h('button',{onclick:out},icon('logout'),'Keluar'))]
-  :[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},'Belum masuk'))),h('div',{class:'acts'},h('a',{class:'btn',href:'#masuk'},icon('login'),'Masuk'))]));
+ document.getElementById('who').replaceChildren(...(me?[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},nameOf(me)),h('span',{},ROLES[me.role]+' · '+me.code)),themeBtn()),h('div',{class:'acts'},S?h('button',{onclick:ev=>act(ev,async()=>{},'Data dimuat ulang.')},icon('refresh'),'Muat ulang'):null,h('button',{onclick:out},icon('logout'),'Keluar'))]
+  :[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},'Belum masuk')),themeBtn()),h('div',{class:'acts'},h('a',{class:'btn',href:'#masuk'},icon('login'),'Masuk'))]));
  document.getElementById('menu').replaceChildren(...GROUPS.flatMap(([title,keys])=>{const ks=keys.filter(k=>ok.includes(k));return ks.length?[h('span',{class:'grp'},title),...ks.map(k=>h('a',{href:'#'+k,'aria-current':k===p?'page':null},icon(PAGE_ICON[k]),PAGES[k]))]:[];}));
  if(p!==shownPage){shownPage=p;const nav=document.getElementById('menu'),on=nav.querySelector('[aria-current]');if(on){const n=nav.getBoundingClientRect(),r=on.getBoundingClientRect();if(r.top<n.top||r.bottom>n.bottom)nav.scrollTop+=r.top-n.top-n.height/2;if(r.left<n.left||r.right>n.right)nav.scrollLeft+=r.left-n.left-12;}}
  try{const made=S&&(p==='cs'||p==='toko')&&S.orders.find(o=>o.dbId===newOrder);

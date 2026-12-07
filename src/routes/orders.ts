@@ -8,7 +8,7 @@ import {
 import { evaluate } from './capacity.ts';
 import { consumeForOrder, materialData, reclassify } from './inventory.ts';
 import { candidates } from '../lib/materials.ts';
-import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, meterOf, newResi, totalOf, type Item } from '../domain.ts';
+import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, totalOf, type Item } from '../domain.ts';
 
 export const orderRoutes = new Hono<AppEnv>();
 orderRoutes.use('*', authn);
@@ -74,7 +74,9 @@ orderRoutes.post('/', async (c) => {
       if (!fabric && fabrics.length) throw bad('Pilih bahan kain');
     }
     // Order hanya diterima bila jadwal masih cukup (deadline, atau SLA standar bila kosong).
-    const capacity = await evaluate(db, await loadSettings(db), service === 'sub' ? 'sub' : 'dtf', meterOf(items), deadline);
+    const files = rule(() => filesOf(service, items, b.files));
+    const film = filmMeter(service === 'sub' ? 'sub' : 'dtf', meterOf(items), files, settings);
+    const capacity = await evaluate(db, await loadSettings(db), service === 'sub' ? 'sub' : 'dtf', film, deadline);
     if (!capacity.fits) throw conflict(capacity.message);
 
     let customerId: number | null = null;
@@ -102,22 +104,22 @@ orderRoutes.post('/', async (c) => {
     const track = newResi();
     const r = await db.prepare(
       `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?)`,
+         deadline, note, status, stage, created_by, created_at, request_key, fabric_sku, files, film_m) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'bayar', ?,?,?,?,?,?,?)`,
     ).bind('TMP-' + track, track, type, svc, customerId, name, wa, source, source === 'Toko' ? (u.store || optStr(b, 'store', 100) || 'Toko') : null,
-      JSON.stringify(items), meterOf(items), total, fileRef, fileKey, deadline, optStr(b, 'note', 500), svc === 'dtf' ? 'dtf' : 'subp', u.code, t, requestKey, fabric).run();
+      JSON.stringify(items), meterOf(items), total, fileRef, fileKey, deadline, optStr(b, 'note', 500), svc === 'dtf' ? 'dtf' : 'subp', u.code, t, requestKey, fabric, files, film).run();
     const id = r.meta.last_row_id;
     const ymd = localDay(t).slice(2).replace(/-/g, '');
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, '0')}`;
     await db.prepare('UPDATE orders SET order_no = ? WHERE id = ?').bind(orderNo, id).run();
     await audit(db, u.id, 'order_created', 'order', id);
-    return { id, order_no: orderNo, track_code: track, total };
+    return { id, order_no: orderNo, track_code: track, total, film };
   });
   return c.json(result, 201);
 });
 
-// ---- Cek file oleh Operator (pre-press) ----
+// ---- Cek file oleh Operator: hanya untuk order lama berstatus 'cek' (langkah ini sudah dihapus) ----
 orderRoutes.post('/:id/file-check', async (c) => {
-  await allow(c, ['op', 'spv'], 'cekfile');
+  await allow(c, ['op', 'spv'], 'produksi');
   const b = await readJson(c);
   const ok = b.ok === true;
   if (ok && !(Array.isArray(b.checks) && b.checks.length === FILE_CHECKS.length && b.checks.every((x: unknown) => x === true))) throw bad('Centang semua butir, atau tandai tidak layak');
