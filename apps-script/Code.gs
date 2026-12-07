@@ -86,6 +86,8 @@ var SKU_SEED = [
   ['SDP-DTF-FLM-60', 'PET Film DTF 60 cm', 'dtf', 'meter', 'dtf'], ['SDP-DTF-INK-WH', 'Tinta DTF White', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-CY', 'Tinta DTF Cyan', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-MG', 'Tinta DTF Magenta', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-YL', 'Tinta DTF Yellow', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-BK', 'Tinta DTF Black', 'dtf', 'ml', 'dtf'], ['SDP-DTF-PWD-01', 'Powder Hot Melt', 'dtf', 'gram', 'dtf'], ['SDP-DTF-CLN-01', 'Cairan Cleaning DTF', 'dtf', 'ml', 'dtf'],
   ['SDP-SUB-PPR-01', 'Kertas Sublim Roll', 'sub', 'meter', 'subp'], ['SDP-SUB-INK-CY', 'Tinta Sublim Cyan', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-MG', 'Tinta Sublim Magenta', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-YL', 'Tinta Sublim Yellow', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-BK', 'Tinta Sublim Black', 'sub', 'ml', 'subp'], ['SDP-SUB-TSU-01', 'Kertas Pelindung Press', 'sub', 'meter', 'cal']
 ];
+// Bin awal: satu rak (A1) dengan 10 bin. Hanya diisi saat Master Bin masih kosong.
+var BIN_SEED = ['A1-01', 'A1-02', 'A1-03', 'A1-04', 'A1-05', 'A1-06', 'A1-07', 'A1-08', 'A1-09', 'A1-10'];
 var SETTING_SEED = [['priceDtf', '23000'], ['priceSub120', ''], ['priceSub160', ''], ['priceSub180', ''], ['normDtf', '240'], ['normSubPrint', ''], ['normPress', ''], ['prod_blocks', '09:00-12:00,13:00-16:00'], ['closed_weekdays', '0'], ['tz_offset_min', '480']];
 
 // ---------- Lapisan sheet ----------
@@ -1872,6 +1874,7 @@ function setup() {
   var db = makeStore_();
   SETTING_SEED.forEach(function (s) { if (!db.find('settings', function (x) { return x.key === s[0]; })) db.insert('settings', { key: s[0], value: s[1] }); });
   SKU_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4] }); });
+  if (!db.all('bins').length) BIN_SEED.forEach(function (c) { db.insert('bins', { code: c, note: 'Rak A1', created_at: Date.now() }); });
   var props = PropertiesService.getScriptProperties();
   if (!props.getProperty('FOLDER_ID')) props.setProperty('FOLDER_ID', DriveApp.createFolder('SDP Print Hub - File').getId());
   console.log('Setup selesai.');
@@ -1897,7 +1900,7 @@ function buatSqlSupabase_() {
   var db = makeStore_(), lines = ['BEGIN;'];
   ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log'].forEach(function (name) {
     var cols = columns_(name).map(function (c) { return c.n; }).filter(function (n) { return n !== 'drive_id'; });
-    var key = name === 'settings' ? 'key' : name === 'skus' ? 'code' : null; // settings dan skus awal sudah diisi migrasi 0002
+    var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : null; // settings, skus, dan bin Rak A1 awal sudah diisi migrasi 0002 dan 0010
     db.all(name).forEach(function (r) {
       var sql = 'INSERT INTO ' + name + ' (' + cols.join(', ') + ') VALUES (' + cols.map(function (c) { return sqlValue_(name === 'settings' && c === 'value' && r[c] === null ? '' : r[c]); }).join(', ') + ')';
       if (key) sql += ' ON CONFLICT (' + key + ') DO UPDATE SET ' + cols.filter(function (c) { return c !== key; }).map(function (c) { return c + ' = excluded.' + c; }).join(', ');
