@@ -143,6 +143,8 @@ async function main() {
   check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
+  const seedState = await state(master);
+  check('Rak A1 berisi 10 bin bawaan', ['A1-01', 'A1-05', 'A1-10'].every((c) => (st0 => st0.bins.some((b) => b.code === c && b.note === 'Rak A1'))(seedState)));
   check('GDG membuat bin', (await call(C.GDG, 'POST', '/api/stock/bin', { code: 'a1.2', note: 'Rak A' })).status === 201);
   check('bin ganda ditolak', (await call(C.GDG, 'POST', '/api/stock/bin', { code: 'A1.2' })).status === 409);
   check('CS tidak mengubah master bin', (await call(C.CS, 'POST', '/api/stock/bin', { code: 'B1' })).status === 403);
@@ -538,7 +540,7 @@ async function main() {
   check('reset butuh kata konfirmasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'ya' })).status === 400);
   check('master membersihkan data simulasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'HAPUS SEMUA', customers: true })).status === 200);
   st2 = await state(master);
-  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 15 && st2.lots.length === 0 && st2.bins.length === 1 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
+  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 15 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
   r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Setelah Reset', wa: '0800' }));
   check('input order setelah reset berjalan', r.status === 201, r);
   const fresh = (await call(master, 'POST', '/api/daily', { date: (await state(master)).today })).data;
