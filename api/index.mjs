@@ -31943,17 +31943,17 @@ function validUsername(u) {
 
 // src/domain.ts
 var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "gudang", "fat"];
-var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan"];
+var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan", "cycle"];
 var ACCESS_DEFAULT = {
-  manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "loss", "layanan", "lacak"],
-  spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "produksi", "qc", "serah", "stok", "loss", "layanan", "lacak"],
+  manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "cycle", "loss", "layanan", "lacak"],
+  spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "produksi", "qc", "serah", "stok", "cycle", "loss", "layanan", "lacak"],
   cs: ["dashboard", "papan", "harian", "input", "cs", "pelanggan", "bayar", "produksi", "serah", "stok", "loss", "layanan", "lacak"],
   crm: ["pelanggan", "layanan", "lacak"],
   store: ["input", "harian", "toko", "layanan", "lacak"],
   op: ["harian", "produksi", "qc", "stok"],
   qc: ["qc", "harian", "produksi"],
-  gudang: ["stok", "serah"],
-  fat: ["bayar", "harian", "laporan", "analysis", "layanan", "lacak"]
+  gudang: ["stok", "cycle", "serah"],
+  fat: ["bayar", "harian", "laporan", "analysis", "cycle", "layanan", "lacak"]
 };
 var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "papan"];
 var RETAIL = {
@@ -33424,6 +33424,186 @@ opsRoutes.put("/admin/settings", async (c) => {
   return c.json({ ok: true });
 });
 
+// src/lib/cycle.ts
+var CC_TOLERANCE_PCT = 2;
+var round33 = (n) => Math.round(n * 1e3) / 1e3;
+function qtyFromWeight(b, grossG) {
+  if (!b.ref_g || !b.ref_qty) return null;
+  const net = grossG - (b.tare_g ?? 0);
+  if (net < -1e-9) return null;
+  return Math.max(0, round33(net / b.ref_g * b.ref_qty));
+}
+function needsNote(system, counted) {
+  const diff = Math.abs(counted - system);
+  if (diff < 1e-9) return false;
+  if (system <= 0) return true;
+  return diff / system * 100 > CC_TOLERANCE_PCT + 1e-9;
+}
+
+// src/routes/cycle.ts
+var CC_COUNTERS = ["gudang", "op", "spv", "fat", "manager"];
+var CC_APPROVERS = ["fat", "spv", "manager"];
+var round34 = (n) => Math.round(n * 1e3) / 1e3;
+var grams = (v, label, allowNull = false) => {
+  if ((v === void 0 || v === null || v === "") && allowNull) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e7 || Math.abs(round34(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
+  return v;
+};
+async function sessionOf(db, no) {
+  const s = await db.prepare("SELECT * FROM cycle_counts WHERE cc_no = ? FOR UPDATE").bind(no).first();
+  if (!s) throw notFound("Sesi cycle count tidak ditemukan");
+  if (s.status !== "hitung") throw conflict("Sesi ini sudah " + (s.status === "batal" ? "dibatalkan" : "diposting"));
+  return s;
+}
+async function cycleState(db, role) {
+  const approver = role === "master" || CC_APPROVERS.includes(role);
+  const baselines = (await db.prepare('SELECT sku_code AS sku, method, tare_g AS tare, ref_qty AS "refQty", ref_g AS "refG", note, updated_by AS by, updated_at AS at FROM cc_baselines ORDER BY sku_code').all()).results;
+  const counts = (await db.prepare(
+    `SELECT * FROM cycle_counts WHERE status = 'hitung' OR id IN (SELECT id FROM cycle_counts WHERE status <> 'hitung' ORDER BY id DESC LIMIT 20) ORDER BY id DESC`
+  ).all()).results;
+  const nos = counts.map((s) => s.cc_no);
+  const lines = nos.length ? (await db.prepare(`SELECT * FROM cycle_lines WHERE cc_no IN (${nos.map(() => "?").join(",")}) ORDER BY id`).bind(...nos).all()).results : [];
+  return {
+    approver,
+    counts: counts.map((s) => ({
+      no: s.cc_no,
+      scope: s.scope,
+      status: s.status,
+      note: s.note,
+      by: s.created_by,
+      at: s.created_at,
+      closedBy: s.closed_by,
+      closedAt: s.closed_at,
+      lines: lines.filter((l) => l.cc_no === s.cc_no).map((l) => {
+        const show = approver || l.counted_at != null || s.status !== "hitung";
+        return { lot: l.lot_code, sku: l.sku_code, bin: l.bin, system: show ? l.system_qty : null, gross: l.gross_g, counted: l.counted_qty, variance: show ? l.variance : null, note: l.note, by: l.counted_by, at: l.counted_at };
+      })
+    })),
+    baselines
+  };
+}
+var cycleRoutes = new Hono3();
+cycleRoutes.use("*", authn);
+cycleRoutes.post("/baseline", async (c) => {
+  await allow(c, CC_APPROVERS, "cycle");
+  const b = await readJson(c);
+  const sku = reqStr(b, "sku", 60);
+  const method = oneOf(b, "method", ["timbang", "hitung"]);
+  const tare = grams(b.tare_g, "Berat wadah", method === "hitung");
+  const refQty = grams(b.ref_qty, "Isi acuan", method === "hitung");
+  const refG = grams(b.ref_g, "Berat isi acuan", method === "hitung");
+  if (method === "timbang" && (!refQty || !refG)) throw bad("Isi acuan dan beratnya harus lebih dari 0");
+  const note = optStr(b, "note", 300);
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    if (!await db.prepare("SELECT 1 FROM skus WHERE code = ?").bind(sku).first()) throw notFound("SKU tidak ditemukan");
+    await db.prepare(
+      `INSERT INTO cc_baselines (sku_code, method, tare_g, ref_qty, ref_g, note, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT (sku_code) DO UPDATE SET method = excluded.method, tare_g = excluded.tare_g, ref_qty = excluded.ref_qty, ref_g = excluded.ref_g, note = excluded.note, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).bind(sku, method, tare, refQty, refG, note, u.code, now()).run();
+    await audit(db, u.id, "cc_baseline", "sku", sku, { method, tare, refQty, refG });
+  });
+  return c.json({ ok: true });
+});
+cycleRoutes.post("/start", async (c) => {
+  await allow(c, CC_COUNTERS, "cycle");
+  const b = await readJson(c);
+  const skus = b.skus === void 0 || b.skus === null ? [] : b.skus;
+  if (!Array.isArray(skus) || skus.length > 50 || skus.some((x) => typeof x !== "string")) throw bad("Daftar SKU tidak valid");
+  const bin = optStr(b, "bin", 30)?.toUpperCase() ?? null;
+  const note = optStr(b, "note", 300);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    const open = new Set((await db.prepare("SELECT l.lot_code FROM cycle_lines l JOIN cycle_counts s ON s.cc_no = l.cc_no WHERE s.status = 'hitung'").all()).results.map((x) => x.lot_code));
+    const lots = (await db.prepare("SELECT lot_code, sku_code, bin FROM lots WHERE status = 'tersedia' ORDER BY bin, sku_code, lot_code").all()).results.filter((l) => (!skus.length || skus.includes(l.sku_code)) && (!bin || l.bin === bin) && !open.has(l.lot_code));
+    if (!lots.length) throw conflict("Tidak ada roll / kemasan di rak untuk dihitung (atau semuanya sedang dihitung di sesi lain)");
+    const day = localDay(now(), calendarOf(await loadSettings(db))).replace(/-/g, "").slice(2);
+    const n = (await db.prepare("SELECT COUNT(*) AS n FROM cycle_counts WHERE cc_no LIKE ?").bind(`CC-${day}-%`).first()).n;
+    const no = `CC-${day}-${String(Number(n) + 1).padStart(2, "0")}`;
+    const scope = [skus.length ? "SKU " + skus.join(", ") : "Semua SKU", bin ? "bin " + bin : "semua bin"].join(", ");
+    await db.prepare("INSERT INTO cycle_counts (cc_no, scope, status, note, created_by, created_at) VALUES (?,?, 'hitung', ?,?,?)").bind(no, scope, note, u.code, now()).run();
+    for (const l of lots) await db.prepare("INSERT INTO cycle_lines (cc_no, lot_code, sku_code, bin) VALUES (?,?,?,?)").bind(no, l.lot_code, l.sku_code, l.bin).run();
+    await audit(db, u.id, "cc_started", "cycle", no, { scope, lots: lots.length });
+    return { ok: true, no, lots: lots.length };
+  });
+  return c.json(out, 201);
+});
+cycleRoutes.post("/count", async (c) => {
+  await allow(c, CC_COUNTERS, "cycle");
+  const b = await readJson(c);
+  const no = reqStr(b, "cc_no", 30);
+  const code = reqStr(b, "lot", 40);
+  const gross = grams(b.gross_g, "Berat timbang", true);
+  const direct = gross === null ? grams(b.qty, "Jumlah hitung") : null;
+  const note = optStr(b, "note", 300);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    await sessionOf(db, no);
+    const line = await db.prepare("SELECT * FROM cycle_lines WHERE cc_no = ? AND lot_code = ? FOR UPDATE").bind(no, code).first();
+    if (!line) throw notFound("Roll ini tidak termasuk sesi tersebut");
+    const lot = await db.prepare("SELECT qty_left FROM lots WHERE lot_code = ?").bind(code).first();
+    if (!lot) throw notFound("Roll / lot tidak ditemukan");
+    let counted = direct;
+    if (gross !== null) {
+      const base = await db.prepare("SELECT * FROM cc_baselines WHERE sku_code = ?").bind(line.sku_code).first();
+      if (!base || base.method !== "timbang") throw bad("Baseline berat SKU ini belum diatur. Isi jumlah langsung atau atur baseline dahulu");
+      const q = qtyFromWeight(base, gross);
+      if (q === null) throw bad(`Berat ${gross} g di bawah berat wadah / selongsong (${base.tare_g} g). Periksa timbangan atau baseline`);
+      counted = q;
+    }
+    const system = round34(Number(lot.qty_left));
+    const variance = round34(counted - system);
+    if (needsNote(system, counted) && !note) throw bad("Selisih lebih dari toleransi. Isi keterangan");
+    await db.prepare("UPDATE cycle_lines SET system_qty = ?, gross_g = ?, counted_qty = ?, variance = ?, note = ?, counted_by = ?, counted_at = ? WHERE id = ?").bind(system, gross, counted, variance, note, u.code, now(), line.id).run();
+    return { ok: true, counted, ...CC_APPROVERS.includes(u.role) || u.role === "master" ? { system, variance } : {} };
+  });
+  return c.json(out);
+});
+cycleRoutes.post("/post", async (c) => {
+  await allow(c, CC_APPROVERS, "cycle");
+  const b = await readJson(c);
+  const no = reqStr(b, "cc_no", 30);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    await sessionOf(db, no);
+    const lines = (await db.prepare("SELECT * FROM cycle_lines WHERE cc_no = ? ORDER BY id").bind(no).all()).results;
+    const left = lines.filter((l) => l.counted_at == null).length;
+    if (left) throw conflict(`${left} roll belum dihitung`);
+    const touched = /* @__PURE__ */ new Set();
+    let adjusted = 0;
+    for (const l of lines) {
+      if (!l.variance) continue;
+      const lot = await db.prepare("SELECT * FROM lots WHERE lot_code = ? FOR UPDATE").bind(l.lot_code).first();
+      if (!lot) continue;
+      const next = Math.max(0, round34(lot.qty_left + l.variance));
+      const delta = round34(next - lot.qty_left);
+      if (!delta) continue;
+      await db.prepare("INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at) VALUES (?,?,?,?,?,?,?,?)").bind(lot.sku_code, lot.lot_code, "Cycle Count", delta, no, l.note ?? `Hitung ${l.counted_qty}, sistem ${l.system_qty}`, u.code, now()).run();
+      await db.prepare("UPDATE lots SET qty_left = ?, status = ? WHERE id = ?").bind(next, lot.bin ? next > 0 ? "tersedia" : "habis" : lot.status, lot.id).run();
+      touched.add(lot.sku_code);
+      adjusted++;
+    }
+    for (const s of touched) await recount(db, s);
+    await db.prepare("UPDATE cycle_counts SET status = 'diposting', closed_by = ?, closed_at = ? WHERE cc_no = ?").bind(u.code, now(), no).run();
+    await audit(db, u.id, "cc_posted", "cycle", no, { lines: lines.length, adjusted });
+    return { ok: true, adjusted };
+  });
+  return c.json(out);
+});
+cycleRoutes.post("/cancel", async (c) => {
+  await allow(c, CC_COUNTERS, "cycle");
+  const b = await readJson(c);
+  const no = reqStr(b, "cc_no", 30);
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    const s = await sessionOf(db, no);
+    if (u.role !== "master" && !CC_APPROVERS.includes(u.role) && s.created_by !== u.code) throw forbidden("Hanya pembuat sesi atau FAT / SPV / Manager yang dapat membatalkan");
+    await db.prepare("UPDATE cycle_counts SET status = 'batal', closed_by = ?, closed_at = ? WHERE cc_no = ?").bind(u.code, now(), no).run();
+    await audit(db, u.id, "cc_cancelled", "cycle", no);
+  });
+  return c.json({ ok: true });
+});
+
 // src/routes/daily.ts
 var VIEWERS = ["manager", "spv", "op", "qc", "cs", "store", "fat"];
 var SHIFT2_DEFAULT = "16:30";
@@ -33552,7 +33732,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 15,
+    api: 16,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -33634,17 +33814,18 @@ stateRoutes.get("/", async (c) => {
   out.workBlocks = raw2.work_blocks || WORK_BLOCKS_DEFAULT;
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
   if (has("input", "pelanggan")) out.customerCount = (await db.prepare("SELECT COUNT(*) n FROM customers").first()).n;
-  if (has("stok", "dashboard")) {
+  if (has("stok", "dashboard", "cycle")) {
     out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
   }
-  if (has("stok")) {
+  if (has("stok", "cycle")) {
     out.lots = (await db.prepare(
       `SELECT lot_code AS lot, sku_code AS sku, batch, qty_initial AS initial, qty_left AS left, bin, status, supplier, doc_no AS doc, received_by AS by, received_at AS at
        FROM lots WHERE status <> 'habis' OR id IN (SELECT id FROM lots WHERE status = 'habis' ORDER BY id DESC LIMIT 100) ORDER BY id`
     ).all()).results;
     out.bins = (await db.prepare("SELECT code, note FROM bins ORDER BY code").all()).results;
-    out.ledger = (await db.prepare("SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200").all()).results;
+    if (has("stok")) out.ledger = (await db.prepare("SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200").all()).results;
   }
+  if (has("cycle")) out.cycle = await cycleState(db, u.role);
   if (has("input", "produksi", "stok", "dashboard")) {
     const plan2 = await materialPlan(db);
     out.materials = { needs: plan2.needs, booked: plan2.booked };
@@ -33788,6 +33969,7 @@ manageRoutes.delete("/lots/:code", async (c) => {
     const lot = await db.prepare("SELECT * FROM lots WHERE lot_code = ? FOR UPDATE").bind(code).first();
     if (!lot) throw notFound("Roll tidak ditemukan");
     await db.prepare("DELETE FROM stock_ledger WHERE lot_code = ?").bind(code).run();
+    await db.prepare("DELETE FROM cycle_lines WHERE lot_code = ?").bind(code).run();
     await db.prepare("DELETE FROM lots WHERE id = ?").bind(lot.id).run();
     await recount(db, lot.sku_code);
     await audit(db, c.get("user").id, "manage_lot_delete", "lot", code, lot);
@@ -33811,7 +33993,7 @@ manageRoutes.post("/reset", async (c) => {
   const b = await readJson(c);
   if (b.confirm !== "HAPUS SEMUA") throw bad("Ketik HAPUS SEMUA untuk melanjutkan");
   await c.env.DB.tx(async (db) => {
-    for (const t of ["payments", "logs", "stock_ledger", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
     if (b.customers === true) await db.prepare("DELETE FROM customers").run();
     await db.prepare("UPDATE skus SET stock = 0").run();
     await audit(db, c.get("user").id, "manage_reset", "all", void 0, { customers: b.customers === true });
@@ -34260,6 +34442,7 @@ function createApp(getEnv) {
   app2.route("/api/analytics", analyticsRoutes);
   app2.route("/api/daily", dailyRoutes);
   app2.route("/api/customers", customerRoutes);
+  app2.route("/api/cycle", cycleRoutes);
   app2.route("/api/files", fileRoutes);
   app2.route("/api/manage", manageRoutes);
   app2.route("/api", opsRoutes);
@@ -34277,7 +34460,7 @@ function createApp(getEnv) {
 }
 
 // src/db.ts
-var IDENT = /* @__PURE__ */ new Set(["users", "customers", "orders", "payments", "stock_ledger", "qc_reports", "logs", "audit_log"]);
+var IDENT = /* @__PURE__ */ new Set(["users", "customers", "orders", "payments", "stock_ledger", "qc_reports", "logs", "audit_log", "cycle_counts", "cycle_lines"]);
 function toPg(sql) {
   let out = "";
   let n = 0;

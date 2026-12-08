@@ -124,6 +124,7 @@ manageRoutes.delete('/lots/:code', async (c) => {
     const lot = await db.prepare('SELECT * FROM lots WHERE lot_code = ? FOR UPDATE').bind(code).first<any>();
     if (!lot) throw notFound('Roll tidak ditemukan');
     await db.prepare('DELETE FROM stock_ledger WHERE lot_code = ?').bind(code).run();
+    await db.prepare('DELETE FROM cycle_lines WHERE lot_code = ?').bind(code).run();
     await db.prepare('DELETE FROM lots WHERE id = ?').bind(lot.id).run();
     await recount(db, lot.sku_code);
     await audit(db, c.get('user').id, 'manage_lot_delete', 'lot', code, lot);
@@ -150,7 +151,7 @@ manageRoutes.post('/reset', async (c) => {
   const b = await readJson(c);
   if (b.confirm !== 'HAPUS SEMUA') throw bad('Ketik HAPUS SEMUA untuk melanjutkan');
   await c.env.DB.tx(async (db) => {
-    for (const t of ['payments', 'logs', 'stock_ledger', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files']) await db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files']) await db.prepare(`DELETE FROM ${t}`).run();
     if (b.customers === true) await db.prepare('DELETE FROM customers').run();
     await db.prepare('UPDATE skus SET stock = 0').run();
     await audit(db, c.get('user').id, 'manage_reset', 'all', undefined, { customers: b.customers === true });

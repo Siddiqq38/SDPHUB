@@ -10,14 +10,15 @@ import { calendarOf } from '../src/core.ts';
 import { board, days, plan, readyFor, slaDue, suggestShifts } from '../src/lib/capacity.ts';
 import { allocate } from '../src/lib/materials.ts';
 import { report } from '../src/lib/analytics.ts';
+import { qtyFromWeight, needsNote, CC_TOLERANCE_PCT } from '../src/lib/cycle.ts';
 import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHECKS } from '../src/domain.ts';
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
-for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log']) {
+for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
   const expected = sql.split('\n').filter((l) => l.startsWith(`INSERT INTO ${t} (`)).length;
   assert.equal(n, t === 'skus' ? Math.max(14, expected) : expected, t);
@@ -45,6 +46,13 @@ for (const [m, steps] of Object.entries(MORNING)) {
   assert.deepEqual(plain(g.MORNING[m]), [steps.flatMap((s) => s.checks).length, steps.filter((s) => s.photo).map((s) => s.photo)]);
 }
 console.log('  ok   aturan Code.gs sama dengan server');
+{
+  assert.equal(g.CC_TOLERANCE_PCT, CC_TOLERANCE_PCT);
+  const bases = [{ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, { method: 'timbang', tare_g: 85, ref_qty: 1000, ref_g: 1120 }, { method: 'timbang', tare_g: null, ref_qty: 1000, ref_g: 1000 }, { method: 'hitung', tare_g: null, ref_qty: null, ref_g: null }];
+  for (const b of bases) for (const w of [0, 50, 85, 1000, 1234.5, 8000, 25000]) assert.equal(g.cycleQty_(b, w), qtyFromWeight(b, w), JSON.stringify([b, w]));
+  for (const [a, c] of [[100, 70], [100, 98], [100, 97.9], [0, 0], [0, 1], [5000, 4950], [10, 10]]) assert.equal(g.cycleNeedsNote_(a, c), needsNote(a, c));
+  console.log('  ok   konversi berat Cycle Count Code.gs sama dengan server');
+}
 
 // Jadwal kapasitas harus identik di kedua backend.
 {
