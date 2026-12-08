@@ -71,3 +71,27 @@ test('Cycle Count: PET film 8 kg = 70 m, powder dan tinta dari berat bersih', ()
   assert.equal(needsNote(100, 97), true);
   assert.equal(needsNote(0, 1), true);
 });
+import { filmReport, orderFilmParts } from '../src/lib/film.ts';
+import { printMeter } from '../src/domain.ts';
+test('PET film: area desain jadi yield, kelebihan area print jadi margin cetak', () => {
+  const extra = (m: number) => m + 0.04;
+  assert.deepEqual(orderFilmParts({ meter: 2, film_m: 2.1, rework_m: null }, { yield: 0, margin: 0 }, extra), [{ label: 'Produksi', qty: 2 }, { label: 'Margin cetak', qty: 0.1 }]);
+  // test print 10 cm sudah dicatat sebagai yield order ini
+  assert.deepEqual(orderFilmParts({ meter: 2, film_m: 2.1, rework_m: null }, { yield: 0.1, margin: 0 }, extra), [{ label: 'Produksi', qty: 1.9 }, { label: 'Margin cetak', qty: 0.1 }]);
+  assert.deepEqual(orderFilmParts({ meter: 2, film_m: 2.1, rework_m: 0.5 }, { yield: 1.5, margin: 0.1 }, extra), [{ label: 'Produksi', qty: 0.5 }, { label: 'Margin cetak', qty: 0.04 }]);
+});
+test('PET film: area print tidak boleh lebih kecil dari area desain', () => {
+  assert.equal(printMeter('dtf', 2, 2.04, undefined), 2.04);
+  assert.equal(printMeter('dtf', 2, 2.04, 2.1), 2.1);
+  assert.throws(() => printMeter('dtf', 2, 2.04, 1.9));
+  assert.throws(() => printMeter('sub', 2, 2, 2.1));
+});
+test('PET film: laporan per batch seimbang (GR = yield + internal + reject + selisih + sisa)', () => {
+  const lots = [{ lot_code: 'B1-01', sku_code: 'F', batch: 'B1', qty_initial: 100, qty_left: 97, bin: 'A1-01', status: 'tersedia', supplier: 'S', received_at: 1 }];
+  const e = (type: string, qty: number) => ({ lot_code: 'B1-01', type, qty, at: 1 });
+  const r = filmReport(lots, [e('GR', 100), e('Test PET film baru', -0.45), e('Cek nozzle', -0.2), e('Produksi', -2), e('Margin cetak', -0.1), e('Produksi', 0.25), e('Reject', -0.25)], ['B1-01']);
+  const b = r.batches[0];
+  assert.equal(b.running, true);
+  assert.deepEqual([b.yield, b.internal, b.reject, b.selisih], [1.75, 0.75, 0.25, 0]);
+  assert.equal(Math.round((b.used + b.left) * 1000) / 1000, 99.75); // 0,25 m belum tercatat: tampil sebagai selisih saat roll habis
+});

@@ -28,12 +28,12 @@ const amount = (v: unknown, label: string) => {
 export async function recount(db: Db, sku: string) {
   await db.prepare("UPDATE skus SET stock = ROUND((SELECT COALESCE(SUM(qty_left), 0) FROM lots WHERE sku_code = ? AND status = 'tersedia')::numeric, 3) WHERE code = ?").bind(sku, sku).run();
 }
-async function lotOf(db: Db, code: string) {
+export async function lotOf(db: Db, code: string) {
   const lot = await db.prepare('SELECT * FROM lots WHERE lot_code = ? FOR UPDATE').bind(code).first<any>();
   if (!lot) throw notFound('Roll / lot tidak ditemukan');
   return lot;
 }
-const entry = (db: Db, sku: string, lot: string, type: string, qty: number, ref: string, note: string | null, by: string, key: string | null = null) =>
+export const entry = (db: Db, sku: string, lot: string, type: string, qty: number, ref: string, note: string | null, by: string, key: string | null = null) =>
   db.prepare('INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at, request_key) VALUES (?,?,?,?,?,?,?,?,?)').bind(sku, lot, type, qty, ref, note, by, now(), key).run();
 
 export async function materialData(db: Db) {
@@ -49,7 +49,7 @@ export async function materialPlan(db: Db) {
 }
 
 /** Potong satu roll; tiap jenis pemakaian menjadi satu baris kartu stok. */
-async function consume(db: Db, lot: any, parts: { label: string; qty: number }[], ref: string, note: string | null, by: string, key: string | null) {
+export async function consume(db: Db, lot: any, parts: { label: string; qty: number }[], ref: string, note: string | null, by: string, key: string | null) {
   const total = round3(parts.reduce((a, p) => a + p.qty, 0));
   if (total > lot.qty_left + 1e-9) throw conflict(`Pemakaian ${total} melebihi sisa ${lot.lot_code} (${lot.qty_left})`);
   const left = round3(lot.qty_left - total);

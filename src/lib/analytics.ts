@@ -51,18 +51,20 @@ export function ranges(period: Period, date: string, cal: CalendarConfig) {
   return { current, previous: prev };
 }
 
+/** Internal usage PET film di mesin DTF (lihat src/lib/film.ts), selain test print. */
+const INTERNAL = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak'];
 /** Head to head PET film: print bagus (Produksi) dibanding semua pemakaian lain. Pindahan Produksi bernilai positif ikut mengurangi. */
 export function film(data: Data, range: { from: number; to: number }) {
-  const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && data.filmSkus.includes(l.sku_code) && ['Produksi', 'Test print', 'Reject', 'Refund', 'Waste', 'Habis', 'Opname'].includes(l.type) && (l.qty < 0 || l.type === 'Produksi'));
+  const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && data.filmSkus.includes(l.sku_code) && ['Produksi', 'Test print', ...INTERNAL, 'Reject', 'Refund', 'Waste', 'Habis', 'Opname'].includes(l.type) && (l.qty < 0 || l.type === 'Produksi'));
   const of = (...types: string[]) => round1(rows.filter((l) => types.includes(l.type)).reduce((a, l) => a - l.qty, 0));
-  const good = of('Produksi'), test = of('Test print'), reject = of('Reject'), refund = of('Refund'), waste = of('Waste'), other = of('Habis', 'Opname');
-  const total = round1(good + test + reject + refund + waste + other);
+  const good = of('Produksi'), test = of('Test print'), reject = of('Reject'), refund = of('Refund'), waste = of('Waste'), other = of('Habis', 'Opname'), internal = of(...INTERNAL);
+  const total = round1(good + test + internal + reject + refund + waste + other);
   const keys = [...new Set(rows.filter((l) => l.type !== 'Produksi').map((l) => l.type + '|' + (l.note || 'Tanpa keterangan')))];
   const reasons = keys.map((k) => {
     const [type, reason] = [k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1)];
     return { type, reason, meter: of2(rows.filter((l) => l.type === type && (l.note || 'Tanpa keterangan') === reason)) };
   }).sort((a, b) => b.meter - a.meter || (a.type + a.reason < b.type + b.reason ? -1 : 1)).slice(0, 20);
-  return { total, good, test, reject, refund, waste, other, yield: pct(good, total), reasons };
+  return { total, good, test, internal, reject, refund, waste, other, yield: pct(good, total), reasons };
 }
 const of2 = (list: { qty: number }[]) => round1(list.reduce((a, l) => a - l.qty, 0));
 
