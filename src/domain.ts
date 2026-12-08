@@ -151,3 +151,16 @@ export function filmMeter(service: 'dtf' | 'sub', meter: number, files: number, 
   if (service !== 'dtf') return meter;
   return Math.round((meter + ((s.filmGapCm ?? 0) * files + (s.filmNameCm ?? 0)) / 100) * 100) / 100;
 }
+/**
+ * Area print aktual (meter) yang diisi CS: area desain (ditagihkan) + ruang kosong di tiap ujung.
+ * Kosong: dihitung otomatis dengan filmMeter. Tidak boleh lebih kecil dari area desain. Sublim tidak memakai PET film.
+ */
+export function printMeter(service: 'dtf' | 'sub', meter: number, computed: number, input: unknown): number {
+  if (input === undefined || input === null || input === '') return computed;
+  if (service !== 'dtf') throw new RuleError('Area print hanya untuk DTF');
+  const m = Number(input);
+  if (!(Number.isFinite(m) && Math.abs(Math.round(m * 100) - m * 100) < 1e-6)) throw new RuleError('Area print diisi meter, maksimal 2 angka desimal');
+  if (m < meter - 1e-9) throw new RuleError('Area print tidak boleh lebih kecil dari area desain');
+  if (m > meter * 2 + 1) throw new RuleError('Area print terlalu besar dibanding area desain');
+  return Math.round(m * 100) / 100;
+}

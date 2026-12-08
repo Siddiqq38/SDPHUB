@@ -23,6 +23,13 @@ Film terpakai = meter order + (jumlah file x spasi antar file + ruang nama custo
 ## Cycle Count bahan baku
 Menu **Cycle Count** (FAT, SPV, Manager, Gudang) menggantikan stock opname. Petugas memulai sesi per SKU atau bin, menimbang roll / kemasan tanpa melihat stok sistem, lalu FAT / SPV / Manager memposting selisihnya ke kartu stok (jenis `Cycle Count`). Sisa dihitung dari baseline per SKU: (berat kotor - berat wadah) / berat isi acuan x isi acuan. Contoh PET film: selongsong 1.000 g, 1.000 g per 10 m, roll 8 kg = 70 m. Selisih di atas 2% wajib diberi keterangan. Tab Laporan inventory menampilkan stok per batch, ID roll, bin, dan tanggal datang, bisa diunduh CSV.
 
+## Alur PET film DTF
+GR (batch + nomor roll) → put away ke bin → **loading** ke mesin DTF (Production Board) → printing. Semua pemakaian dipotong dari roll yang terpasang:
+- Kegiatan harian (internal usage): cek nozzle 20 cm, test print QC 10 cm, test PET film baru 45 cm, margin akhir roll 45 cm (bawaan di Pengaturan, cm aktual boleh diisi).
+- Test print cetak: yield (dipakai order) atau reject. Reject harian: cm + alasan.
+- Order DTF: **area desain** (ditagihkan, yield) dan **area print** (memotong film; kelebihannya = margin cetak). Selesai cetak memotong otomatis dari roll terpasang.
+- Laporan per batch (Stok > PET film per batch, dan Report): GR, yield, internal usage, reject, selisih, sisa.
+
 ## Isi repo
 | Lokasi | Isi |
 |---|---|

@@ -4,6 +4,7 @@ import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
 import { cycleState } from './cycle.ts';
+import { filmState } from './film.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { WORK_BLOCKS_DEFAULT, authn, calendarOf, loadSettings, now, numericSettings, overtimeOf, pagesOf, type AppEnv } from '../core.ts';
@@ -21,7 +22,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 17, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 18, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -89,6 +90,11 @@ stateRoutes.get('/', async (c) => {
     out.rolls = plan.lots.map((l) => ({ lot: l.lot_code, sku: l.sku_code, bin: l.bin, left: l.qty_left }));
     out.mainSkus = Object.fromEntries((['dtf', 'subp', 'cal'] as const).map((s) => [s, candidates(plan.skus, s, null)]));
     out.fabrics = candidates(plan.skus, 'cal', null).map((code) => ({ code, name: plan.skus.find((k) => k.code === code)!.name, free: freeOf([code], plan.lots, plan.booked) }));
+  }
+  if (has('produksi', 'stok')) {
+    // PET film DTF: roll terpasang dan kegiatan hari ini (sejak 00.00 WITA).
+    const cal = calendarOf(raw);
+    out.film = await filmState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000);
   }
   if (has('loss', 'dashboard', 'laporan')) {
     out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;

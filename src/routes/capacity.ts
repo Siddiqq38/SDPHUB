@@ -4,7 +4,7 @@ import {
   allow, audit, authn, bad, calendarOf, conflict, loadSettings, now, numericSettings, optStr, overtimeOf, readJson, reqStr, oneOf, rule, type AppEnv,
 } from '../core.ts';
 import type { Db } from '../db.ts';
-import { DEADLINE_RE, buildItems, filesOf, filmMeter, meterOf, totalOf } from '../domain.ts';
+import { DEADLINE_RE, buildItems, filesOf, filmMeter, meterOf, printMeter, totalOf } from '../domain.ts';
 import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
@@ -52,8 +52,9 @@ async function quote(db: Db, b: Record<string, any>) {
   const items = rule(() => buildItems({ service, qty: b.qty, meter: b.meter, width: b.width }, numericSettings(raw)));
   const meter = meterOf(items);
   const files = rule(() => filesOf(service, items, b.files));
-  const film = filmMeter(service === 'sub' ? 'sub' : 'dtf', meter, files, numericSettings(raw));
-  return { raw, meter, files, film, total: totalOf(items), deadline, result: await evaluate(db, raw, service === 'sub' ? 'sub' : 'dtf', film, deadline), service };
+  const auto = filmMeter(service === 'sub' ? 'sub' : 'dtf', meter, files, numericSettings(raw));
+  const film = rule(() => printMeter(service === 'sub' ? 'sub' : 'dtf', meter, auto, b.print_m));
+  return { raw, meter, files, film, auto, total: totalOf(items), deadline, result: await evaluate(db, raw, service === 'sub' ? 'sub' : 'dtf', film, deadline), service };
 }
 
 export const capacityRoutes = new Hono<AppEnv>();
@@ -71,7 +72,7 @@ capacityRoutes.post('/check', async (c) => {
     const codes = candidates(plan.skus, stage, fabric);
     return { stage, need: q.film, free: freeOf(codes, plan.lots, plan.booked) };
   });
-  return c.json({ meter: q.meter, files: q.files, film: q.film, total: q.total, ...q.result, materials });
+  return c.json({ meter: q.meter, files: q.files, film: q.film, filmAuto: q.auto, total: q.total, ...q.result, materials });
 });
 
 // Customer batal karena jadwal penuh: dicatat sebagai loss sales tanpa membuat order.
