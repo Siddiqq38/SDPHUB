@@ -186,3 +186,4 @@ main>.login{margin:4vh auto 0}
 /* Tombol mode terang / malam, di samping nama akun */
 .themebtn{margin-left:auto;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border-radius:50%;background:transparent;color:inherit;border:1px solid var(--side-line)}.themebtn:hover{background:rgba(255,255,255,.08)}.themebtn .i{width:18px;height:18px}
 .themebtn.top{margin-left:0;width:44px;height:44px;border-radius:10px;border-color:var(--line);background:var(--panel);color:var(--ink)}.themebtn.top:hover{background:var(--soft);border-color:var(--brand)}
+button.done{border-style:dashed;opacity:.8}

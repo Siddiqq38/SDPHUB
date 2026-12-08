@@ -769,13 +769,25 @@ function loadedRoll_(db, close) {
   }
   return { load: row, lot: lot };
 }
+function rollsOf_(lots, loaded) {
+  return lots.map(function (l) {
+    var same = lots.filter(function (x) { return x.batch === l.batch && x.sku_code === l.sku_code; }).length;
+    var state = l.lot_code === loaded ? 'terpasang' : l.status === 'menunggu' ? 'menunggu' : l.qty_left >= l.qty_initial - 1e-9 ? 'utuh' : 'sebagian';
+    return { lot: l.lot_code, sku: l.sku_code, batch: l.batch, no: l.lot_code.slice(l.batch.length + 1), left: l.qty_left || 0, initial: l.qty_initial, bin: l.bin, state: state, inBatch: same };
+  });
+}
 function filmState_(db, dayStart) {
   var r = loadedRoll_(db, false), s = numeric_(settings_(db)), today = {};
   db.filter('stock_ledger', function (l) { return l.at >= dayStart && ['Cek nozzle', 'Test print QC', 'Test PET film baru'].indexOf(l.type) >= 0; }).forEach(function (l) {
     var t = today[l.type] || (today[l.type] = { n: 0, m: 0 });
     t.n++; t.m = round3_(t.m - l.qty);
   });
+  var codes = filmSkus_(db), used = 0, min = 0;
+  db.all('skus').forEach(function (k) { if (codes.indexOf(k.code) >= 0) min += k.min_stock || 0; });
+  db.filter('stock_ledger', function (l) { return l.at >= dayStart && l.qty < 0 && l.lot_code && l.type !== 'Cycle Count' && l.type !== 'Opname' && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { used -= l.qty; });
+  var lots = db.filter('lots', function (l) { return l.status !== 'habis' && codes.indexOf(l.sku_code) >= 0; }).slice().sort(function (a, b) { return a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1); });
   return {
+    rolls: rollsOf_(lots, r ? r.lot.lot_code : null), min: min, usedToday: round3_(used),
     loaded: r ? { lot: r.lot.lot_code, sku: r.lot.sku_code, batch: r.lot.batch, left: r.lot.qty_left, initial: r.lot.qty_initial, bin: r.lot.bin, at: r.load.loaded_at, by: r.load.loaded_by } : null,
     defaults: { nozzle: s.filmNozzleCm, qc: s.filmQcCm, newfilm: s.filmNewCm, end: s.filmEndCm }, today: today
   };
@@ -869,6 +881,11 @@ function film_route_(ctx, action, b) {
     if (db.find('stock_ledger', function (l) { return l.request_key === key; })) return { status: 201, data: { ok: true, duplicate: true } };
     var acm = def[1] && (b.cm === undefined || b.cm === null) ? s[def[1]] : filmCm_(b.cm, def[0]);
     if (!(acm > 0)) throw err_(400, def[0] + ' bernilai 0 cm di Pengaturan');
+    if (kind === 'nozzle' && b.again !== true) {
+      var cal = calendar_(settings_(db)), start = dayStart_(localDay_(Date.now(), cal), cal);
+      var prev = db.filter('stock_ledger', function (l) { return l.type === 'Cek nozzle' && l.at >= start; }).pop();
+      if (prev) throw err_(409, 'Cek nozzle hari ini sudah dicatat oleh ' + prev.by_user + '. Konfirmasi bila memang cek nozzle lagi.');
+    }
     var orderNo = opt_(b, 'order_no', 40);
     if (orderNo) {
       var o = db.find('orders', function (x) { return x.order_no === orderNo; });
