@@ -33077,13 +33077,28 @@ async function loadedRoll(db, lock = false) {
   }
   return { load: row, lot };
 }
+function rollsOf(lots, loaded) {
+  return lots.map((l) => {
+    const same = lots.filter((x) => x.batch === l.batch && x.sku_code === l.sku_code);
+    const state = l.lot_code === loaded ? "terpasang" : l.status === "menunggu" ? "menunggu" : l.qty_left >= l.qty_initial - 1e-9 ? "utuh" : "sebagian";
+    return { lot: l.lot_code, sku: l.sku_code, batch: l.batch, no: l.lot_code.slice(l.batch.length + 1), left: l.qty_left, initial: l.qty_initial, bin: l.bin, state, inBatch: same.length };
+  });
+}
 async function filmState(db, dayStart3) {
   const r = await loadedRoll(db);
   const s = numericSettings(await loadSettings(db));
   const today2 = (await db.prepare(
     `SELECT type, COUNT(*) AS n, SUM(-qty) AS m FROM stock_ledger WHERE at >= ? AND type IN ('Cek nozzle','Test print QC','Test PET film baru') GROUP BY type`
   ).bind(dayStart3).all()).results;
+  const codes = await filmSkus(db);
+  const marks = codes.map(() => "?").join(",") || "''";
+  const lots = codes.length ? (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...codes).all()).results : [];
+  const min = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(min_stock), 0) AS m FROM skus WHERE code IN (${marks})`).bind(...codes).first()).m) : 0;
+  const used = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE at >= ? AND qty < 0 AND lot_code IS NOT NULL AND type <> 'Cycle Count' AND type <> 'Opname' AND sku_code IN (${marks})`).bind(dayStart3, ...codes).first()).m) : 0;
   return {
+    rolls: rollsOf(lots, r?.lot.lot_code ?? null),
+    min,
+    usedToday: round34(used),
     loaded: r ? { lot: r.lot.lot_code, sku: r.lot.sku_code, batch: r.lot.batch, left: r.lot.qty_left, initial: r.lot.qty_initial, bin: r.lot.bin, at: r.load.loaded_at, by: r.load.loaded_by } : null,
     defaults: { nozzle: s.filmNozzleCm, qc: s.filmQcCm, newfilm: s.filmNewCm, end: s.filmEndCm },
     today: Object.fromEntries(today2.map((t) => [t.type, { n: Number(t.n), m: round34(Number(t.m)) }]))
@@ -33152,6 +33167,12 @@ filmRoutes.post("/activity", async (c) => {
     const s = numericSettings(await loadSettings(db));
     const cm = def.setting && (b.cm === void 0 || b.cm === null) ? s[def.setting] : cmOf(b.cm, def.label);
     if (!(cm > 0)) throw bad(`${def.label} bernilai 0 cm di Pengaturan`);
+    if (kind === "nozzle" && b.again !== true) {
+      const cal = calendarOf(await loadSettings(db));
+      const start = Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4;
+      const prev = await db.prepare("SELECT at, by_user FROM stock_ledger WHERE type = 'Cek nozzle' AND at >= ? ORDER BY id DESC LIMIT 1").bind(start).first();
+      if (prev) throw conflict(`Cek nozzle hari ini sudah dicatat oleh ${prev.by_user}. Konfirmasi bila memang cek nozzle lagi.`);
+    }
     const orderNo = optStr(b, "order_no", 40);
     if (orderNo) {
       const o = await db.prepare("SELECT service, status FROM orders WHERE order_no = ?").bind(orderNo).first();

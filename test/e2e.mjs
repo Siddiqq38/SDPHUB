@@ -554,6 +554,11 @@ async function main() {
     check('reject 5 cm', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh' })).data.left === 99.18);
     st = await state(C.SPV);
     check('kegiatan hari ini tercatat', st.film.today['Cek nozzle']?.n === 1 && st.film.today['Cek nozzle'].m === 0.2, st.film.today);
+    r = await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle' });
+    check('cek nozzle kedua di hari yang sama butuh konfirmasi', r.status === 409 && /sudah dicatat/.test(r.data.error), r);
+    check('cek nozzle lagi setelah konfirmasi', (await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle', again: true })).data.left === 98.98);
+    const pr = st.film.rolls.find((x) => x.lot === 'PET1-01');
+    check('state: daftar roll PET film bernomor dengan status', pr?.state === 'terpasang' && pr.no === '01' && pr.inBatch === 1 && st.film.rolls.some((x) => x.lot === 'FLM001-01' && x.state === 'sebagian') && st.film.usedToday > 0, st.film.rolls);
 
     check('area print lebih kecil dari area desain ditolak', (await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2, print_m: 1.5 }))).status === 400);
     r = await call(C.CS, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 2, print_m: 2.1 });
@@ -565,7 +570,7 @@ async function main() {
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'testprint', cm: 10, result: 'yield' });
     check('test print yield wajib memilih order', r.status === 400, r);
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'testprint', cm: 10, result: 'yield', order_no: noF });
-    check('test print cetak menjadi yield order', r.status === 201 && r.data.type === 'Produksi' && r.data.left === 99.08, r);
+    check('test print cetak menjadi yield order', r.status === 201 && r.data.type === 'Produksi' && r.data.left === 98.88, r);
     const busyDtf = (await state(master)).orders.filter((o) => o.stage === 'dtf' && ['produksi', 'curing'].includes(o.status));
     for (const o of busyDtf) await post(C.SPV, o.dbId, 'finish', { materials: [{ lot: 'FLM001-01', produksi: o.reworkM ?? o.meter }] });
     const lastQc = (await state(C.SPV)).qcReports.filter((x) => x.machine === 'dtf').at(-1);
@@ -590,7 +595,7 @@ async function main() {
     r = await film(C.SPV, 'report', {});
     const b = r.data.batches.find((x) => x.batch === 'PET1'), roll = r.data.rolls.find((x) => x.lot === 'PET1-01');
     check('laporan per batch: yield = area desain (2 m, reject QC sudah dicetak ulang)', b && b.yield === 2 && b.rolls === 1 && b.initial === 100 && b.left === 0, b);
-    check('laporan: internal usage = film baru + nozzle + QC + margin cetak + margin akhir', b.internal === round(0.45 + 0.2 + 0.12 + 0.1 + 0.04 + 0.45) && b.types['Margin akhir roll'] === 0.45 && b.types['Margin cetak'] === 0.14, b);
+    check('laporan: internal usage = film baru + nozzle + QC + margin cetak + margin akhir', b.internal === round(0.45 + 0.4 + 0.12 + 0.1 + 0.04 + 0.45) && b.types['Margin akhir roll'] === 0.45 && b.types['Margin cetak'] === 0.14, b);
     check('laporan: reject = reject harian + reject QC', b.reject === round(0.05 + 0.5) && roll.place === 'Habis', b);
     check('laporan seimbang: GR = terpakai + sisa', round(b.yield + b.internal + b.reject + b.selisih + b.left) === 100 && b.used === 100, b);
     check('potongan harian bisa diubah di Pengaturan', (await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: 25 })).status === 200 && (await state(C.SPV)).film.defaults.nozzle === 25);
