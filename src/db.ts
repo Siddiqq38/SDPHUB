@@ -22,7 +22,7 @@ export interface Db {
 }
 
 // Tabel yang punya kolom identitas `id`; INSERT ke tabel ini mengembalikan id sebagai last_row_id.
-const IDENT = new Set(['users', 'customers', 'orders', 'payments', 'stock_ledger', 'qc_reports', 'logs', 'audit_log']);
+const IDENT = new Set(['users', 'customers', 'orders', 'payments', 'stock_ledger', 'qc_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines']);
 
 /** Ubah placeholder `?` menjadi `$1..$n`, mengabaikan tanda tanya di dalam string literal. */
 export function toPg(sql: string): string {

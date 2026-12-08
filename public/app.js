@@ -3,9 +3,9 @@
 // pemeriksaan di sini hanya untuk tampilan. Data dinamis dirender lewat textContent.
 const ROLES={master:'Master Akun',manager:'Manager',spv:'SPV SDP',cs:'CS (DTF + Sublim)',crm:'CRM',store:'Store Head',op:'Operator Produksi',qc:'QC',gudang:'Gudang',fat:'FAT / Finance'};
 const PAGES={masuk:'Masuk',dashboard:'Dashboard',input:'Input Order',cs:'Customer Service Desk',cekfile:'Cek File',toko:'Order',produksi:'Production Board',qc:'QC',serah:'Goods Issue',bayar:'Payment',papan:'Capacity Board',
-pelanggan:'Database Customer',stok:'SKU & Inventory',loss:'Loss Sales & Log QC',harian:'Laporan Harian',laporan:'Report',analysis:'Analysis',layanan:'Layanan & Harga',lacak:'Tracking',atur:'Pengaturan',pengguna:'Pengguna',akses:'Hak Akses',data:'Kelola Data',akun:'Akun Saya'};
-const GROUPS=[['Ringkasan',['dashboard','papan','harian','laporan','analysis']],['Order',['input','cs','toko','pelanggan','lacak']],['Produksi',['produksi','qc','serah']],['Keuangan dan data',['bayar','stok','loss']],['Referensi',['layanan']],['Admin',['atur','pengguna','akses','data']],['Akun',['masuk','akun']]];
-const GRANTABLE=['dashboard','harian','laporan','analysis','input','cs','toko','pelanggan','produksi','qc','serah','bayar','stok','loss','layanan','lacak','papan'];
+pelanggan:'Database Customer',stok:'SKU & Inventory',cycle:'Cycle Count',loss:'Loss Sales & Log QC',harian:'Laporan Harian',laporan:'Report',analysis:'Analysis',layanan:'Layanan & Harga',lacak:'Tracking',atur:'Pengaturan',pengguna:'Pengguna',akses:'Hak Akses',data:'Kelola Data',akun:'Akun Saya'};
+const GROUPS=[['Ringkasan',['dashboard','papan','harian','laporan','analysis']],['Order',['input','cs','toko','pelanggan','lacak']],['Produksi',['produksi','qc','serah']],['Keuangan dan data',['bayar','stok','cycle','loss']],['Referensi',['layanan']],['Admin',['atur','pengguna','akses','data']],['Akun',['masuk','akun']]];
+const GRANTABLE=['dashboard','harian','laporan','analysis','input','cs','toko','pelanggan','produksi','qc','serah','bayar','stok','loss','layanan','lacak','papan','cycle'];
 const STAFF_ROLES=Object.keys(ROLES).filter(r=>r!=='master');
 // Konstanta berikut harus sama dengan src/domain.ts (server yang menentukan harga dan aturan).
 const RETAIL={'DTF Logo':{s:'10 x 15 cm',w:15,l:10,p:[6000,5500,4500]},'DTF A':{s:'A5, 15 x 21 cm',w:21,l:15,p:[10000,9000,7000]},'DTF B':{s:'A4, 21 x 30 cm',w:30,l:21,p:[17000,16000,12000]},'DTF C':{s:'A3, 30 x 42 cm',w:42,l:30,p:[25000,23000,18000]},'DTF D':{s:'A2, 42 x 59 cm',w:59,l:42,p:[45000,41000,32000]}};
@@ -28,7 +28,7 @@ const MORNING={
 // Nama bawaan akun master di data lama ditampilkan sebagai nama pemegang akunnya.
 const nameOf=u=>u.role==='master'&&u.name==='Admin Sistem'?'Ahmad Assidiq':u.name;
 // Ikon garis sederhana (24x24).
-const ICONS={sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z',moon:'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
+const ICONS={scale:'M12 4v16M6 20h12M4 7h16M7 7l-3 7a3 3 0 0 0 6 0zM17 7l-3 7a3 3 0 0 0 6 0z',sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z',moon:'M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z',grid:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',chart:'M5 20V11M12 20V4M19 20v-6',plus:'M12 5v14M5 12h14',
  plusbox:'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM12 8v8M8 12h8',headset:'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z',
  store:'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5',users:'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M17 14.5a6 6 0 0 1 4 5.5',
  search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',file:'M6 3h8l5 5v13H6zM14 3v5h5M9 13h6M9 17h6',layers:'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
@@ -37,7 +37,7 @@ const ICONS={sun:'M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 
  user:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',shield:'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',database:'M5 6c0-4 14-4 14 0s-14 4-14 0zM5 6v12c0 4 14 4 14 0V6M5 12c0 4 14 4 14 0',
  login:'M14 4h5v16h-5M3 12h11M10 8l4 4-4 4',logout:'M10 4H5v16h5M9 12h11M16 8l4 4-4 4',refresh:'M20 11a8 8 0 0 0-14-4.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4.5l2-2.5M20 20v-5h-5',
  truck:'M3 6h11v10H3zM14 10h4l3 3v3h-7M7 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM17 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',coins:'M4 7c0-3 11-3 11 0s-11 3-11 0zM4 7v8c0 2 4 3 7 2M4 11c0 2 4 3 7 2M11 15c0-3 10-3 10 0s-10 3-10 0zM11 15v4c0 3 10 3 10 0v-4',alert:'M12 4l10 17H2zM12 10v5M12 18h.01',camera:'M4 8h3l2-3h6l2 3h3v11H4zM12 17a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z',image:'M4 5h16v14H4zM4 16l5-5 5 5 2-2 4 4M15.5 9.5h.01',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',clock:'M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',board:'M3 5h18v3H3zM3 10.5h12v3H3zM3 16h16v3H3z',chev:'M6 9l6 6 6-6',eyeoff:'M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8M6.6 6.6A16.5 16.5 0 0 0 2 12s4 6 10 6a9.7 9.7 0 0 0 4-.9M9.9 9.9a3 3 0 0 0 4.2 4.2'};
-const PAGE_ICON={masuk:'login',dashboard:'grid',papan:'board',harian:'file',laporan:'chart',analysis:'trend',input:'plusbox',cs:'headset',toko:'store',pelanggan:'users',lacak:'search',cekfile:'file',produksi:'layers',qc:'check',serah:'box',bayar:'wallet',stok:'archive',loss:'trend',layanan:'tag',atur:'sliders',pengguna:'user',akses:'shield',data:'database',akun:'user'};
+const PAGE_ICON={masuk:'login',dashboard:'grid',papan:'board',harian:'file',laporan:'chart',analysis:'trend',input:'plusbox',cs:'headset',toko:'store',pelanggan:'users',lacak:'search',cekfile:'file',produksi:'layers',qc:'check',serah:'box',bayar:'wallet',stok:'archive',cycle:'scale',loss:'trend',layanan:'tag',atur:'sliders',pengguna:'user',akses:'shield',data:'database',akun:'user'};
 // Mode terang / malam: disimpan di perangkat; tanpa pilihan mengikuti pengaturan sistem.
 const themeNow=()=>document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
 function setTheme(t){document.documentElement.dataset.theme=t;try{localStorage.setItem('sdp-theme',t);}catch{}}
@@ -897,7 +897,7 @@ function stockUse(){const list=S.lots.filter(l=>l.status==='tersedia');if(!list.
  return[reasonList(),card(h('h2',{},'Catat pemakaian'),h('div',{class:'f'},lab('Roll / kemasan yang dipakai',pick)),h('p',{class:'mt'},h('b',{},lot.lot),' · '+k.name+' · batch '+lot.batch+' · bin '+lot.bin+' · sisa '+qtyText(lot.left,k.unit)),
    h('div',{class:'f'},parts.map(p=>lab(p.t+' ('+unit+')',p.el)),lab('Order (opsional)',order),lab('Keterangan',note)),h('div',{class:'mt'},rest),h('button',{class:'pri mt',onclick:send},'Catat pemakaian')),
   card(h('h2',{},'Tandai habis'),h('p',{class:'small muted'},'Untuk tinta, powder, kertas pelindung, atau sisa ujung roll. Seluruh sisa '+qtyText(lot.left,k.unit)+' dikeluarkan dari stok.'),h('div',{class:'row'},why,h('button',{class:'d',onclick:ev=>{if(confirm('Tandai '+lot.lot+' habis?'))act(ev,()=>api('POST','/api/stock/empty',{lot:lot.lot,note:why.value||undefined}),lot.lot+' ditandai habis.');}},'Tandai habis'))),
-  is('spv')?card(h('h2',{},'Stock opname roll ini (SPV)'),h('div',{class:'row'},actual,h('span',{},unit),reason,h('button',{onclick:ev=>{if(actual.value===''||!reason.value.trim())return toast('Isi sisa aktual dan alasan.');act(ev,()=>api('POST','/api/stock/adjust',{lot:lot.lot,qty:Number(actual.value),note:reason.value}),'Stok disesuaikan.');}},'Sesuaikan'))):null,reclassCard()];}
+  S.pages?.includes('cycle')||is('spv')?card(h('h2',{},'Stock opname'),h('p',{class:'small muted'},'Stock opname diganti Cycle Count: roll ditimbang dan selisihnya diposting oleh FAT / SPV / Manager.'),S.pages?.includes('cycle')?h('button',{onclick:()=>goto('cycle')},'Buka Cycle Count'):null):null,reclassCard()];}
 let ledgerFind='';
 function stockLedger(){const body=h('div'),find=h('input',{value:ledgerFind,placeholder:'Cari ID roll, SKU, atau order','aria-label':'Cari kartu stok',style:'max-width:320px'});
  const draw=()=>{const q=ledgerFind.trim().toLowerCase(),rows=S.ledger.filter(l=>!q||[l.lot,l.code,l.ref].some(v=>String(v||'').toLowerCase().includes(q)));
@@ -914,6 +914,86 @@ V.stok=()=>{const head=h('div',{},h('h1',{},'SKU dan inventory'),h('p',{class:'m
  const tabs=[['ringkas','Stok',true,stockSummary],['gr','GR',is('gudang','op','cs','spv','manager'),stockGR],['putaway','Put away',is('gudang','op','cs','spv','manager'),stockPutaway],['pakai','Pemakaian',is('gudang','op','spv'),stockUse],['kartu','Kartu stok',true,stockLedger],['master','Master SKU & Bin',is('gudang','spv'),stockMaster]].filter(t=>t[2]);
  const current=tabs.find(t=>t[0]===stockTab)||tabs[0],waiting=S.lots.filter(l=>l.status==='menunggu').length;
  return[head,h('div',{class:'tabs wrap'},tabs.map(([k,t])=>h('button',{'aria-pressed':String(k===current[0]),onclick:()=>{stockTab=k;grDone=null;render();}},k==='putaway'&&waiting?t+' ('+waiting+')':t))),current[3]()];};
+
+// ---------- Cycle Count bahan baku (pengganti stock opname) ----------
+// Petugas menimbang roll / kemasan tanpa melihat stok sistem; FAT, SPV, atau Manager memposting selisihnya ke kartu stok.
+let ccTab='hitung',ccOpen='',ccFind='';
+const CC_TOL=2;
+const ccBase=sku=>(S.cycle?.baselines||[]).find(b=>b.sku===sku);
+const ccWeighed=b=>b&&b.method==='timbang'&&b.refQty>0&&b.refG>0;
+const ccQty=(b,g)=>{const net=g-(b.tare||0);return net< -1e-9?null:Math.max(0,Math.round(net/b.refG*b.refQty*1000)/1000);};
+const ccNeedNote=(sys,cnt)=>{const d=Math.abs(cnt-sys);return d>1e-9&&(sys<=0||d/sys*100>CC_TOL+1e-9);};
+const ccUnit=sku=>{const u=skuOf(sku).unit;return u==='meter'?'m':u;};
+const ccLot=code=>(S.lots||[]).find(l=>l.lot===code)||{};
+const ccDay=t=>t?new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassar',day:'numeric',month:'short',year:'numeric'}):'-';
+const ccSigned=(n,sku)=>n==null?'-':(n>0?'+':'')+qtyText(n,skuOf(sku).unit);
+/** Hitungan terakhir per roll dari sesi yang sudah diposting. */
+function ccLast(){const m={};for(const s of(S.cycle?.counts||[]).filter(x=>x.status==='diposting').slice().reverse())for(const l of s.lines)m[l.lot]={at:s.closedAt||l.at,no:s.no,variance:l.variance,counted:l.counted};return m;}
+function ccStart(){const skus=sel('SKU',[['','Semua SKU'],...S.skus.map(k=>[k.code,k.code+' · '+k.name])],{style:'width:auto'}),bin=sel('Bin',[['','Semua bin'],...(S.bins||[]).map(b=>[b.code,b.code+(b.note?' · '+b.note:'')])],{style:'width:auto'}),note=h('input',{placeholder:'mis. Cycle count mingguan PET film','aria-label':'Catatan sesi'});
+ return card(h('h2',{},'Mulai sesi hitung'),h('p',{class:'small muted'},'Semua roll / kemasan yang ada di rak untuk SKU dan bin terpilih masuk daftar hitung. Disarankan bergilir: PET film dan tinta tiap minggu, bahan lain tiap bulan.'),
+  h('div',{class:'row'},skus,bin,note,h('button',{class:'pri',onclick:ev=>act(ev,async()=>{const r=await api('POST','/api/cycle/start',{skus:skus.value?[skus.value]:[],bin:bin.value||undefined,note:note.value||undefined});ccOpen=r.no;return r;},r=>'Sesi '+r.no+' dibuat, '+r.lots+' roll / kemasan.')},'Mulai')));}
+function ccLineRow(s,l,approver){const k=skuOf(l.sku),b=ccBase(l.sku),weigh=ccWeighed(b),lot=ccLot(l.lot),open=s.status==='hitung';
+ if(!open)return null;
+ const input=numInput(weigh?'Berat kotor '+l.lot:'Jumlah '+l.lot,{style:'width:120px'}),note=h('input',{placeholder:'Keterangan','aria-label':'Keterangan '+l.lot,value:l.note||'',style:'min-width:140px'}),out=h('span',{class:'small'});
+ const calc=()=>{const v=Number(input.value);if(input.value===''){out.textContent='';return;}const q=weigh?ccQty(b,v):v;out.textContent=q==null?'Di bawah berat wadah':'= '+qtyText(q,k.unit)+(approver&&l.system!=null?' · selisih '+ccSigned(Math.round((q-(lot.left??l.system))*1000)/1000,l.sku):'');};
+ input.addEventListener('input',calc);
+ const save=ev=>{if(input.value==='')return toast(weigh?'Isi berat timbang (gram).':'Isi jumlah hitung.');const v=Number(input.value);
+  act(ev,()=>api('POST','/api/cycle/count',{cc_no:s.no,lot:l.lot,...(weigh?{gross_g:v}:{qty:v}),note:note.value||undefined}),r=>l.lot+': '+qtyText(r.counted,k.unit)+(r.variance!=null&&r.variance?' (selisih '+ccSigned(r.variance,l.sku)+')':'')+'.');};
+ return h('div',{class:'row'},input,h('span',{class:'small muted'},weigh?'gram':ccUnit(l.sku)),note,h('button',{class:l.at?'':'pri',onclick:save},l.at?'Hitung ulang':'Simpan'),out);}
+function ccSession(s){const approver=!!S.cycle?.approver,done=s.lines.filter(l=>l.at).length,open=s.status==='hitung';
+ const cols=[['Roll',l=>h('span',{},h('b',{},l.lot),h('br'),h('span',{class:'small muted'},'batch '+(ccLot(l.lot).batch||'-')))],['SKU',l=>h('span',{},l.sku,h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['Bin',l=>l.bin||'-'],
+  ['Hasil hitung',l=>l.at?h('span',{},h('b',{},qtyText(l.counted,skuOf(l.sku).unit)),l.gross!=null?h('span',{class:'small muted'},' dari '+num3(l.gross)+' g'):null,h('br'),h('span',{class:'small muted'},l.by+' · '+dt(l.at))):h('span',{class:'tag warn'},'Belum dihitung')],
+  ...(approver||!open?[['Sistem',l=>l.system==null?'-':qtyText(l.system,skuOf(l.sku).unit)],['Selisih',l=>l.variance==null?'-':h('span',{class:'tag '+(!l.variance?'ok':ccNeedNote(l.system,l.counted)?'bad':'warn')},ccSigned(l.variance,l.sku))]]:[]),
+  ['Keterangan',l=>l.note||'-'],...(open?[['Input',l=>ccLineRow(s,l,approver)]]:[])];
+ const total={};for(const l of s.lines.filter(x=>x.variance))total[l.sku]=Math.round(((total[l.sku]||0)+l.variance)*1000)/1000;
+ return card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},s.no+' · '+s.scope),h('span',{class:'tag '+(open?'warn':s.status==='batal'?'':'ok')},open?'Sedang dihitung':s.status==='batal'?'Dibatalkan':'Diposting')),
+  h('p',{class:'small muted'},'Dibuat '+s.by+' · '+dt(s.at)+(s.note?' · '+s.note:'')+(s.closedAt?' · '+(s.status==='batal'?'dibatalkan ':'diposting ')+s.closedBy+' '+dt(s.closedAt):'')+' · '+done+' dari '+s.lines.length+' sudah dihitung.'),
+  open&&!approver?h('p',{class:'small'},'Hitung tanpa melihat stok sistem. Timbang roll / kemasan apa adanya (dengan selongsong / wadah); sistem menghitung sisanya dari baseline.'):null,
+  Object.keys(total).length?h('p',{},h('b',{},'Total selisih: '),Object.entries(total).map(([k,v])=>k+' '+ccSigned(v,k)).join(' · ')):null,
+  table(cols,s.lines,'Tidak ada roll.'),
+  open?h('div',{class:'row mt'},approver?h('button',{class:'pri',onclick:ev=>{if(done<s.lines.length)return toast('Masih '+(s.lines.length-done)+' roll belum dihitung.');if(confirm('Posting '+s.no+'? Selisih masuk kartu stok dan tidak dapat dibatalkan.'))act(ev,()=>api('POST','/api/cycle/post',{cc_no:s.no}),r=>s.no+' diposting, '+r.adjusted+' roll disesuaikan.');}},'Posting ke stok'):h('span',{class:'small muted'},'Setelah semua dihitung, FAT / SPV / Manager memposting sesi ini.'),
+   h('button',{class:'d',onclick:ev=>{if(confirm('Batalkan sesi '+s.no+'?'))act(ev,()=>api('POST','/api/cycle/cancel',{cc_no:s.no}),'Sesi dibatalkan.');}},'Batalkan sesi')):null);}
+function ccCount(){const open=(S.cycle?.counts||[]).filter(s=>s.status==='hitung');
+ if(open.length&&!open.some(s=>s.no===ccOpen))ccOpen=open[0].no;
+ const s=open.find(x=>x.no===ccOpen);
+ return[ccStart(),open.length>1?h('div',{class:'tabs wrap'},open.map(x=>h('button',{'aria-pressed':String(x.no===ccOpen),onclick:()=>{ccOpen=x.no;render();}},x.no+' ('+x.lines.filter(l=>l.at).length+'/'+x.lines.length+')'))):null,
+  s?ccSession(s):card(h('p',{class:'muted'},'Belum ada sesi yang sedang dihitung.'))];}
+/** Laporan inventory per roll: batch, bin, tanggal datang, sisa, hitungan terakhir. */
+function ccReport(){const last=ccLast(),lots=(S.lots||[]).filter(l=>l.status!=='habis'),body=h('div'),find=h('input',{value:ccFind,placeholder:'Cari SKU, batch, ID roll, atau bin','aria-label':'Cari inventory',style:'max-width:320px'});
+ const per=S.skus.map(k=>{const of=lots.filter(l=>l.sku===k.code);return{k,rolls:of.length,qty:Math.round(of.reduce((a,l)=>a+l.left,0)*1000)/1000,bins:[...new Set(of.map(l=>l.bin).filter(Boolean))].join(', '),oldest:of.length?Math.min(...of.map(l=>l.at)):null};}).filter(x=>x.rolls);
+ const draw=()=>{const q=ccFind.trim().toLowerCase(),rows=lots.filter(l=>!q||[l.sku,l.batch,l.lot,l.bin,skuOf(l.sku).name].some(v=>String(v||'').toLowerCase().includes(q)));
+  body.replaceChildren(table([['SKU',l=>h('span',{},h('b',{},l.sku),h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['Batch',l=>l.batch],['ID roll',l=>l.lot],['Bin',l=>l.bin||h('span',{class:'tag warn'},'Belum put away')],['Tgl datang',l=>ccDay(l.at)],['Supplier',l=>l.supplier+(l.doc?' · '+l.doc:'')],['Sisa',l=>h('b',{},qtyText(l.left,skuOf(l.sku).unit))],['Hitung terakhir',l=>last[l.lot]?h('span',{},ccDay(last[l.lot].at),h('br'),h('span',{class:'small muted'},last[l.lot].no+(last[l.lot].variance?' · '+ccSigned(last[l.lot].variance,l.sku):' · sesuai'))):'-']],rows,'Belum ada stok.'));};
+ find.addEventListener('input',()=>{ccFind=find.value;draw();});draw();
+ return[card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},'Ringkasan per SKU'),h('button',{class:'pri',onclick:()=>ccDownload(lots,per,last)},'Unduh Excel (CSV)')),
+   table([['SKU',x=>h('span',{},h('b',{},x.k.code),h('br'),h('span',{class:'small muted'},x.k.name))],['Stok',x=>h('b',{},qtyText(x.qty,x.k.unit))],['Roll / kemasan',x=>x.rolls],['Bin',x=>x.bins||'-'],['GR terlama',x=>ccDay(x.oldest)]],per,'Belum ada stok.')),
+  card(h('h2',{},'Inventory per batch dan roll'),h('p',{class:'small muted'},'Setiap bahan baku tercatat dengan nomor batch, ID roll, bin, dan tanggal datang (GR).'),find,body)];}
+function ccDownload(lots,per,last){const u=c=>ccUnit(c);
+ downloadSheets('SDP-inventory-'+S.today+'.csv',['SDP Print Hub - Laporan Inventory (Cycle Count)','Diunduh '+new Date().toLocaleString('id-ID')],[
+  ['Ringkasan per SKU',['SKU','Nama','Satuan','Stok','Roll / kemasan','Bin','GR terlama'],per.map(x=>[x.k.code,x.k.name,u(x.k.code),x.qty,x.rolls,x.bins,ccDay(x.oldest)])],
+  ['Inventory per roll',['SKU','Nama','Batch','ID roll','Bin','Tgl datang','Supplier','No. surat jalan','Awal','Sisa','Satuan','Status','Hitung terakhir','Sesi','Selisih terakhir'],lots.map(l=>{const k=skuOf(l.sku),c=last[l.lot];return[l.sku,k.name,l.batch,l.lot,l.bin||'',ccDay(l.at),l.supplier,l.doc||'',l.initial,l.left,u(l.sku),l.status,c?ccDay(c.at):'',c?c.no:'',c?c.variance||0:''];})]]);}
+function ccBaselines(){const approver=!!S.cycle?.approver;
+ const row=k=>{const b=ccBase(k.code)||{method:'hitung'},unit=ccUnit(k.code);
+  const method=sel('Metode '+k.code,[['timbang','Timbang'],['hitung','Hitung / ukur langsung']],{value:b.method,style:'width:auto'}),tare=numInput('Berat wadah '+k.code,{value:b.tare??'',style:'width:100px'}),refQty=numInput('Isi acuan '+k.code,{value:b.refQty??'',style:'width:90px'}),refG=numInput('Berat isi acuan '+k.code,{value:b.refG??'',style:'width:100px'}),full=numInput('Berat kemasan penuh '+k.code,{style:'width:110px',placeholder:'opsional'}),fullQty=numInput('Isi kemasan penuh '+k.code,{style:'width:90px',placeholder:'isi'});
+  const ex=h('span',{class:'small muted'});const show=()=>{const bb={method:method.value,tare:Number(tare.value)||0,refQty:Number(refQty.value),refG:Number(refG.value)};ex.textContent=method.value==='timbang'&&bb.refQty>0&&bb.refG>0?'Contoh: timbang '+num3(bb.tare+bb.refG*5)+' g = '+qtyText(ccQty(bb,bb.tare+bb.refG*5),k.unit):'';};
+  [method,tare,refQty,refG].forEach(e=>e.addEventListener('input',show));show();
+  const calib=()=>{if(!(Number(full.value)>0)||!(Number(fullQty.value)>0))return toast('Isi berat kemasan penuh dan isinya.');refQty.value=Number(fullQty.value);refG.value=Math.round((Number(full.value)-(Number(tare.value)||0))*1000)/1000;method.value='timbang';show();};
+  return h('div',{},h('div',{class:'row'},method,lab('Wadah / selongsong (g)',tare),lab('Isi acuan ('+unit+')',refQty),lab('Berat isi acuan (g)',refG),h('button',{class:'pri',onclick:ev=>act(ev,()=>api('POST','/api/cycle/baseline',{sku:k.code,method:method.value,tare_g:tare.value===''?null:Number(tare.value),ref_qty:refQty.value===''?null:Number(refQty.value),ref_g:refG.value===''?null:Number(refG.value)}),'Baseline '+k.code+' disimpan.')},'Simpan')),
+   h('div',{class:'row small'},'Kalibrasi dari kemasan baru: berat penuh',full,'g, isi',fullQty,unit,h('button',{onclick:calib},'Hitung baseline')),ex);};
+ const view=k=>{const b=ccBase(k.code);return!b?'Belum diatur':b.method==='hitung'?'Hitung / ukur langsung':'Wadah '+num3(b.tare||0)+' g, '+num3(b.refG)+' g per '+qtyText(b.refQty,k.unit);};
+ return[card(h('h2',{},'Rekomendasi cara hitung sisa'),
+   h('p',{},h('b',{},'PET film: '),'timbang roll beserta selongsongnya. Sisa = (berat - berat selongsong) / berat per 10 m x 10. Contoh baseline 1 kg selongsong dan 1 kg per 10 m: roll 8 kg = 70 m. Kalibrasi ulang tiap ganti supplier atau ketebalan film dengan menimbang roll baru 100 m.'),
+   h('p',{},h('b',{},'Powder: '),'timbang kantong / toples dengan timbangan digital resolusi 1 g. Sisa (gram) = berat - berat kantong kosong. Isi acuan 1.000 g = 1.000 g. Powder yang sudah dituang ke shaker dianggap terpakai.'),
+   h('p',{},h('b',{},'Tinta: '),'timbang botol (resolusi 1 g), lalu ubah ke ml dengan berat jenis. Kalibrasi sekali per jenis tinta: timbang botol baru penuh (mis. 1.000 ml) dan botol kosongnya, lalu isi kolom kalibrasi di bawah. Tinta putih lebih berat dari CMYK, jadi tiap warna punya baseline sendiri. Tinta di tangki mesin dianggap sudah terpakai: botol ditandai habis saat dituang.'),
+   h('p',{class:'small muted'},'Toleransi selisih '+CC_TOL+'%: di atasnya petugas wajib mengisi keterangan, dan FAT / SPV / Manager meninjau sebelum posting.')),
+  card(h('h2',{},'Baseline per SKU'),approver?table([['SKU',k=>h('span',{},h('b',{},k.code),h('br'),h('span',{class:'small muted'},k.name))],['Baseline',row]],S.skus):table([['SKU',k=>k.code+' · '+k.name],['Baseline',view]],S.skus))];}
+function ccHistory(){const list=(S.cycle?.counts||[]).filter(s=>s.status!=='hitung');
+ return list.length?list.map(ccSession):[card(h('p',{class:'muted'},'Belum ada sesi yang selesai.'))];}
+V.cycle=()=>{const head=h('div',{},h('h1',{},'Cycle Count bahan baku'),h('p',{class:'muted'},'Hitung stok bergilir per SKU atau bin. PET film, powder, dan tinta ditimbang lalu dikonversi lewat baseline. Selisih diposting ke kartu stok oleh FAT / SPV / Manager.'));
+ if(!(S.api>=16)||!S.cycle)return[head,card(h('p',{},'Cycle Count aktif setelah Code.gs diperbarui dan setup() dijalankan.'))];
+ const open=S.cycle.counts.filter(s=>s.status==='hitung').length;
+ const tabs=[['hitung',open?'Hitung ('+open+')':'Hitung',ccCount],['laporan','Laporan inventory',ccReport],['baseline','Baseline',ccBaselines],['riwayat','Riwayat',ccHistory]];
+ const current=tabs.find(t=>t[0]===ccTab)||tabs[0];
+ return[head,h('div',{class:'tabs wrap'},tabs.map(([k,t])=>h('button',{'aria-pressed':String(k===current[0]),onclick:()=>{ccTab=k;render();}},t))),current[2]()];};
 
 V.loss=()=>[h('h1',{},'Loss sales dan Log QC (FRM-OPR-005)'),card(table([['Waktu',l=>dt(l.at)],['Order',l=>l.id],['Jenis',l=>l.type],['Alasan',l=>l.reason],['Nilai',l=>l.type==='Reject'?'-':money(l.value)],['Dihitung',l=>l.type==='Reject'?'Mutu':l.count?'Ya':'Tidak']],S.loss,'Belum ada catatan.'))];
 

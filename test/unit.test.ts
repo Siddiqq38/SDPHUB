@@ -59,3 +59,15 @@ test('setiap menu di server punya halaman di app.js (tidak ada halaman yang hila
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   for (const page of [...GRANTABLE, 'atur', 'pengguna', 'akses', 'data', 'akun', 'masuk']) assert.ok(app.includes('V.' + page + '='), 'halaman hilang: ' + page);
 });
+
+import { qtyFromWeight, needsNote } from '../src/lib/cycle.ts';
+test('Cycle Count: PET film 8 kg = 70 m, powder dan tinta dari berat bersih', () => {
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 8000), 70);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 1000), 0);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 900), null);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 200, ref_qty: 1000, ref_g: 1000 }, 5150), 4950);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 85, ref_qty: 1000, ref_g: 1120 }, 645), 500); // tinta berat jenis 1,12
+  assert.equal(needsNote(100, 98), false);
+  assert.equal(needsNote(100, 97), true);
+  assert.equal(needsNote(0, 1), true);
+});

@@ -3,20 +3,20 @@
 export const ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'] as const;
+export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle'] as const;
 // 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk ke operator sudah final.
 export type Page = (typeof GRANTABLE)[number] | 'atur' | 'pengguna' | 'akses' | 'data' | 'akun';
 
 export const ACCESS_DEFAULT: Record<Exclude<Role, 'master'>, Page[]> = {
-  manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
-  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'cycle', 'loss', 'layanan', 'lacak'],
+  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'cycle', 'loss', 'layanan', 'lacak'],
   cs: ['dashboard', 'papan', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   crm: ['pelanggan', 'layanan', 'lacak'],
   store: ['input', 'harian', 'toko', 'layanan', 'lacak'],
   op: ['harian', 'produksi', 'qc', 'stok'],
   qc: ['qc', 'harian', 'produksi'],
-  gudang: ['stok', 'serah'],
-  fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak'],
+  gudang: ['stok', 'cycle', 'serah'],
+  fat: ['bayar', 'harian', 'laporan', 'analysis', 'cycle', 'layanan', 'lacak'],
 };
 
 // Menu yang menampilkan data order. Tanpa salah satunya, data order tidak dikirim ke browser.

@@ -3,6 +3,7 @@ import { localDay } from '../lib/calendar.ts';
 import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
+import { cycleState } from './cycle.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { WORK_BLOCKS_DEFAULT, authn, calendarOf, loadSettings, now, numericSettings, overtimeOf, pagesOf, type AppEnv } from '../core.ts';
@@ -20,7 +21,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 15, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 16, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -68,18 +69,19 @@ stateRoutes.get('/', async (c) => {
   out.shift2Start = raw.shift2_start || SHIFT2_DEFAULT;
   // Daftar customer tidak dikirim seluruhnya; layar mencarinya lewat /api/customers/search.
   if (has('input', 'pelanggan')) out.customerCount = (await db.prepare('SELECT COUNT(*) n FROM customers').first<{ n: number }>())!.n;
-  if (has('stok', 'dashboard')) {
+  if (has('stok', 'dashboard', 'cycle')) {
     out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
   }
-  if (has('stok')) {
+  if (has('stok', 'cycle')) {
     // Semua roll yang masih ada, ditambah 100 roll habis terbaru.
     out.lots = (await db.prepare(
       `SELECT lot_code AS lot, sku_code AS sku, batch, qty_initial AS initial, qty_left AS left, bin, status, supplier, doc_no AS doc, received_by AS by, received_at AS at
        FROM lots WHERE status <> 'habis' OR id IN (SELECT id FROM lots WHERE status = 'habis' ORDER BY id DESC LIMIT 100) ORDER BY id`,
     ).all()).results;
     out.bins = (await db.prepare('SELECT code, note FROM bins ORDER BY code').all()).results;
-    out.ledger = (await db.prepare('SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200').all()).results;
+    if (has('stok')) out.ledger = (await db.prepare('SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200').all()).results;
   }
+  if (has('cycle')) out.cycle = await cycleState(db, u.role);
   if (has('input', 'produksi', 'stok', 'dashboard')) {
     const plan = await materialPlan(db);
     out.materials = { needs: plan.needs, booked: plan.booked };
