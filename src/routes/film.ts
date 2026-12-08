@@ -11,6 +11,8 @@ import { END_MARGIN, FILM_ACTIVITY, FILM_GROUPS, filmReport, orderFilmParts, typ
 import { consume, entry, lotOf, recount } from './inventory.ts';
 
 const OPERATORS: Role[] = ['op', 'spv'];
+// Admin/CS ikut mencatat kegiatan harian (cek nozzle, test print, test film baru, reject) dan margin akhir roll; loading dan kembali ke rak tetap Operator/SPV.
+const RECORDERS: Role[] = ['op', 'spv', 'cs'];
 const REPORT_ROLES: Role[] = ['manager', 'spv', 'op', 'gudang', 'cs', 'fat'];
 const REPORT_PAGES = ['stok', 'produksi', 'laporan', 'analysis'];
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -120,7 +122,7 @@ filmRoutes.post('/load', async (c) => {
 
 // Kegiatan harian di mesin: memotong roll terpasang. cm bawaan dari Pengaturan, atau aktual bila diisi.
 filmRoutes.post('/activity', async (c) => {
-  await allow(c, OPERATORS, 'produksi');
+  await allow(c, RECORDERS, 'produksi');
   const b = await readJson(c);
   const requestKey = reqStr(b, 'request_key', 64);
   const kind = oneOf(b, 'kind', Object.keys(FILM_ACTIVITY) as FilmActivity[]);
@@ -168,9 +170,9 @@ filmRoutes.post('/activity', async (c) => {
 
 // Lepas roll: kembali ke rak (bin wajib), atau roll habis (margin akhir + sisa dicatat sebagai selisih).
 filmRoutes.post('/unload', async (c) => {
-  await allow(c, OPERATORS, 'produksi');
   const b = await readJson(c);
   const finish = b.finish === true;
+  await allow(c, finish ? RECORDERS : OPERATORS, 'produksi');
   const u = c.get('user');
   const out = await c.env.DB.tx(async (db) => {
     const r = await loadedRoll(db, true);
