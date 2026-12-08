@@ -90,15 +90,19 @@ customerRoutes.post('/bulk', async (c) => {
       const name = reqStr(raw as Record<string, any>, 'name', 150).replace(/\s+/g, ' ');
       const text = (k: string, size: number) => (typeof raw[k] === 'string' ? (raw[k] as string).trim().slice(0, size) : '') || null;
       const v = [text('wa', 40), text('email', 150), text('city', 80), text('address', 250), dateOf(raw.since), dateOf(raw.last_visit), intOf(raw.visits), intOf(raw.spending), text('kind', 3), text('category', 60), ...ENUM_KEYS.map((k) => enumOf(raw[k], k))];
-      const found = await db.prepare('SELECT id FROM customers WHERE lower(name) = lower(?) ORDER BY id LIMIT 1').bind(name).first<{ id: number }>();
+      // Kode opsional (mis. shipping code toko UPG-01). Kosong = CUS-xxxxx otomatis.
+      const code = typeof raw.code === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{1,19}$/.test(raw.code.trim()) ? raw.code.trim().toUpperCase() : null;
+      const byCode = code ? await db.prepare('SELECT id FROM customers WHERE upper(code) = ?').bind(code).first<{ id: number }>() : null;
+      const found = byCode ?? await db.prepare('SELECT id FROM customers WHERE lower(name) = lower(?) ORDER BY id LIMIT 1').bind(name).first<{ id: number }>();
       if (found) {
+        if (code && !byCode) await db.prepare('UPDATE customers SET code = ? WHERE id = ?').bind(code, found.id).run();
         await db.prepare(`UPDATE customers SET wa = COALESCE(?, wa), email = COALESCE(?, email), city = COALESCE(?, city), address = COALESCE(?, address), since = COALESCE(?, since),
           last_visit = GREATEST(?, last_visit), visits = COALESCE(?, visits), spending = COALESCE(?, spending), kind = COALESCE(?, kind), category = COALESCE(?, category),
           segment = COALESCE(?, segment), sales_type = COALESCE(?, sales_type), pricing = COALESCE(?, pricing) WHERE id = ?`).bind(...v, found.id).run();
         updated++;
       } else {
         await db.prepare(`INSERT INTO customers (code, name, wa, source, status, created_at, email, city, address, since, last_visit, visits, spending, kind, category, segment, sales_type, pricing)
-          VALUES (?,?,?, 'Database DTF', 'aktif', ?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(`CUS-${String(++next).padStart(5, '0')}`, name, v[0] ?? '', now(), ...v.slice(1)).run();
+          VALUES (?,?,?, 'Database DTF', 'aktif', ?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(code ?? `CUS-${String(++next).padStart(5, '0')}`, name, v[0] ?? '', now(), ...v.slice(1)).run();
         added++;
       }
     }

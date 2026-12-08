@@ -1181,20 +1181,25 @@ function customers_(ctx, action, b) {
   if (action === 'bulk') {
     need_(ctx, ['crm', 'spv'], ['pelanggan']);
     if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 500) throw err_(400, 'Kirim 1 sampai 500 baris');
-    var byName = {}, next = 0;
+    var byName = {}, byCode = {}, next = 0;
     db.all('customers').forEach(function (c) {
       var k = c.name.toLowerCase(); if (!byName[k]) byName[k] = c;
+      byCode[String(c.code).toUpperCase()] = c;
       var m = /^CUS-(\d+)$/.exec(c.code); if (m) next = Math.max(next, Number(m[1]));
     });
     var rows = db.all('customers'), at = rows.reduce(function (a, r) { return Math.max(a, r._row); }, 1), id = rows.reduce(function (a, r) { return Math.max(a, r.id); }, 0);
     var parsed = b.rows.map(function (raw) {
       var text = function (k, size) { return (typeof raw[k] === 'string' ? raw[k].trim().slice(0, size) : '') || null; };
-      return { name: str_(raw, 'name', 150).replace(/\s+/g, ' '), wa: text('wa', 40), email: text('email', 150), city: text('city', 80), address: text('address', 250), since: dateOf_(raw.since), last_visit: dateOf_(raw.last_visit), visits: intOf_(raw.visits), spending: intOf_(raw.spending), kind: text('kind', 3), category: text('category', 60), segment: custEnum_(raw.segment, 'segment'), sales_type: custEnum_(raw.sales_type, 'sales_type'), pricing: custEnum_(raw.pricing, 'pricing') };
+      // Kode opsional (mis. shipping code toko UPG-01). Kosong = CUS-xxxxx otomatis.
+      var code = typeof raw.code === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{1,19}$/.test(raw.code.trim()) ? raw.code.trim().toUpperCase() : null;
+      return { code: code, name: str_(raw, 'name', 150).replace(/\s+/g, ' '), wa: text('wa', 40), email: text('email', 150), city: text('city', 80), address: text('address', 250), since: dateOf_(raw.since), last_visit: dateOf_(raw.last_visit), visits: intOf_(raw.visits), spending: intOf_(raw.spending), kind: text('kind', 3), category: text('category', 60), segment: custEnum_(raw.segment, 'segment'), sales_type: custEnum_(raw.sales_type, 'sales_type'), pricing: custEnum_(raw.pricing, 'pricing') };
     });
     var changed = [], fresh = [], added = 0, updated = 0;
     parsed.forEach(function (v) {
-      var have = byName[v.name.toLowerCase()];
+      var have = (v.code && byCode[v.code]) || byName[v.name.toLowerCase()];
       if (have) {
+        if (v.code && byCode[v.code] && byCode[v.code] !== have) v.code = null; // kode sudah dipakai customer lain
+        if (v.code && v.code !== have.code) { delete byCode[String(have.code).toUpperCase()]; byCode[v.code] = have; }
         Object.keys(v).forEach(function (k) {
           if (k === 'name' || v[k] === null) return;
           if (k === 'last_visit' && have.last_visit && have.last_visit > v[k]) return;
@@ -1203,8 +1208,9 @@ function customers_(ctx, action, b) {
         if (changed.indexOf(have) < 0 && fresh.indexOf(have) < 0) changed.push(have);
         updated++;
       } else {
-        var rec = { _row: ++at, id: ++id, code: 'CUS-' + ('0000' + (++next)).slice(-Math.max(5, String(next).length)), source: 'Database DTF', status: 'aktif', verified_by: null, verified_at: null, created_at: Date.now() };
-        Object.keys(v).forEach(function (k) { rec[k] = v[k]; });
+        var rec = { _row: ++at, id: ++id, code: v.code || 'CUS-' + ('0000' + (++next)).slice(-Math.max(5, String(next).length)), source: 'Database DTF', status: 'aktif', verified_by: null, verified_at: null, created_at: Date.now() };
+        Object.keys(v).forEach(function (k) { if (k !== 'code') rec[k] = v[k]; });
+        byCode[rec.code] = rec;
         if (rec.wa === null) rec.wa = '';
         rows.push(rec); fresh.push(rec); byName[v.name.toLowerCase()] = rec; added++;
       }
