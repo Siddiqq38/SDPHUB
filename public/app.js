@@ -314,31 +314,46 @@ function timeField(id){const two=n=>String(n).padStart(2,'0'),hh=h('select',{id:
  wrap=h('div',{id,class:'time24'},hh,h('span',{},':'),mm,h('span',{class:'muted small'},'WITA'));
  hh.addEventListener('change',()=>{if(hh.value&&!mm.value)mm.value='00';if(!hh.value)mm.value='';});
  Object.defineProperty(wrap,'value',{get:()=>hh.value&&mm.value?hh.value+':'+mm.value:'',set:v=>{const[a,b]=String(v||'').split(':');hh.value=a||'';mm.value=b||'';}});return wrap;}
+// Daftar ringkas customer untuk pencarian di Input Order: dimuat sekali, disegarkan tiap 5 menit atau setelah data berubah.
+let custList={rows:null,at:0,p:null};
+function pickList(){if(custList.rows&&Date.now()-custList.at<300000)return Promise.resolve(custList.rows);
+ return custList.p||(custList.p=api('POST','/api/customers/pick',{}).then(d=>{custList={rows:d.rows.map(r=>Object.fromEntries(d.cols.map((k,i)=>[k,r[i]]))),at:Date.now(),p:null};return custList.rows;},e=>{custList.p=null;throw e;}));}
+const dropPickList=()=>{custList.at=0;};
+const SEGMENT={internal:'Internal (toko)',external:'External'},SALES={maklon:'Maklon',retail:'Retail'},PRICING={meter:'Per meter',ukuran:'Per ukuran'};
+const segText=c=>c.segment==='internal'?SEGMENT.internal:c.segment==='external'?SEGMENT.external:'';
+const custTags=c=>[h('span',{class:'tag'},c.code),h('span',{class:'tag '+(c.segment==='internal'?'ok':'')},c.segment==='internal'?SEGMENT.internal:SEGMENT.external),c.sales_type?h('span',{class:'tag'},SALES[c.sales_type]):null,c.pricing?h('span',{class:'tag'},PRICING[c.pricing]):null,c.city?h('span',{class:'muted'},c.city):null].filter(Boolean);
 let capOpen=false;
 V.input=()=>{const mine=role()==='store',requestKey=uid();
  const type=h('select',{id:'type'},h('option',{value:'maklon'},'B2B / Maklon'),h('option',{value:'retail'},'Retail')),svc=h('select',{id:'svc'});
  if(mine)type.value='retail';
- const setSvcOptions=()=>{const list=type.value==='retail'?[['dtfr','DTF retail per ukuran'],['sub','Sublim print + press']]:[['dtfm','DTF maklon per meter'],['sub','Sublim print + press']],keep=svc.value;svc.replaceChildren(...list.map(([v,t])=>h('option',{value:v},t)));svc.value=list.some(x=>x[0]===keep)?keep:list[0][0];};
+ const setSvcOptions=()=>{const list=type.value==='retail'?[['dtfr','DTF per ukuran'],['dtfm','DTF per meter'],['sub','Sublim print + press']]:[['dtfm','DTF per meter'],['dtfr','DTF per ukuran'],['sub','Sublim print + press']],keep=svc.value;svc.replaceChildren(...list.map(([v,t])=>h('option',{value:v},t)));svc.value=list.some(x=>x[0]===keep)?keep:list[0][0];};
  setSvcOptions();
  const src=h('select',{id:'src'},(mine?['Toko']:['WhatsApp','Datang langsung','Toko']).map(x=>h('option',{},x))),detail=h('div'),sum=h('div',{class:'total'},'Rp 0');
- // Nama dan nomor HP: B2B memilih dari daftar customer terdaftar (nomor terisi otomatis); retail diisi manual.
+ // Nama dan nomor HP: cari customer terdaftar (kode, nama, atau nomor; tahan salah ketik). Pilih = data terisi otomatis.
+ // Customer baru cukup diketik manual. Daftar ringkas dimuat sekali lalu dicari di browser.
  let picked=null;
  const cust=h('input',{id:'cust',autocomplete:'off'}),wa=h('input',{id:'wa',inputmode:'tel'}),found=h('div',{class:'combo',id:'combo-list',role:'listbox',hidden:true}),nameText=h('span',{}),nameLabel=h('label',{},nameText,cust);
- const clearBtn=h('button',{type:'button',hidden:true,onclick:()=>{picked=null;cust.value='';wa.value='';cust.readOnly=false;wa.readOnly=false;clearBtn.hidden=true;cust.focus();}},'Ganti customer');
- const canPick=()=>type.value==='maklon';
+ const who=h('div',{class:'row small',hidden:true});
+ const clearBtn=h('button',{type:'button',hidden:true,onclick:()=>{picked=null;cust.value='';wa.value='';cust.readOnly=false;wa.readOnly=false;clearBtn.hidden=true;who.hidden=true;cust.focus();}},'Ganti customer');
+ const canPick=()=>true;
  let findNo=0,findTimer=0;
  const showFound=on=>{found.hidden=!on;};
- const pick=c=>{picked=c;cust.value=c.name;wa.value=c.wa||'';cust.readOnly=true;wa.readOnly=!!c.wa;clearBtn.hidden=false;showFound(false);};
+ // Memilih customer mengisi nama, nomor, sales type, dan layanan sesuai basis harganya (per meter atau per ukuran).
+ const pick=c=>{picked=c;cust.value=c.name;wa.value=c.wa||'';cust.readOnly=true;wa.readOnly=!!c.wa;clearBtn.hidden=false;showFound(false);
+  let redraw=false;if(c.sales_type&&!mine&&type.value!==c.sales_type){type.value=c.sales_type;setSvcOptions();redraw=true;}
+  const want=c.pricing==='meter'?'dtfm':c.pricing==='ukuran'?'dtfr':null;if(want&&svc.value!=='sub'&&svc.value!==want&&[...svc.options].some(o=>o.value===want)){svc.value=want;redraw=true;}
+  if(redraw)draw();who.replaceChildren(...custTags(c));who.hidden=false;};
  async function loadFound(){if(!canPick()||picked)return;const q=cust.value.trim(),no=++findNo;
-  try{const rows=(await api('POST','/api/customers/search',{q,kind:'B2B'})).rows.filter(c=>c.status!=='ditolak').slice(0,10);if(no!==findNo)return;
-   found.replaceChildren(...rows.length?rows.map(c=>h('button',{type:'button',role:'option',onmousedown:e=>e.preventDefault(),onclick:()=>pick(c)},h('b',{},c.name),h('span',{class:'small muted'},[c.code,c.wa||'tanpa nomor',c.city,c.active===0?'tidak aktif':''].filter(Boolean).join(' · ')))):[h('p',{class:'small muted',style:'padding:8px 12px;margin:0'},q?'Tidak ditemukan. Lanjutkan mengetik nama dan isi nomor HP untuk customer baru.':'Belum ada customer B2B terdaftar.')]);
+  try{let rows;try{rows=SDPMatch.rankCustomers(await pickList(),q,10);}catch(e){if(e.status!==404)throw e;rows=(await api('POST','/api/customers/search',{q})).rows.filter(c=>c.status!=='ditolak').slice(0,10);}
+   if(no!==findNo||picked)return;
+   found.replaceChildren(...rows.length?rows.map(c=>h('button',{type:'button',role:'option',onmousedown:e=>e.preventDefault(),onclick:()=>pick(c)},h('b',{},c.name),h('span',{class:'small muted'},[c.code,c.wa||'tanpa nomor',c.city,segText(c),c.sales_type?SALES[c.sales_type]:'',c.pricing?PRICING[c.pricing]:'',c.active===0?'tidak aktif':''].filter(Boolean).join(' · ')))):[h('p',{class:'small muted',style:'padding:8px 12px;margin:0'},q?'Tidak ada yang mirip. Lanjutkan mengetik nama dan isi nomor HP untuk customer baru.':'Belum ada customer terdaftar.')]);
    showFound(true);}catch(e){if(no===findNo){found.replaceChildren(h('p',{class:'small',style:'padding:8px 12px;margin:0;color:var(--bad)'},e.message||'Gagal memuat customer.'));showFound(true);}}}
- cust.addEventListener('input',()=>{clearTimeout(findTimer);if(canPick())findTimer=setTimeout(loadFound,220);});
+ cust.addEventListener('input',()=>{clearTimeout(findTimer);if(canPick())findTimer=setTimeout(loadFound,custList.rows?60:220);});
  cust.addEventListener('focus',loadFound);
  cust.addEventListener('blur',()=>setTimeout(()=>showFound(false),150));
  cust.addEventListener('keydown',e=>{if(e.key==='Escape')showFound(false);if(e.key==='Enter'&&canPick()&&!picked){const first=found.querySelector('button');if(first){e.preventDefault();first.click();}}});
- const drawWho=()=>{showFound(false);picked=null;cust.readOnly=false;wa.readOnly=false;clearBtn.hidden=true;cust.value='';wa.value='';
-  nameText.textContent=canPick()?'Nama customer (pilih dari daftar B2B atau ketik untuk mencari)':'Nama customer';cust.placeholder=canPick()?'Klik untuk melihat daftar customer B2B':'Ketik nama customer';wa.placeholder=canPick()?'Terisi otomatis dari customer terdaftar':'Ketik nomor telepon';};
+ const drawWho=()=>{nameText.textContent='Customer (ketik kode, nama, atau nomor HP lalu pilih)';cust.placeholder='mis. CUS-00012 atau halo sablon';wa.placeholder='Terisi otomatis dari customer terdaftar, atau ketik untuk customer baru';};
+ pickList().catch(()=>{});
  const file=h('input',{id:'file',placeholder:'No file'}),up=h('input',{id:'upload',type:'file'}),dl=h('input',{id:'dl',type:'date'}),dlh=timeField('dlh'),eta=h('div',{class:'eta',role:'status'}),note=h('input',{id:'note'});
  const fileHint=h('p',{class:'small muted',style:'margin:0'},'Nama file terisi otomatis dari berkas yang dipilih. CS dan Operator memakai nomor order dari aplikasi untuk mencari file saat cetak. Tanpa berkas, tempel tautan Drive di kolom ini.');
  up.addEventListener('change',()=>{const f=up.files[0];file.value=f?f.name:'';file.readOnly=!!f;});
@@ -381,7 +396,7 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
    detail.replaceChildren(h('div',{class:'lin'},lab('Panjang (cm)',cmInput),calc,svc.value==='dtfm'&&S.api>=15?[lab('Jumlah file desain',filesIn),filmCalc]:null,svc.value==='sub'?lab('Lebar kain',widthSel):null,svc.value==='sub'&&S.api>=6&&S.fabrics?.length?lab('Bahan kain',fabricSel):null));}
   filesIn.value='';filesIn.placeholder=svc.value==='dtfr'?'otomatis':'1';filmCalc.textContent='';
   sum.textContent='Rp 0';calc.textContent='Isi panjang dalam cm (100 cm = 1 meter).';stale();};
- svc.addEventListener('change',draw);type.addEventListener('change',()=>{setSvcOptions();drawWho();draw();});drawWho();draw();
+ svc.addEventListener('change',draw);type.addEventListener('change',()=>{setSvcOptions();draw();});drawWho();draw();
  const send=ev=>act(ev,async()=>{
   if(!file.value.trim()&&!up.files.length)throw new Error('Pilih berkas, atau tempel tautan Drive di kolom Nama file.');
   if(dlh.value&&!dl.value)throw new Error('Isi tanggal deadline untuk jam tersebut.');
@@ -392,12 +407,12 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
    ...sizeBody()};
   if(up.files.length)body.file_key=await upload('artwork',up.files[0]);
   body.file_ref=file.value.trim()||up.files[0].name;
-  let r;try{r=await api('POST','/api/orders',body);}catch(e){if(e.status===409&&/Kapasitas/.test(e.message)){setCap(true);check();}throw e;}newOrder=r.id;location.hash=mine?'toko':'cs';return r;},r=>'Order '+r.order_no+' dikirim ke Operator untuk cek file.');
+  let r;try{r=await api('POST','/api/orders',body);}catch(e){if(e.status===409&&/Kapasitas/.test(e.message)){setCap(true);check();}throw e;}newOrder=r.id;if(!picked)dropPickList();location.hash=mine?'toko':'cs';return r;},r=>'Order '+r.order_no+' dikirim ke Operator untuk cek file.');
  const capBody=hasCap()?h('div',{},h('div',{class:'row'},h('button',{type:'button',onclick:ev=>{setCap(true);check(ev);}},icon('search'),'Cek kapasitas')),eta,capTable('all')):null;
  const capBtn=hasCap()?h('button',{type:'button',class:'chev'+(capOpen?' open':''),'aria-expanded':capOpen?'true':'false','aria-label':'Buka atau tutup cek kapasitas'},icon('chev')):null;
  if(hasCap()){setCap=o=>{capOpen=o;capBody.hidden=!o;capBtn.classList.toggle('open',o);capBtn.setAttribute('aria-expanded',o?'true':'false');};capBtn.onclick=()=>setCap(!capOpen);capBody.hidden=!capOpen;}
  return[h('h1',{},'Input order'),h('p',{class:'muted'},(mine?'Masukkan order customer yang datang ke toko.':'Terima file (CDR, PDF, PNG transparan), ukuran, dan qty dari chat atau customer yang datang.')+' File sudah final dari CS, langsung masuk antrian setelah lunas.'),
- card(h('div',{class:'lin'},lab('Sales Type',type),lab('Sumber order',src),lab('Layanan',svc),h('div',{class:'combowrap'},nameLabel,found),clearBtn,lab('Nomor HP / WhatsApp',wa),
+ card(h('div',{class:'lin'},lab('Sales Type',type),lab('Sumber order',src),lab('Layanan',svc),h('div',{class:'combowrap'},nameLabel,found),who,clearBtn,lab('Nomor HP / WhatsApp',wa),
   h('div',{},h('h3',{style:'margin:4px 0 8px'},'Rincian'),detail,h('div',{class:'totalrow'},h('span',{},'Total'),sum)),
   lab('Pilih berkas (opsional, maks '+(SHEETS&&!(S.api>=14)?8:50)+' MB)',up),lab('Nama file',file),fileHint,
   h('div',{class:'row2'},lab('Tanggal deadline',dl),S.api>=2?lab('Jam deadline (24 jam, WITA)',dlh):null),lab('Catatan',note),
@@ -408,54 +423,61 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
 V.toko=()=>{const list=S.orders.filter(o=>role()==='store'?o.createdBy===me.code:o.source==='Toko').slice().reverse();
  return[h('h1',{},'Order'),h('p',{class:'muted'},'Status order yang dimasukkan dari toko.'),card(table([['Order',o=>h('span',{},o.id,h('br'),h('span',{class:'small muted'},o.customer))],['Rincian',itemsText],['Total',o=>money(o.total)],['Status',stTag],['Bayar',payTag],['Resi',resiBox]],list,'Belum ada order dari toko.'))];};
 
-let cdb={q:'',status:'all',kind:'all',category:'',page:0,data:null,error:'',loading:false,key:'',picked:new Set(),edit:null},imp=null;
-const cdbKey=()=>[cdb.q,cdb.status,cdb.kind,cdb.category,cdb.page].join('|');
+let cdb={q:'',status:'all',kind:'all',segment:'all',category:'',page:0,data:null,error:'',loading:false,key:'',picked:new Set(),edit:null},imp=null;
+const cdbKey=()=>[cdb.q,cdb.status,cdb.kind,cdb.segment,cdb.category,cdb.page].join('|');
 async function loadCustomers(){const key=cdbKey();cdb={...cdb,loading:true,error:'',key};
- try{const data=await api('POST','/api/customers/search',{q:cdb.q||undefined,status:cdb.status,kind:cdb.kind,category:cdb.category||undefined,page:cdb.page});if(cdb.key!==key)return;cdb={...cdb,data,loading:false};}
+ try{const data=await api('POST','/api/customers/search',{q:cdb.q||undefined,status:cdb.status,kind:cdb.kind,segment:S.api>=16?cdb.segment:undefined,category:cdb.category||undefined,page:cdb.page});if(cdb.key!==key)return;cdb={...cdb,data,loading:false};}
  catch(e){if(cdb.key!==key)return;cdb={...cdb,data:null,loading:false,error:e.message};}
  if(location.hash==='#pelanggan')render();}
-const reloadCustomers=()=>{cdb.key='';cdb.picked.clear();};
+const reloadCustomers=()=>{cdb.key='';cdb.picked.clear();dropPickList();};
+/** Teks bebas dari CSV ke nilai baku: Internal/Toko, External/Eksternal; Maklon/Retail; Meter/Ukuran. */
+function custEnums(seg,sales,price){const l=v=>v.toLowerCase(),o={};seg=l(seg);sales=l(sales);price=l(price);
+ if(/intern|toko/.test(seg))o.segment='internal';else if(/ekstern|extern|luar/.test(seg))o.segment='external';
+ if(/maklon|b2b/.test(sales))o.sales_type='maklon';else if(/retail|ritel|eceran/.test(sales))o.sales_type='retail';
+ if(/meter/.test(price))o.pricing='meter';else if(/ukuran|size|pcs/.test(price))o.pricing='ukuran';return o;}
 /** CSV dengan tanda kutip; pemisah koma atau titik koma mengikuti baris judul. */
 function parseCsv(text){text=text.replace(/^\ufeff/,'');const first=text.slice(0,text.indexOf('\n')),sep=first.split(';').length>first.split(',').length?';':',';const rows=[];let row=[],cell='',q=false;
  for(let i=0;i<text.length;i++){const c=text[i];if(q){if(c==='"'){if(text[i+1]==='"'){cell+='"';i++;}else q=false;}else cell+=c;}else if(c==='"')q=true;else if(c===sep){row.push(cell);cell='';}else if(c==='\n'){row.push(cell.replace(/\r$/,''));rows.push(row);row=[];cell='';}else cell+=c;}
  if(cell||row.length){row.push(cell);rows.push(row);}return rows;}
 const isoDate=v=>{let m=/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(v||''),y,mo,d;if(m){d=+m[1];mo=+m[2];y=+m[3];}else{m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(v||'');if(!m)return;y=+m[1];mo=+m[2];d=+m[3];}if(y<1990||y>2100||mo<1||mo>12||d<1||d>31)return;return y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');};
 function readCustomers(text){const[head,...body]=parseCsv(text);if(!head)throw new Error('File kosong.');const names=head.map(x=>x.trim().toLowerCase());
- const col=(...a)=>names.findIndex(n=>a.includes(n)),c={name:col('name','nama'),email:col('email'),wa:col('phone','telepon','whatsapp','no hp'),city:col('city','kota'),address:col('address','alamat'),since:col('customer since','terdaftar'),last_visit:col('last visit','kunjungan terakhir'),visits:col('total # of orders','jumlah order'),spending:col('member spending','total belanja'),kind:col('tipe','type'),category:col('kategori','category')};
+ const col=(...a)=>names.findIndex(n=>a.includes(n)),c={name:col('name','nama'),email:col('email'),wa:col('phone','telepon','whatsapp','no hp'),city:col('city','kota'),address:col('address','alamat'),since:col('customer since','terdaftar'),last_visit:col('last visit','kunjungan terakhir'),visits:col('total # of orders','jumlah order'),spending:col('member spending','total belanja'),kind:col('tipe','type'),category:col('kategori','category'),segment:col('segmen','segment','internal/external','internal/eksternal','jenis customer'),sales_type:col('sales type','sales','tipe penjualan'),pricing:col('basis harga','pricing','hitung','harga per')};
  if(c.name<0)throw new Error('Kolom "Name" atau "Nama" tidak ditemukan.');
  let broken=0;const rows=[];
  for(const r of body){const get=k=>c[k]<0?'':(r[c[k]]||'').trim(),name=get('name').replace(/\s+/g,' ');if(!name)continue;
   let phone=get('wa').replace(/[\s().-]/g,'').replace(/^\+/,'');if(phone&&!/^\d{8,16}$/.test(phone)){broken++;phone='';}
   const num_=k=>{const v=get(k).replace(/[^\d]/g,'');return v?Number(v):undefined;},kind=get('kind').toUpperCase();
-  rows.push({name:name.slice(0,150),wa:phone||undefined,email:get('email')||undefined,city:get('city')||undefined,address:get('address')||undefined,since:isoDate(get('since')),last_visit:isoDate(get('last_visit')),visits:num_('visits'),spending:num_('spending'),kind:kind==='B2B'||kind==='B2C'?kind:undefined,category:get('category')||undefined});}
+  rows.push({name:name.slice(0,150),wa:phone||undefined,email:get('email')||undefined,city:get('city')||undefined,address:get('address')||undefined,since:isoDate(get('since')),last_visit:isoDate(get('last_visit')),visits:num_('visits'),spending:num_('spending'),kind:kind==='B2B'||kind==='B2C'?kind:undefined,category:get('category')||undefined,...custEnums(get('segment'),get('sales_type'),get('pricing'))});}
  return{rows,broken};}
 async function runImport(){const job=imp;job.busy=true;job.error='';render();
  try{while(job.done<job.rows.length){const r=await api('POST','/api/customers/bulk',{rows:job.rows.slice(job.done,job.done+400)});job.done+=Math.min(400,job.rows.length-job.done);job.added+=r.added;job.updated+=r.updated;if(location.hash==='#pelanggan')render();}reloadCustomers();toast('Impor selesai.');await load();}
  catch(e){job.error=e.message;}job.busy=false;if(location.hash==='#pelanggan')render();}
 function importCard(){const file=h('input',{type:'file',accept:'.csv,text/csv','aria-label':'File customer CSV',onchange:async e=>{const f=e.target.files[0];if(!f)return;try{imp={...readCustomers(await f.text()),file:f.name,done:0,added:0,updated:0,busy:false,error:''};}catch(x){imp=null;toast(x.message);}render();}});
- return card(h('h2',{},'Impor database (CSV)'),h('p',{class:'small muted'},'Nama yang sama diperbarui, tidak digandakan. Kolom: Name, Email, Phone, Address, City, Customer Since, Last Visit, Total # of orders, Member Spending (opsional: Tipe, Kategori).'),file,
+ return card(h('h2',{},'Impor database (CSV)'),h('p',{class:'small muted'},'Nama yang sama diperbarui, tidak digandakan. Kolom: Name, Email, Phone, Address, City, Customer Since, Last Visit, Total # of orders, Member Spending (opsional: Tipe, Kategori, Segmen berisi Internal atau External, Sales Type berisi Maklon atau Retail, Basis Harga berisi Meter atau Ukuran).'),file,
   imp?[h('p',{class:'mt'},h('b',{},imp.file+': '+imp.rows.length+' customer terbaca.')),imp.broken?h('div',{class:'card notice bad'},h('b',{},imp.broken+' nomor telepon rusak'),' (tertulis seperti 6,29E+12 karena file disimpan ulang dari Excel). Nomor itu dikosongkan. Ekspor ulang dengan kolom Phone berformat Teks, lalu impor lagi untuk melengkapinya.'):null,
    imp.done||imp.busy?h('p',{role:'status'},imp.busy?h('span',{class:'spin'}):'',' '+imp.done+' dari '+imp.rows.length+' diproses · '+imp.added+' baru, '+imp.updated+' diperbarui'):null,imp.error?h('p',{class:'err',role:'alert'},imp.error):null,
    imp.done<imp.rows.length?h('button',{class:'pri mt',disabled:imp.busy,onclick:runImport},imp.done?'Lanjutkan impor':'Mulai impor'):h('span',{class:'tag ok'},'Selesai')]:null);}
 const ageTag=c=>h('span',{class:'tag '+(c.active?'ok':'bad')},c.active?'Aktif':'Tidak aktif');
 function editCustomer(c){const name=h('input',{value:c.name}),wa_=h('input',{value:c.wa||''}),city=h('input',{value:c.city||''}),kind=sel('Tipe',[['','Belum diisi'],['B2B','B2B'],['B2C','B2C']],{value:c.kind||''}),cat=h('input',{value:c.category||'',list:'kategori'});
- return card(h('h2',{},'Ubah '+c.code),h('div',{class:'f'},lab('Nama',name),lab('Nomor WhatsApp',wa_),lab('Kota',city),lab('Tipe',kind),lab('Kategori',cat)),h('p',{class:'small muted mt'},[c.email,c.address,c.since?'Terdaftar '+c.since:'',c.visits!=null?c.visits+' order di sistem lama':'',c.spending?'Belanja '+money(c.spending):''].filter(Boolean).join(' · ')),
-  h('div',{class:'row'},h('button',{class:'pri',onclick:ev=>act(ev,async()=>{await api('POST','/api/customers/update',{ids:[c.id],name:name.value,wa:wa_.value,city:city.value,kind:kind.value,category:cat.value});cdb.edit=null;reloadCustomers();},'Customer disimpan.')},'Simpan'),h('button',{onclick:()=>{cdb.edit=null;render();}},'Batal'),is()?h('button',{class:'d',onclick:ev=>{if(confirm('Hapus '+c.name+'?'))act(ev,async()=>{await api('DELETE','/api/manage/customers/'+c.id);cdb.edit=null;reloadCustomers();},'Customer dihapus.');}},'Hapus'):null));}
-V.pelanggan=()=>{const head=h('div',{},h('h1',{},'Database Customer'),h('p',{class:'muted'},'Customer B2B dan B2C. Aktif bila ada kunjungan atau order dalam 1 tahun terakhir.'));
+ const seg=sel('Segmen',[['','Belum diisi (External)'],['internal',SEGMENT.internal],['external',SEGMENT.external]],{value:c.segment||''}),sales=sel('Sales type',[['','Belum diisi'],['maklon','Maklon'],['retail','Retail']],{value:c.sales_type||''}),price=sel('Basis harga',[['','Belum diisi'],['meter','Per meter'],['ukuran','Per ukuran']],{value:c.pricing||''}),v16=S.api>=16;
+ return card(h('h2',{},'Ubah '+c.code),h('div',{class:'f'},lab('Nama',name),lab('Nomor WhatsApp',wa_),lab('Kota',city),lab('Tipe',kind),lab('Kategori',cat),v16?[lab('Segmen',seg),lab('Sales type',sales),lab('Basis harga',price)]:null),h('p',{class:'small muted mt'},[c.email,c.address,c.since?'Terdaftar '+c.since:'',c.visits!=null?c.visits+' order di sistem lama':'',c.spending?'Belanja '+money(c.spending):''].filter(Boolean).join(' · ')),
+  h('div',{class:'row'},h('button',{class:'pri',onclick:ev=>act(ev,async()=>{await api('POST','/api/customers/update',{ids:[c.id],name:name.value,wa:wa_.value,city:city.value,kind:kind.value,category:cat.value,...(v16?{segment:seg.value,sales_type:sales.value,pricing:price.value}:{})});cdb.edit=null;reloadCustomers();},'Customer disimpan.')},'Simpan'),h('button',{onclick:()=>{cdb.edit=null;render();}},'Batal'),is()?h('button',{class:'d',onclick:ev=>{if(confirm('Hapus '+c.name+'?'))act(ev,async()=>{await api('DELETE','/api/manage/customers/'+c.id);cdb.edit=null;reloadCustomers();},'Customer dihapus.');}},'Hapus'):null));}
+V.pelanggan=()=>{const head=h('div',{},h('h1',{},'Database Customer'),h('p',{class:'muted'},'Customer B2B dan B2C, internal (toko) dan external. Aktif bila ada kunjungan atau order dalam 1 tahun terakhir.'));
  if(!(S.api>=11))return[head,card(h('p',{},'Database customer aktif setelah Code.gs diperbarui.'))];
  if(cdb.key!==cdbKey())loadCustomers();
  const d=cdb.data,edit=is('crm','cs','spv'),go=()=>{cdb.q=q.value.trim();cdb.page=0;cdb.picked.clear();render();};
  const q=h('input',{value:cdb.q,placeholder:'Nama, ID, atau nomor','aria-label':'Cari customer',style:'max-width:260px',onkeydown:e=>{if(e.key==='Enter')go();}});
  const pick=(key,label,options)=>sel(label,options,{value:cdb[key],onchange:e=>{cdb[key]=e.target.value;cdb.page=0;cdb.picked.clear();render();}});
+ const v16=S.api>=16,bulkSeg=sel('Segmen massal',[['keep','Segmen: tidak diubah'],['internal',SEGMENT.internal],['external',SEGMENT.external]]),bulkSales=sel('Sales type massal',[['keep','Sales type: tidak diubah'],['maklon','Maklon'],['retail','Retail']]),bulkPrice=sel('Basis harga massal',[['keep','Basis harga: tidak diubah'],['meter','Per meter'],['ukuran','Per ukuran']]);
  const bulkKind=sel('Tipe massal',[['keep','Tipe: tidak diubah'],['B2B','B2B'],['B2C','B2C']]),bulkCat=h('input',{placeholder:'Kategori untuk yang dipilih',list:'kategori','aria-label':'Kategori massal',style:'max-width:240px'});
  const count=h('b',{},cdb.picked.size+' dipilih');
- return[head,d?h('div',{class:'metrics mt'},metric('Total customer',num(d.summary.total)),metric('Aktif',num(d.summary.active)),metric('Tidak aktif',num(d.summary.total-d.summary.active)),metric('B2B',num(d.summary.b2b)),metric('B2C',num(d.summary.b2c)),metric('Tanpa nomor',num(d.summary.nophone))):null,
+ return[head,d?h('div',{class:'metrics mt'},metric('Total customer',num(d.summary.total)),metric('Aktif',num(d.summary.active)),metric('Tidak aktif',num(d.summary.total-d.summary.active)),metric('B2B',num(d.summary.b2b)),metric('B2C',num(d.summary.b2c)),d.summary.internal!=null?metric('Internal (toko)',num(d.summary.internal)):null,metric('Tanpa nomor',num(d.summary.nophone))):null,
   is('crm','spv')?importCard():null,h('datalist',{id:'kategori'},(d?.categories||[]).map(x=>h('option',{value:x}))),
   cdb.edit?editCustomer(cdb.edit):null,
-  card(h('div',{class:'row'},q,h('button',{class:'pri',onclick:go},icon('search'),'Cari'),pick('status','Status',[['all','Semua status'],['active','Aktif'],['inactive','Tidak aktif']]),pick('kind','Tipe',[['all','Semua tipe'],['B2B','B2B'],['B2C','B2C'],['none','Belum diisi']]),pick('category','Kategori',[['','Semua kategori'],...(d?.categories||[]).map(x=>[x,x])])),
+  card(h('div',{class:'row'},q,h('button',{class:'pri',onclick:go},icon('search'),'Cari'),pick('status','Status',[['all','Semua status'],['active','Aktif'],['inactive','Tidak aktif']]),pick('kind','Tipe',[['all','Semua tipe'],['B2B','B2B'],['B2C','B2C'],['none','Belum diisi']]),v16?pick('segment','Segmen',[['all','Internal dan external'],['internal','Internal (toko)'],['external','External']]):null,pick('category','Kategori',[['','Semua kategori'],...(d?.categories||[]).map(x=>[x,x])])),
    cdb.loading?spinner('Mencari…'):cdb.error?h('div',{},h('p',{class:'err',role:'alert'},cdb.error),h('button',{onclick:()=>{cdb.key='';render();}},'Coba Lagi')):d?[
-    edit?h('div',{class:'row mt'},h('button',{onclick:()=>{const all=d.rows.every(c=>cdb.picked.has(c.id));d.rows.forEach(c=>all?cdb.picked.delete(c.id):cdb.picked.add(c.id));render();}},'Pilih semua di halaman ini'),count,bulkKind,bulkCat,h('button',{onclick:ev=>{if(!cdb.picked.size)return toast('Pilih customer dahulu.');const body={ids:[...cdb.picked]};if(bulkKind.value!=='keep')body.kind=bulkKind.value;if(bulkCat.value.trim())body.category=bulkCat.value.trim();if(Object.keys(body).length===1)return toast('Isi tipe atau kategori.');act(ev,async()=>{await api('POST','/api/customers/update',body);reloadCustomers();},body.ids.length+' customer diperbarui.');}},'Terapkan')):null,
-    table([...(edit?[['Pilih',c=>h('input',{type:'checkbox','aria-label':'Pilih '+c.name,checked:cdb.picked.has(c.id),onchange:e=>{e.target.checked?cdb.picked.add(c.id):cdb.picked.delete(c.id);count.textContent=cdb.picked.size+' dipilih';}})]]:[]),['ID',c=>c.code],['Nama',c=>h('b',{},c.name)],['Tipe',c=>c.kind||'-'],['Kategori',c=>c.category||'-'],['WhatsApp',c=>c.wa||h('span',{class:'tag warn'},'Belum ada')],['Kota',c=>c.city||'-'],['Kunjungan terakhir',c=>c.last_visit||c.since||'-'],['Status',ageTag],...(edit?[['Aksi',c=>h('button',{onclick:()=>{cdb.edit=c;render();scrollTo(0,0);}},'Ubah')]]:[])],d.rows,'Tidak ada customer.'),
+    edit?h('div',{class:'row mt'},h('button',{onclick:()=>{const all=d.rows.every(c=>cdb.picked.has(c.id));d.rows.forEach(c=>all?cdb.picked.delete(c.id):cdb.picked.add(c.id));render();}},'Pilih semua di halaman ini'),count,bulkKind,v16?[bulkSeg,bulkSales,bulkPrice]:null,bulkCat,h('button',{onclick:ev=>{if(!cdb.picked.size)return toast('Pilih customer dahulu.');const body={ids:[...cdb.picked]};if(bulkKind.value!=='keep')body.kind=bulkKind.value;if(v16){if(bulkSeg.value!=='keep')body.segment=bulkSeg.value;if(bulkSales.value!=='keep')body.sales_type=bulkSales.value;if(bulkPrice.value!=='keep')body.pricing=bulkPrice.value;}if(bulkCat.value.trim())body.category=bulkCat.value.trim();if(Object.keys(body).length===1)return toast('Isi tipe, segmen, sales type, basis harga, atau kategori.');act(ev,async()=>{await api('POST','/api/customers/update',body);reloadCustomers();},body.ids.length+' customer diperbarui.');}},'Terapkan')):null,
+    table([...(edit?[['Pilih',c=>h('input',{type:'checkbox','aria-label':'Pilih '+c.name,checked:cdb.picked.has(c.id),onchange:e=>{e.target.checked?cdb.picked.add(c.id):cdb.picked.delete(c.id);count.textContent=cdb.picked.size+' dipilih';}})]]:[]),['ID',c=>c.code],['Nama',c=>h('b',{},c.name)],['Tipe',c=>c.kind||'-'],...(v16?[['Segmen',c=>c.segment==='internal'?h('span',{class:'tag ok'},'Internal'):'External'],['Sales',c=>[c.sales_type?SALES[c.sales_type]:'-',c.pricing?PRICING[c.pricing].toLowerCase():''].filter(Boolean).join(', ')]]:[]),['Kategori',c=>c.category||'-'],['WhatsApp',c=>c.wa||h('span',{class:'tag warn'},'Belum ada')],['Kota',c=>c.city||'-'],['Kunjungan terakhir',c=>c.last_visit||c.since||'-'],['Status',ageTag],...(edit?[['Aksi',c=>h('button',{onclick:()=>{cdb.edit=c;render();scrollTo(0,0);}},'Ubah')]]:[])],d.rows,'Tidak ada customer.'),
     h('div',{class:'row mt'},h('button',{disabled:d.page===0,onclick:()=>{cdb.page--;cdb.picked.clear();render();}},'Sebelumnya'),h('span',{},'Halaman '+(d.page+1)+' dari '+Math.max(1,Math.ceil(d.total/d.size))+' · '+num(d.total)+' customer'),h('button',{disabled:(d.page+1)*d.size>=d.total,onclick:()=>{cdb.page++;cdb.picked.clear();render();}},'Berikutnya'))]:null)];};
 
 // ---------- Kelola Data (master) ----------

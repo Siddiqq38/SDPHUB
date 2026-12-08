@@ -33552,7 +33552,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 15,
+    api: 16,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34130,8 +34130,23 @@ async function need(c, roles, pages) {
 }
 var dateOf = (v) => typeof v === "string" && /^(19|20)\d\d-\d\d-\d\d$/.test(v) ? v : null;
 var intOf = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e13 ? v : null;
+var CUST_ENUM = { segment: ["internal", "external"], sales_type: ["maklon", "retail"], pricing: ["meter", "ukuran"] };
+var ENUM_KEYS = Object.keys(CUST_ENUM);
+var enumOf = (v, k) => typeof v === "string" && CUST_ENUM[k].includes(v) ? v : null;
 var customerRoutes = new Hono3();
 customerRoutes.use("*", authn);
+customerRoutes.post("/pick", async (c) => {
+  await need(c, ["crm", "cs", "store", "spv", "manager", "fat"], ["input", "pelanggan"]);
+  const limit = activeSince(await today(c));
+  const cols = ["id", "code", "name", "wa", "city", "kind", "segment", "sales_type", "pricing", "last_visit", "active"];
+  const rows = (await c.env.DB.prepare(
+    `SELECT id, code, name, wa, city, kind, segment, sales_type, pricing, COALESCE(last_visit, since) AS last_visit,
+       CASE WHEN COALESCE(last_visit, since) >= ? THEN 1 ELSE 0 END AS active
+     FROM customers WHERE status <> 'ditolak' ORDER BY id`
+  ).bind(limit).all()).results.map((r) => cols.map((k) => k === "wa" ? r[k] ?? "" : r[k] ?? null));
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ cols, rows });
+});
 customerRoutes.post("/search", async (c) => {
   await need(c, ["crm", "cs", "store", "spv", "manager", "fat"], ["pelanggan", "input"]);
   const b = await readJson(c);
@@ -34139,6 +34154,7 @@ customerRoutes.post("/search", async (c) => {
   const status = oneOf({ status: b.status ?? "all" }, "status", ["all", "active", "inactive"]);
   const kind = oneOf({ kind: b.kind ?? "all" }, "kind", ["all", "B2B", "B2C", "none"]);
   const category = optStr(b, "category", 60);
+  const segment = oneOf({ segment: b.segment ?? "all" }, "segment", ["all", "internal", "external"]);
   const page = Number.isInteger(b.page) && b.page >= 0 ? b.page : 0;
   const limit = activeSince(await today(c));
   const where = [];
@@ -34156,17 +34172,19 @@ customerRoutes.post("/search", async (c) => {
     where.push("category = ?");
     args.push(category);
   }
+  if (segment !== "all") where.push(segment === "internal" ? "segment = 'internal'" : "(segment IS NULL OR segment <> 'internal')");
   const filter = where.length ? "WHERE " + where.join(" AND ") : "";
   const db = c.env.DB;
   const total = (await db.prepare(`SELECT COUNT(*) n FROM customers ${filter}`).bind(...args).first()).n;
   const rows = (await db.prepare(
-    `SELECT id, code, name, wa, source, status, kind, category, email, city, address, since, last_visit, visits, spending,
+    `SELECT id, code, name, wa, source, status, kind, category, email, city, address, since, last_visit, visits, spending, segment, sales_type, pricing,
        CASE WHEN COALESCE(last_visit, since) >= ? THEN 1 ELSE 0 END AS active
      FROM customers ${filter} ORDER BY lower(name), id LIMIT ${PAGE_SIZE} OFFSET ${page * PAGE_SIZE}`
   ).bind(limit, ...args).all()).results;
   const summary = await db.prepare(
     `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE COALESCE(last_visit, since) >= ?) AS active, COUNT(*) FILTER (WHERE kind = 'B2B') AS b2b,
-       COUNT(*) FILTER (WHERE kind = 'B2C') AS b2c, COUNT(*) FILTER (WHERE wa = '') AS nophone FROM customers`
+       COUNT(*) FILTER (WHERE kind = 'B2C') AS b2c, COUNT(*) FILTER (WHERE wa = '') AS nophone,
+       COUNT(*) FILTER (WHERE segment = 'internal') AS internal FROM customers`
   ).bind(limit).first();
   const categories = (await db.prepare("SELECT DISTINCT category FROM customers WHERE category IS NOT NULL AND category <> '' ORDER BY category").all()).results.map((x) => x.category);
   c.header("Cache-Control", "private, no-store");
@@ -34184,15 +34202,16 @@ customerRoutes.post("/bulk", async (c) => {
     for (const raw2 of b.rows) {
       const name = reqStr(raw2, "name", 150).replace(/\s+/g, " ");
       const text = (k, size) => (typeof raw2[k] === "string" ? raw2[k].trim().slice(0, size) : "") || null;
-      const v = [text("wa", 40), text("email", 150), text("city", 80), text("address", 250), dateOf(raw2.since), dateOf(raw2.last_visit), intOf(raw2.visits), intOf(raw2.spending), text("kind", 3), text("category", 60)];
+      const v = [text("wa", 40), text("email", 150), text("city", 80), text("address", 250), dateOf(raw2.since), dateOf(raw2.last_visit), intOf(raw2.visits), intOf(raw2.spending), text("kind", 3), text("category", 60), ...ENUM_KEYS.map((k) => enumOf(raw2[k], k))];
       const found = await db.prepare("SELECT id FROM customers WHERE lower(name) = lower(?) ORDER BY id LIMIT 1").bind(name).first();
       if (found) {
         await db.prepare(`UPDATE customers SET wa = COALESCE(?, wa), email = COALESCE(?, email), city = COALESCE(?, city), address = COALESCE(?, address), since = COALESCE(?, since),
-          last_visit = GREATEST(?, last_visit), visits = COALESCE(?, visits), spending = COALESCE(?, spending), kind = COALESCE(?, kind), category = COALESCE(?, category) WHERE id = ?`).bind(...v, found.id).run();
+          last_visit = GREATEST(?, last_visit), visits = COALESCE(?, visits), spending = COALESCE(?, spending), kind = COALESCE(?, kind), category = COALESCE(?, category),
+          segment = COALESCE(?, segment), sales_type = COALESCE(?, sales_type), pricing = COALESCE(?, pricing) WHERE id = ?`).bind(...v, found.id).run();
         updated++;
       } else {
-        await db.prepare(`INSERT INTO customers (code, name, wa, source, status, created_at, email, city, address, since, last_visit, visits, spending, kind, category)
-          VALUES (?,?,?, 'Database DTF', 'aktif', ?,?,?,?,?,?,?,?,?,?)`).bind(`CUS-${String(++next).padStart(5, "0")}`, name, v[0] ?? "", now(), ...v.slice(1)).run();
+        await db.prepare(`INSERT INTO customers (code, name, wa, source, status, created_at, email, city, address, since, last_visit, visits, spending, kind, category, segment, sales_type, pricing)
+          VALUES (?,?,?, 'Database DTF', 'aktif', ?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(`CUS-${String(++next).padStart(5, "0")}`, name, v[0] ?? "", now(), ...v.slice(1)).run();
         added++;
       }
     }
@@ -34212,6 +34231,10 @@ customerRoutes.post("/update", async (c) => {
   if (b.category !== void 0) {
     sets.push("category = ?");
     vals.push(optStr(b, "category", 60));
+  }
+  for (const k of ENUM_KEYS) if (b[k] !== void 0) {
+    sets.push(`${k} = ?`);
+    vals.push(b[k] ? oneOf(b, k, CUST_ENUM[k]) : null);
   }
   if (b.ids.length === 1) {
     if (b.name !== void 0) {
