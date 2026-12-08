@@ -23,7 +23,10 @@ var SCHEMA = {
   qc_reports: 'id#,machine,day,answers,ng,note,action,photos,status,by_user,at#,approved_by,approved_at#,leader_note',
   logs: 'id#,order_no,type,reason,value#,counted#,by_user,at#',
   files: 'key,kind,file_name,content_type,size_bytes#,uploaded_by#,uploaded_at#,confirmed#,drive_id',
-  audit_log: 'id#,at#,user_id#,action,entity,entity_id,detail'
+  audit_log: 'id#,at#,user_id#,action,entity,entity_id,detail',
+  cc_baselines: 'sku_code,method,tare_g#,ref_qty#,ref_g#,note,updated_by,updated_at#',
+  cycle_counts: 'id#,cc_no,scope,status,note,created_by,created_at#,closed_by,closed_at#',
+  cycle_lines: 'id#,cc_no,lot_code,sku_code,bin,system_qty#,gross_g#,counted_qty#,variance#,note,counted_by,counted_at#'
 };
 
 var PBKDF2_ITER = 20000;               // tersimpan per akun; server Supabase memverifikasi hash yang sama
@@ -36,18 +39,18 @@ var PHOTO_TYPES = /^image\/(jpeg|png|webp|heic|heif)$/;
 
 // ---------- Aturan bisnis (harus sama dengan src/domain.ts) ----------
 var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'];
-var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan'];
+var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle'];
 // 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk operator sudah final.
 var ACCESS_DEFAULT = {
-  manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'loss', 'layanan', 'lacak'],
-  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
+  manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'cycle', 'loss', 'layanan', 'lacak'],
+  spv: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'cs', 'produksi', 'qc', 'serah', 'stok', 'cycle', 'loss', 'layanan', 'lacak'],
   cs: ['dashboard', 'papan', 'harian', 'input', 'cs', 'pelanggan', 'bayar', 'produksi', 'serah', 'stok', 'loss', 'layanan', 'lacak'],
   crm: ['pelanggan', 'layanan', 'lacak'],
   store: ['input', 'harian', 'toko', 'layanan', 'lacak'],
   op: ['harian', 'produksi', 'qc', 'stok'],
   qc: ['qc', 'harian', 'produksi'],
-  gudang: ['stok', 'serah'],
-  fat: ['bayar', 'harian', 'laporan', 'analysis', 'layanan', 'lacak']
+  gudang: ['stok', 'cycle', 'serah'],
+  fat: ['bayar', 'harian', 'laporan', 'analysis', 'cycle', 'layanan', 'lacak']
 };
 var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
 var RETAIL = {
@@ -112,7 +115,7 @@ function makeStore_() {
     var sh = ss.getSheetByName(name);
     if (!sh) {
       // Tabel yang ditambahkan versi baru dibuat sendiri, tanpa menjalankan setup() lagi.
-      if (['bins', 'lots', 'shift_reports'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
+      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
       sh = ss.insertSheet(name);
       var heads = columns_(name).map(function (c) { return c.n; });
       sh.getRange(1, 1, 1, heads.length).setNumberFormat('@').setValues([heads]).setFontWeight('bold');
@@ -1377,6 +1380,149 @@ function inventory_(ctx, action, b) {
   return ok;
 }
 
+// ---------- Cycle Count bahan baku (sama dengan src/routes/cycle.ts dan src/lib/cycle.ts) ----------
+var CC_COUNTERS_ = ['gudang', 'op', 'spv', 'fat', 'manager'], CC_APPROVERS_ = ['fat', 'spv', 'manager'];
+var CC_TOLERANCE_PCT = 2;
+// Baseline awal PET film: selongsong 1 kg, 1 kg per 10 m.
+var CC_SEED = { sku_code: 'SDP-DTF-FLM-60', method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000, note: 'Baseline awal: selongsong 1 kg, 1 kg per 10 m', updated_by: 'sistem' };
+/** Sisa dari berat kotor: (berat - wadah) / berat acuan x isi acuan. null bila di bawah berat wadah. */
+function cycleQty_(b, grossG) {
+  if (!b.ref_g || !b.ref_qty) return null;
+  var net = grossG - (b.tare_g || 0);
+  if (net < -1e-9) return null;
+  return Math.max(0, round3_((net / b.ref_g) * b.ref_qty));
+}
+function cycleNeedsNote_(system, counted) {
+  var diff = Math.abs(counted - system);
+  if (diff < 1e-9) return false;
+  if (system <= 0) return true;
+  return (diff / system) * 100 > CC_TOLERANCE_PCT + 1e-9;
+}
+function grams_(v, label, allowNull) {
+  if ((v === undefined || v === null || v === '') && allowNull) return null;
+  if (typeof v !== 'number' || !isFinite(v) || v < 0 || v > 1e7 || Math.abs(round3_(v) - v) > 1e-9) throw err_(400, label + ' harus angka 0 atau lebih, maksimal 3 angka desimal');
+  return v;
+}
+function cycleState_(db, role) {
+  var approver = role === 'master' || CC_APPROVERS_.indexOf(role) >= 0;
+  var all = db.all('cycle_counts'), closed = all.filter(function (s) { return s.status !== 'hitung'; }).slice(-20);
+  var list = all.filter(function (s) { return s.status === 'hitung' || closed.indexOf(s) >= 0; }).sort(function (a, b) { return b.id - a.id; });
+  var lines = db.all('cycle_lines');
+  return {
+    approver: approver,
+    counts: list.map(function (s) {
+      return {
+        no: s.cc_no, scope: s.scope, status: s.status, note: s.note, by: s.created_by, at: s.created_at, closedBy: s.closed_by, closedAt: s.closed_at,
+        lines: lines.filter(function (l) { return l.cc_no === s.cc_no; }).sort(function (a, b) { return a.id - b.id; }).map(function (l) {
+          var show = approver || l.counted_at != null || s.status !== 'hitung';
+          return { lot: l.lot_code, sku: l.sku_code, bin: l.bin, system: show ? l.system_qty : null, gross: l.gross_g, counted: l.counted_qty, variance: show ? l.variance : null, note: l.note, by: l.counted_by, at: l.counted_at };
+        })
+      };
+    }),
+    baselines: db.all('cc_baselines').map(function (x) { return { sku: x.sku_code, method: x.method, tare: x.tare_g, refQty: x.ref_qty, refG: x.ref_g, note: x.note, by: x.updated_by, at: x.updated_at }; }).sort(function (a, b) { return a.sku < b.sku ? -1 : 1; })
+  };
+}
+function cycle_(ctx, action, b) {
+  var db = ctx.db, u = ctx.user;
+  function sessionOf(no) {
+    var s = db.find('cycle_counts', function (x) { return x.cc_no === no; });
+    if (!s) throw err_(404, 'Sesi cycle count tidak ditemukan');
+    if (s.status !== 'hitung') throw err_(409, 'Sesi ini sudah ' + (s.status === 'batal' ? 'dibatalkan' : 'diposting'));
+    return s;
+  }
+  if (action === 'baseline') {
+    allow_(ctx, CC_APPROVERS_, 'cycle');
+    var sku = str_(b, 'sku', 60), method = one_(b, 'method', ['timbang', 'hitung']);
+    var tare = grams_(b.tare_g, 'Berat wadah', method === 'hitung'), refQty = grams_(b.ref_qty, 'Isi acuan', method === 'hitung'), refG = grams_(b.ref_g, 'Berat isi acuan', method === 'hitung');
+    if (method === 'timbang' && (!refQty || !refG)) throw err_(400, 'Isi acuan dan beratnya harus lebih dari 0');
+    var bnote = opt_(b, 'note', 300);
+    if (!db.find('skus', function (x) { return x.code === sku; })) throw err_(404, 'SKU tidak ditemukan');
+    var row = { sku_code: sku, method: method, tare_g: tare, ref_qty: refQty, ref_g: refG, note: bnote, updated_by: u.code, updated_at: Date.now() };
+    var have = db.find('cc_baselines', function (x) { return x.sku_code === sku; });
+    if (have) db.update('cc_baselines', have, row); else db.insert('cc_baselines', row);
+    audit_(ctx, 'cc_baseline', 'sku', sku, { method: method, tare: tare, refQty: refQty, refG: refG });
+    return { status: 200, data: { ok: true } };
+  }
+  if (action === 'start') {
+    allow_(ctx, CC_COUNTERS_, 'cycle');
+    var skus = b.skus === undefined || b.skus === null ? [] : b.skus;
+    if (!Array.isArray(skus) || skus.length > 50 || skus.some(function (x) { return typeof x !== 'string'; })) throw err_(400, 'Daftar SKU tidak valid');
+    var bin = opt_(b, 'bin', 30);
+    bin = bin ? bin.toUpperCase() : null;
+    var snote = opt_(b, 'note', 300);
+    var openNos = {};
+    db.all('cycle_counts').forEach(function (s) { if (s.status === 'hitung') openNos[s.cc_no] = true; });
+    var busy = {};
+    db.all('cycle_lines').forEach(function (l) { if (openNos[l.cc_no]) busy[l.lot_code] = true; });
+    var lots = db.filter('lots', function (l) { return l.status === 'tersedia' && (!skus.length || skus.indexOf(l.sku_code) >= 0) && (!bin || l.bin === bin) && !busy[l.lot_code]; })
+      .sort(function (a, c) { return String(a.bin) < String(c.bin) ? -1 : String(a.bin) > String(c.bin) ? 1 : a.sku_code < c.sku_code ? -1 : a.sku_code > c.sku_code ? 1 : a.lot_code < c.lot_code ? -1 : 1; });
+    if (!lots.length) throw err_(409, 'Tidak ada roll / kemasan di rak untuk dihitung (atau semuanya sedang dihitung di sesi lain)');
+    var day = localDay_(Date.now(), calendar_(settings_(db))).replace(/-/g, '').slice(2);
+    var n = db.filter('cycle_counts', function (s) { return s.cc_no.indexOf('CC-' + day + '-') === 0; }).length + 1;
+    var no = 'CC-' + day + '-' + (n < 10 ? '0' + n : n);
+    var scope = [skus.length ? 'SKU ' + skus.join(', ') : 'Semua SKU', bin ? 'bin ' + bin : 'semua bin'].join(', ');
+    db.insert('cycle_counts', { cc_no: no, scope: scope, status: 'hitung', note: snote, created_by: u.code, created_at: Date.now() });
+    lots.forEach(function (l) { db.insert('cycle_lines', { cc_no: no, lot_code: l.lot_code, sku_code: l.sku_code, bin: l.bin }); });
+    audit_(ctx, 'cc_started', 'cycle', no, { scope: scope, lots: lots.length });
+    return { status: 201, data: { ok: true, no: no, lots: lots.length } };
+  }
+  if (action === 'count') {
+    allow_(ctx, CC_COUNTERS_, 'cycle');
+    var cno = str_(b, 'cc_no', 30), code = str_(b, 'lot', 40);
+    var gross = grams_(b.gross_g, 'Berat timbang', true);
+    var direct = gross === null ? grams_(b.qty, 'Jumlah hitung') : null;
+    var cnote = opt_(b, 'note', 300);
+    sessionOf(cno);
+    var line = db.find('cycle_lines', function (l) { return l.cc_no === cno && l.lot_code === code; });
+    if (!line) throw err_(404, 'Roll ini tidak termasuk sesi tersebut');
+    var lot = db.find('lots', function (x) { return x.lot_code === code; });
+    if (!lot) throw err_(404, 'Roll / lot tidak ditemukan');
+    var counted = direct;
+    if (gross !== null) {
+      var base = db.find('cc_baselines', function (x) { return x.sku_code === line.sku_code; });
+      if (!base || base.method !== 'timbang') throw err_(400, 'Baseline berat SKU ini belum diatur. Isi jumlah langsung atau atur baseline dahulu');
+      var q = cycleQty_(base, gross);
+      if (q === null) throw err_(400, 'Berat ' + gross + ' g di bawah berat wadah / selongsong (' + base.tare_g + ' g). Periksa timbangan atau baseline');
+      counted = q;
+    }
+    var system = round3_(lot.qty_left || 0), variance = round3_(counted - system);
+    if (cycleNeedsNote_(system, counted) && !cnote) throw err_(400, 'Selisih lebih dari toleransi. Isi keterangan');
+    db.update('cycle_lines', line, { system_qty: system, gross_g: gross, counted_qty: counted, variance: variance, note: cnote, counted_by: u.code, counted_at: Date.now() });
+    var res = { ok: true, counted: counted };
+    if (u.role === 'master' || CC_APPROVERS_.indexOf(u.role) >= 0) { res.system = system; res.variance = variance; }
+    return { status: 200, data: res };
+  }
+  if (action === 'post') {
+    allow_(ctx, CC_APPROVERS_, 'cycle');
+    var pno = str_(b, 'cc_no', 30), ps = sessionOf(pno);
+    var plines = db.filter('cycle_lines', function (l) { return l.cc_no === pno; }).sort(function (a, c) { return a.id - c.id; });
+    var left = plines.filter(function (l) { return l.counted_at == null; }).length;
+    if (left) throw err_(409, left + ' roll belum dihitung');
+    var touched = {}, adjusted = 0;
+    plines.forEach(function (l) {
+      if (!l.variance) return;
+      var pl = db.find('lots', function (x) { return x.lot_code === l.lot_code; });
+      if (!pl) return;
+      var next = Math.max(0, round3_((pl.qty_left || 0) + l.variance)), delta = round3_(next - (pl.qty_left || 0));
+      if (!delta) return;
+      db.insert('stock_ledger', { sku_code: pl.sku_code, lot_code: pl.lot_code, type: 'Cycle Count', qty: delta, ref: pno, note: l.note || ('Hitung ' + l.counted_qty + ', sistem ' + l.system_qty), by_user: u.code, at: Date.now(), request_key: null });
+      db.update('lots', pl, { qty_left: next, status: pl.bin ? (next > 0 ? 'tersedia' : 'habis') : pl.status });
+      touched[pl.sku_code] = true;
+      adjusted++;
+    });
+    Object.keys(touched).forEach(function (k) { recount_(db, k); });
+    db.update('cycle_counts', ps, { status: 'diposting', closed_by: u.code, closed_at: Date.now() });
+    audit_(ctx, 'cc_posted', 'cycle', pno, { lines: plines.length, adjusted: adjusted });
+    return { status: 200, data: { ok: true, adjusted: adjusted } };
+  }
+  allow_(ctx, CC_COUNTERS_, 'cycle');
+  var xno = str_(b, 'cc_no', 30), xs = sessionOf(xno);
+  if (u.role !== 'master' && CC_APPROVERS_.indexOf(u.role) < 0 && xs.created_by !== u.code) throw err_(403, 'Hanya pembuat sesi atau FAT / SPV / Manager yang dapat membatalkan');
+  db.update('cycle_counts', xs, { status: 'batal', closed_by: u.code, closed_at: Date.now() });
+  audit_(ctx, 'cc_cancelled', 'cycle', xno);
+  return { status: 200, data: { ok: true } };
+}
+
 // ---------- Kelola Data: khusus master (sama dengan src/routes/manage.ts). audit_log tidak pernah dihapus. ----------
 var STATUSES = ['cek', 'revisi', 'bayar', 'antrian', 'produksi', 'curing', 'qc', 'packing', 'siap', 'selesai', 'ditolak'];
 function manage_(ctx, method, path, b) {
@@ -1455,6 +1601,7 @@ function manage_(ctx, method, path, b) {
     if (!lot) throw err_(404, 'Roll tidak ditemukan');
     var skuOf = lot.sku_code;
     db.remove('stock_ledger', function (l) { return l.lot_code === code2; });
+    db.remove('cycle_lines', function (l) { return l.lot_code === code2; });
     db.remove('lots', function (x) { return x.lot_code === code2; });
     recount_(db, skuOf);
     audit_(ctx, 'manage_lot_delete', 'lot', code2);
@@ -1473,7 +1620,7 @@ function manage_(ctx, method, path, b) {
   if (method === 'POST' && path === '/api/manage/reset') {
     if (b.confirm !== 'HAPUS SEMUA') throw err_(400, 'Ketik HAPUS SEMUA untuk melanjutkan');
     // Berkas di Drive tidak dihapus; hanya catatannya di spreadsheet.
-    ['payments', 'logs', 'stock_ledger', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
+    ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
     db.all('skus').forEach(function (k) { db.update('skus', k, { stock: 0 }); });
     audit_(ctx, 'manage_reset', 'all', null, { customers: b.customers === true });
     return ok;
@@ -1487,7 +1634,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 16, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 17, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1507,16 +1654,17 @@ function state_(ctx) {
   }
   if (has('input', 'pelanggan')) out.customerCount = db.all('customers').length;
   var onRack = {};
-  if (has('stok', 'dashboard')) db.all('lots').forEach(function (l) { if (l.status === 'tersedia') onRack[l.sku_code] = (onRack[l.sku_code] || 0) + l.qty_left; });
-  if (has('stok', 'dashboard')) out.skus = db.all('skus').map(function (k) { return { code: k.code, name: k.name, svc: k.svc, unit: k.unit, stock: round3_(onRack[k.code] || 0), min: k.min_stock || 0, machine: k.machine }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
-  if (has('stok')) {
+  if (has('stok', 'dashboard', 'cycle')) db.all('lots').forEach(function (l) { if (l.status === 'tersedia') onRack[l.sku_code] = (onRack[l.sku_code] || 0) + l.qty_left; });
+  if (has('stok', 'dashboard', 'cycle')) out.skus = db.all('skus').map(function (k) { return { code: k.code, name: k.name, svc: k.svc, unit: k.unit, stock: round3_(onRack[k.code] || 0), min: k.min_stock || 0, machine: k.machine }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
+  if (has('stok', 'cycle')) {
     var lots = db.all('lots'), emptied = lots.filter(function (l) { return l.status === 'habis'; }).slice(-100);
     out.lots = lots.filter(function (l) { return l.status !== 'habis' || emptied.indexOf(l) >= 0; }).map(function (l) {
       return { lot: l.lot_code, sku: l.sku_code, batch: l.batch, initial: l.qty_initial, left: l.qty_left || 0, bin: l.bin, status: l.status, supplier: l.supplier, doc: l.doc_no, by: l.received_by, at: l.received_at };
     });
     out.bins = db.all('bins').map(function (x) { return { code: x.code, note: x.note }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
-    out.ledger = db.all('stock_ledger').slice(-200).reverse().map(function (l) { return { at: l.at, code: l.sku_code, lot: l.lot_code, type: l.type, qty: l.qty || 0, ref: l.ref, note: l.note, by: l.by_user }; });
+    if (has('stok')) out.ledger = db.all('stock_ledger').slice(-200).reverse().map(function (l) { return { at: l.at, code: l.sku_code, lot: l.lot_code, type: l.type, qty: l.qty || 0, ref: l.ref, note: l.note, by: l.by_user }; });
   }
+  if (has('cycle')) out.cycle = cycleState_(db, u.role);
   if (has('input', 'dashboard', 'produksi', 'papan')) {
     var cfg = planConfig_(raw), jobs = activeJobs_(db), t = Date.now();
     out.capacity = { days: days_(jobs, t, cfg), slots: plan_(jobs, t, cfg).slots, slaDue: slaDue_(t, cfg.cal), overtime: overtimeOf_(raw).filter(function (o) { return o.day >= out.today; }) };
@@ -1768,6 +1916,7 @@ function route_(req) {
     return { status: 201, data: { ok: true, added: added, skipped: rows.length - added } };
   }
   if (method === 'POST' && (m = /^\/api\/stock\/(sku|bin|gr|putaway|use|reclass|empty|adjust)$/.exec(path))) return inventory_(ctx, m[1], b);
+  if (method === 'POST' && (m = /^\/api\/cycle\/(baseline|start|count|post|cancel)$/.exec(path))) return cycle_(ctx, m[1], b);
   if (method === 'PUT' && (m = /^\/api\/stock\/sku\/([A-Za-z0-9._-]+)$/.exec(path))) {
     allow_(ctx, KEEPERS_, 'stok');
     var min = num_(b, 'min', true);
@@ -1890,6 +2039,7 @@ function setup() {
   var db = makeStore_();
   SETTING_SEED.forEach(function (s) { if (!db.find('settings', function (x) { return x.key === s[0]; })) db.insert('settings', { key: s[0], value: s[1] }); });
   SKU_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4] }); });
+  if (db.find('skus', function (x) { return x.code === CC_SEED.sku_code; }) && !db.find('cc_baselines', function (x) { return x.sku_code === CC_SEED.sku_code; })) db.insert('cc_baselines', Object.assign({ updated_at: Date.now() }, CC_SEED));
   if (!db.all('bins').length) BIN_SEED.forEach(function (c) { db.insert('bins', { code: c, note: 'Rak A1', created_at: Date.now() }); });
   var props = PropertiesService.getScriptProperties();
   if (!props.getProperty('FOLDER_ID')) props.setProperty('FOLDER_ID', DriveApp.createFolder('SDP Print Hub - File').getId());
@@ -1914,16 +2064,16 @@ function sqlValue_(v) { return v === null || v === undefined ? 'NULL' : typeof v
 /** SQL berisi seluruh data. Jalankan di Supabase SQL Editor SETELAH migrations 0001 dan 0002, pada database kosong. */
 function buatSqlSupabase_() {
   var db = makeStore_(), lines = ['BEGIN;'];
-  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log'].forEach(function (name) {
+  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines'].forEach(function (name) {
     var cols = columns_(name).map(function (c) { return c.n; }).filter(function (n) { return n !== 'drive_id'; });
-    var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : null; // settings, skus, dan bin Rak A1 awal sudah diisi migrasi 0002 dan 0010
+    var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : name === 'cc_baselines' ? 'sku_code' : null; // settings, skus, bin Rak A1, dan baseline PET film awal sudah diisi migrasi 0002, 0010, 0011
     db.all(name).forEach(function (r) {
       var sql = 'INSERT INTO ' + name + ' (' + cols.join(', ') + ') VALUES (' + cols.map(function (c) { return sqlValue_(name === 'settings' && c === 'value' && r[c] === null ? '' : r[c]); }).join(', ') + ')';
       if (key) sql += ' ON CONFLICT (' + key + ') DO UPDATE SET ' + cols.filter(function (c) { return c !== key; }).map(function (c) { return c + ' = excluded.' + c; }).join(', ');
       lines.push(sql + ';');
     });
   });
-  ['users', 'customers', 'orders', 'payments', 'lots', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log'].forEach(function (name) {
+  ['users', 'customers', 'orders', 'payments', 'lots', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines'].forEach(function (name) {
     lines.push("SELECT setval(pg_get_serial_sequence('" + name + "', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM " + name + '), false);');
   });
   lines.push('UPDATE bootstrap SET used_at = ' + Date.now() + ' WHERE id = 1;', 'COMMIT;');

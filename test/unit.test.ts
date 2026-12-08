@@ -86,3 +86,15 @@ test('pencarian customer Input Order: kode, nama tahan salah ketik, dan nomor HP
   for (let i = 0; i < 10; i++) rankCustomers(big, 'custmer sabln');
   assert.ok((performance.now() - t) / 10 < 50, '3000 customer dicari di bawah 50 ms');
 });
+
+import { qtyFromWeight, needsNote } from '../src/lib/cycle.ts';
+test('Cycle Count: PET film 8 kg = 70 m, powder dan tinta dari berat bersih', () => {
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 8000), 70);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 1000), 0);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 900), null);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 200, ref_qty: 1000, ref_g: 1000 }, 5150), 4950);
+  assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 85, ref_qty: 1000, ref_g: 1120 }, 645), 500); // tinta berat jenis 1,12
+  assert.equal(needsNote(100, 98), false);
+  assert.equal(needsNote(100, 97), true);
+  assert.equal(needsNote(0, 1), true);
+});

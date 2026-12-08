@@ -20,6 +20,9 @@ QC pagi mesin (STD-OPR-006): checklist, foto wajib, disetujui SPV sebelum mesin 
 ## Margin PET film DTF
 Film terpakai = meter order + (jumlah file x spasi antar file + ruang nama customer) / 100. Bawaan 2 cm dan 2 cm, diubah di Pengaturan (`filmGapCm`, `filmNameCm`). Jadwal kapasitas dan rekomendasi roll memakai angka ini agar sama dengan SO PET film.
 
+## Cycle Count bahan baku
+Menu **Cycle Count** (FAT, SPV, Manager, Gudang) menggantikan stock opname. Petugas memulai sesi per SKU atau bin, menimbang roll / kemasan tanpa melihat stok sistem, lalu FAT / SPV / Manager memposting selisihnya ke kartu stok (jenis `Cycle Count`). Sisa dihitung dari baseline per SKU: (berat kotor - berat wadah) / berat isi acuan x isi acuan. Contoh PET film: selongsong 1.000 g, 1.000 g per 10 m, roll 8 kg = 70 m. Selisih di atas 2% wajib diberi keterangan. Tab Laporan inventory menampilkan stok per batch, ID roll, bin, dan tanggal datang, bisa diunduh CSV.
+
 ## Isi repo
 | Lokasi | Isi |
 |---|---|

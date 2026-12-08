@@ -260,7 +260,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 16);
+  check('versi server dikirim', (await state(C.CS)).api === 17);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -330,7 +330,7 @@ async function main() {
   st = await state(C.GDG);
   check('gudang tidak menerima nomor telepon', st.orders.every((x) => x.wa === '') && st.users.length === 0);
   st = await state(C.FAT);
-  check('FAT melihat pembayaran, tanpa stok dan pengguna', st.orders.some((x) => x.pay.length) && st.skus.length === 0 && st.users.length === 0);
+  check('FAT melihat pembayaran dan stok untuk Cycle Count, tanpa kartu stok dan pengguna', st.orders.some((x) => x.pay.length) && st.skus.length > 0 && st.ledger.length === 0 && st.users.length === 0);
   check('manager tidak bisa menjalankan produksi', (await post(C.MGR, B, 'start')).status === 403);
   check('manager tidak mencatat pemakaian', (await call(C.MGR, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-01', produksi: 1 })).status === 403);
 
@@ -560,6 +560,45 @@ async function main() {
   check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 15 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
   r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Setelah Reset', wa: '0800' }));
   check('input order setelah reset berjalan', r.status === 201, r);
+
+  console.log('# Cycle Count bahan baku');
+  const FLM = 'SDP-DTF-FLM-60', PWD = 'SDP-DTF-PWD-01';
+  let cc = (await state(C.FAT)).cycle;
+  check('FAT membuka Cycle Count, baseline PET film awal ada', cc && cc.baselines.some((b) => b.sku === FLM && b.tare === 1000 && b.refQty === 10 && b.refG === 1000), cc);
+  check('CS tidak punya Cycle Count', (await state(C.CS)).cycle === undefined && (await call(C.CS, 'POST', '/api/cycle/start', {})).status === 403);
+  await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: FLM, batch: 'CCF001', rolls: 1, qty: 100, supplier: 'PT Film' });
+  await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: PWD, batch: 'CCP001', rolls: 1, qty: 5000, supplier: 'PT Powder' });
+  await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'CCF001-01', bin: 'A1-05' });
+  await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'CCP001-01', bin: 'A1-05' });
+  r = await call(C.GDG, 'POST', '/api/cycle/start', { bin: 'a1-05', note: 'uji' });
+  const ccNo = r.data?.no;
+  check('Gudang memulai sesi per bin', r.status === 201 && /^CC-\d{6}-01$/.test(ccNo) && r.data.lots === 2, r);
+  check('roll yang sedang dihitung tidak masuk sesi lain', (await call(C.GDG, 'POST', '/api/cycle/start', { bin: 'A1-05' })).status === 409);
+  let line = (await state(C.GDG)).cycle.counts.find((s) => s.no === ccNo).lines.find((l) => l.lot === 'CCF001-01');
+  check('petugas tidak melihat stok sistem sebelum menghitung', line.system === null && line.variance === null, line);
+  check('selisih besar tanpa keterangan ditolak', (await call(C.GDG, 'POST', '/api/cycle/count', { cc_no: ccNo, lot: 'CCF001-01', gross_g: 8000 })).status === 400);
+  r = await call(C.GDG, 'POST', '/api/cycle/count', { cc_no: ccNo, lot: 'CCF001-01', gross_g: 8000, note: 'test print dan nozzle belum dicatat' });
+  check('PET 8 kg = 70 m (selongsong 1 kg, 1 kg per 10 m)', r.status === 200 && r.data.counted === 70 && r.data.variance === undefined, r);
+  check('powder tanpa baseline tidak bisa ditimbang', (await call(C.GDG, 'POST', '/api/cycle/count', { cc_no: ccNo, lot: 'CCP001-01', gross_g: 5150 })).status === 400);
+  check('Gudang tidak mengubah baseline', (await call(C.GDG, 'POST', '/api/cycle/baseline', { sku: PWD, method: 'timbang', tare_g: 200, ref_qty: 1000, ref_g: 1000 })).status === 403);
+  check('FAT mengatur baseline powder', (await call(C.FAT, 'POST', '/api/cycle/baseline', { sku: PWD, method: 'timbang', tare_g: 200, ref_qty: 1000, ref_g: 1000, note: 'kantong 200 g' })).status === 200);
+  check('berat di bawah wadah ditolak', (await call(C.GDG, 'POST', '/api/cycle/count', { cc_no: ccNo, lot: 'CCP001-01', gross_g: 150 })).status === 400);
+  r = await call(C.GDG, 'POST', '/api/cycle/count', { cc_no: ccNo, lot: 'CCP001-01', gross_g: 5150 });
+  check('powder 5.150 g - kantong 200 g = 4.950 g, selisih 1% tanpa keterangan', r.status === 200 && r.data.counted === 4950, r);
+  check('Gudang tidak memposting', (await call(C.GDG, 'POST', '/api/cycle/post', { cc_no: ccNo })).status === 403);
+  check('pemakaian setelah roll dihitung', (await call(C.SPV, 'POST', '/api/stock/use', { request_key: key(), lot: 'CCF001-01', test: 0.45, note: 'test PET film baru' })).status === 201);
+  r = await call(C.FAT, 'POST', '/api/cycle/post', { cc_no: ccNo });
+  check('FAT memposting selisih', r.status === 200 && r.data.adjusted === 2, r);
+  let st3 = await state(master);
+  check('stok mengikuti hasil hitung, pemakaian setelah hitung tetap terpotong', st3.lots.find((l) => l.lot === 'CCF001-01').left === 69.55 && st3.skus.find((k) => k.code === FLM).stock === 69.55 && st3.skus.find((k) => k.code === PWD).stock === 4950, st3.lots);
+  check('selisih tercatat di kartu stok', st3.ledger.some((l) => l.type === 'Cycle Count' && l.lot === 'CCF001-01' && l.qty === -30 && l.ref === ccNo), st3.ledger.slice(0, 4));
+  check('laporan memuat batch, bin, dan tanggal datang', st3.cycle.counts[0].status === 'diposting' && (await state(C.FAT)).lots.some((l) => l.lot === 'CCP001-01' && l.batch === 'CCP001' && l.bin === 'A1-05' && l.at > 0));
+  check('sesi yang sudah diposting tidak bisa diposting lagi', (await call(C.FAT, 'POST', '/api/cycle/post', { cc_no: ccNo })).status === 409);
+  r = await call(C.GDG, 'POST', '/api/cycle/start', { skus: [FLM] });
+  check('sesi kedua di hari yang sama bernomor 02', r.status === 201 && r.data.no.endsWith('-02'), r);
+  check('posting sebelum semua dihitung ditolak', (await call(C.SPV, 'POST', '/api/cycle/post', { cc_no: r.data.no })).status === 409);
+  check('QC tidak membatalkan', (await call(C.QC1, 'POST', '/api/cycle/cancel', { cc_no: r.data.no })).status === 403);
+  check('pembuat membatalkan sesi', (await call(C.GDG, 'POST', '/api/cycle/cancel', { cc_no: r.data.no })).status === 200);
   const fresh = (await call(master, 'POST', '/api/daily', { date: (await state(master)).today })).data;
   check('riwayat order lama tidak menempel pada order baru', fresh.checks.length === 0 && (await call(master, 'POST', '/api/analytics', { period: 'day', date: fresh.date })).data.current.ready.count === 0, fresh.checks);
   for (let i = 0; i < 5; i++) await login(client(), 'MGR', 'salah-salah-1');
