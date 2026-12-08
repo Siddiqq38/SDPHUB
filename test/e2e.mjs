@@ -426,6 +426,13 @@ async function main() {
   r = await call(C.CS, 'POST', '/api/customers/pick', {});
   check('daftar ringkas memuat segmen dan basis harga', r.data.rows.some((x) => x[r.data.cols.indexOf('code')] === cab.code && x[r.data.cols.indexOf('segment')] === 'internal' && x[r.data.cols.indexOf('pricing')] === 'meter'));
 
+  // Impor dengan kode sendiri (shipping code toko internal)
+  r = await call(C.CRM, 'POST', '/api/customers/bulk', { rows: [{ code: 'upg-01', name: 'TIGALAPANKAOS MAKASSAR', wa: '081342170358', segment: 'internal', category: 'INCITY' }, { code: 'PLW-01', name: 'TIGALAPANKAOS PALU', segment: 'internal', category: 'OUTCITY' }] });
+  check('impor toko internal memakai shipping code', r.status === 201 && r.data.added === 2 && (await find(C.CRM, { q: 'upg-01' })).rows[0]?.name === 'TIGALAPANKAOS MAKASSAR', r);
+  r = await call(C.CRM, 'POST', '/api/customers/bulk', { rows: [{ code: 'UPG-01', name: 'Tigalapankaos Makassar Pusat', city: 'Makassar' }, { code: 'PLW-01', name: 'MK03 Toko Cabang' }] });
+  const upg = (await find(C.CRM, { q: 'upg-01' })).rows;
+  check('impor ulang dengan kode yang sama memperbarui, tidak menggandakan', r.data.added === 0 && r.data.updated === 2 && upg.length === 1 && upg[0].city === 'Makassar' && (await find(C.CRM, { q: 'mk03' })).rows[0].code !== 'PLW-01', upg);
+
   console.log('# Yield PET film');
   const filmAt = async () => (await call(C.MGR, 'POST', '/api/analytics', { period: 'day', date: today })).data.current.film;
   const filmBefore = await filmAt();
