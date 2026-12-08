@@ -7,8 +7,9 @@ import {
 } from '../core.ts';
 import { evaluate } from './capacity.ts';
 import { consumeForOrder, materialData, reclassify } from './inventory.ts';
+import { consumeLoaded } from './film.ts';
 import { candidates } from '../lib/materials.ts';
-import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, totalOf, type Item } from '../domain.ts';
+import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, printMeter, totalOf, type Item } from '../domain.ts';
 
 export const orderRoutes = new Hono<AppEnv>();
 orderRoutes.use('*', authn);
@@ -75,7 +76,8 @@ orderRoutes.post('/', async (c) => {
     }
     // Order hanya diterima bila jadwal masih cukup (deadline, atau SLA standar bila kosong).
     const files = rule(() => filesOf(service, items, b.files));
-    const film = filmMeter(service === 'sub' ? 'sub' : 'dtf', meterOf(items), files, settings);
+    // Area desain (meter) ditagihkan; area print (film) yang memotong PET film.
+    const film = rule(() => printMeter(service === 'sub' ? 'sub' : 'dtf', meterOf(items), filmMeter(service === 'sub' ? 'sub' : 'dtf', meterOf(items), files, settings), b.print_m));
     const capacity = await evaluate(db, await loadSettings(db), service === 'sub' ? 'sub' : 'dtf', film, deadline);
     if (!capacity.fits) throw conflict(capacity.message);
 
@@ -224,14 +226,17 @@ orderRoutes.post('/:id/finish', async (c) => {
       process = `${temp} °C, ${sec} detik`;
     }
     const meter = o.rework_m ?? o.meter;
-    const rolls = await consumeForOrder(db, o, b.materials, c.get('user').code);
+    // DTF tanpa daftar roll: potong otomatis dari roll PET film yang terpasang (yield = area desain, margin cetak = sisanya).
+    const manual = Array.isArray(b.materials) && b.materials.length > 0;
+    const auto = o.stage === 'dtf' && !manual ? await consumeLoaded(db, o, c.get('user').code) : null;
+    const rolls = auto ? 1 : await consumeForOrder(db, o, b.materials, c.get('user').code);
     if (o.stage === 'subp') {
       await db.prepare("UPDATE orders SET status = 'antrian', stage = 'cal' WHERE id = ?").bind(o.id).run();
     } else {
       await db.prepare("UPDATE orders SET status = 'qc', process = ?, finished_at = ? WHERE id = ?").bind(process, now(), o.id).run();
     }
     await audit(db, c.get('user').id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls });
-    return { ok: true, next: o.stage === 'subp' ? 'press' : 'qc', rolls };
+    return { ok: true, next: o.stage === 'subp' ? 'press' : 'qc', rolls, film: auto };
   }));
 });
 
