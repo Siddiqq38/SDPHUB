@@ -12,7 +12,7 @@ var SCHEMA = {
   sessions: 'id,user_id#,epoch#,created_at#,expires_at#',
   settings: 'key,value',
   role_access: 'role,pages',
-  customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#',
+  customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#,segment,sales_type,pricing',
   orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#,gi_no,files#,film_m#',
   payments: 'id#,order_id#,amount#,method,by_user,at#,request_key',
   skus: 'code,name,svc,unit,stock#,min_stock#,use_per_m#,machine',
@@ -1117,12 +1117,26 @@ function need_(ctx, roles, pages) {
 }
 function dateOf_(v) { return typeof v === 'string' && /^(19|20)\d\d-\d\d-\d\d$/.test(v) ? v : null; }
 function intOf_(v) { return typeof v === 'number' && v % 1 === 0 && v >= 0 && v < 1e13 ? v : null; }
+// Segmen: internal = toko sendiri, external = customer luar. Sales type: maklon/retail. Basis harga: per meter/per ukuran.
+var CUST_ENUM = { segment: ['internal', 'external'], sales_type: ['maklon', 'retail'], pricing: ['meter', 'ukuran'] };
+function custEnum_(v, k) { return typeof v === 'string' && CUST_ENUM[k].indexOf(v) >= 0 ? v : null; }
 function customers_(ctx, action, b) {
   var db = ctx.db;
+  if (action === 'pick') {
+    // Daftar ringkas semua customer untuk Input Order. Pencarian (tahan salah ketik) berjalan di browser agar instan.
+    need_(ctx, ['crm', 'cs', 'store', 'spv', 'manager', 'fat'], ['input', 'pelanggan']);
+    var since = activeSince_(localDay_(Date.now(), calendar_(settings_(db))));
+    var cols = ['id', 'code', 'name', 'wa', 'city', 'kind', 'segment', 'sales_type', 'pricing', 'last_visit', 'active'];
+    return { status: 200, data: { cols: cols, rows: db.all('customers').filter(function (c) { return c.status !== 'ditolak'; }).map(function (c) {
+      var d = c.last_visit || c.since;
+      return [c.id, c.code, c.name, c.wa || '', c.city || null, c.kind || null, c.segment || null, c.sales_type || null, c.pricing || null, d || null, d && d >= since ? 1 : 0];
+    }) } };
+  }
   if (action === 'search') {
     need_(ctx, ['crm', 'cs', 'store', 'spv', 'manager', 'fat'], ['pelanggan', 'input']);
     var q = String(opt_(b, 'q', 100) || '').toLowerCase(), status = one_({ status: b.status === undefined ? 'all' : b.status }, 'status', ['all', 'active', 'inactive']);
     var kind = one_({ kind: b.kind === undefined ? 'all' : b.kind }, 'kind', ['all', 'B2B', 'B2C', 'none']), category = opt_(b, 'category', 60);
+    var segment = one_({ segment: b.segment === undefined ? 'all' : b.segment }, 'segment', ['all', 'internal', 'external']);
     var page = typeof b.page === 'number' && b.page % 1 === 0 && b.page >= 0 ? b.page : 0;
     var limit = activeSince_(localDay_(Date.now(), calendar_(settings_(db))));
     var all = db.all('customers');
@@ -1131,6 +1145,7 @@ function customers_(ctx, action, b) {
       if (q && c.name.toLowerCase().indexOf(q) < 0 && c.code.toLowerCase().indexOf(q) < 0 && String(c.wa || '').indexOf(q) < 0) return false;
       if (status !== 'all' && isActive(c) !== (status === 'active')) return false;
       if (kind === 'none' ? !!c.kind : kind !== 'all' && c.kind !== kind) return false;
+      if (segment !== 'all' && (c.segment === 'internal' ? 'internal' : 'external') !== segment) return false;
       return !category || c.category === category;
     }).sort(function (a, c) { var x = a.name.toLowerCase(), y = c.name.toLowerCase(); return x < y ? -1 : x > y ? 1 : a.id - c.id; });
     var categories = [];
@@ -1139,9 +1154,9 @@ function customers_(ctx, action, b) {
     return { status: 200, data: {
       total: found.length, page: page, size: PAGE_SIZE,
       rows: found.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(function (c) {
-        return { id: c.id, code: c.code, name: c.name, wa: c.wa || '', source: c.source, status: c.status, kind: c.kind, category: c.category, email: c.email, city: c.city, address: c.address, since: c.since, last_visit: c.last_visit, visits: c.visits, spending: c.spending, active: isActive(c) ? 1 : 0 };
+        return { id: c.id, code: c.code, name: c.name, wa: c.wa || '', source: c.source, status: c.status, kind: c.kind, category: c.category, email: c.email, city: c.city, address: c.address, since: c.since, last_visit: c.last_visit, visits: c.visits, spending: c.spending, segment: c.segment || null, sales_type: c.sales_type || null, pricing: c.pricing || null, active: isActive(c) ? 1 : 0 };
       }),
-      summary: { total: all.length, active: count(isActive), b2b: count(function (c) { return c.kind === 'B2B'; }), b2c: count(function (c) { return c.kind === 'B2C'; }), nophone: count(function (c) { return !c.wa; }) },
+      summary: { total: all.length, active: count(isActive), b2b: count(function (c) { return c.kind === 'B2B'; }), b2c: count(function (c) { return c.kind === 'B2C'; }), nophone: count(function (c) { return !c.wa; }), internal: count(function (c) { return c.segment === 'internal'; }) },
       categories: categories.sort()
     } };
   }
@@ -1156,7 +1171,7 @@ function customers_(ctx, action, b) {
     var rows = db.all('customers'), at = rows.reduce(function (a, r) { return Math.max(a, r._row); }, 1), id = rows.reduce(function (a, r) { return Math.max(a, r.id); }, 0);
     var parsed = b.rows.map(function (raw) {
       var text = function (k, size) { return (typeof raw[k] === 'string' ? raw[k].trim().slice(0, size) : '') || null; };
-      return { name: str_(raw, 'name', 150).replace(/\s+/g, ' '), wa: text('wa', 40), email: text('email', 150), city: text('city', 80), address: text('address', 250), since: dateOf_(raw.since), last_visit: dateOf_(raw.last_visit), visits: intOf_(raw.visits), spending: intOf_(raw.spending), kind: text('kind', 3), category: text('category', 60) };
+      return { name: str_(raw, 'name', 150).replace(/\s+/g, ' '), wa: text('wa', 40), email: text('email', 150), city: text('city', 80), address: text('address', 250), since: dateOf_(raw.since), last_visit: dateOf_(raw.last_visit), visits: intOf_(raw.visits), spending: intOf_(raw.spending), kind: text('kind', 3), category: text('category', 60), segment: custEnum_(raw.segment, 'segment'), sales_type: custEnum_(raw.sales_type, 'sales_type'), pricing: custEnum_(raw.pricing, 'pricing') };
     });
     var changed = [], fresh = [], added = 0, updated = 0;
     parsed.forEach(function (v) {
@@ -1186,6 +1201,7 @@ function customers_(ctx, action, b) {
   var set = {};
   if (b.kind !== undefined) set.kind = b.kind ? one_(b, 'kind', ['B2B', 'B2C']) : null;
   if (b.category !== undefined) set.category = opt_(b, 'category', 60);
+  Object.keys(CUST_ENUM).forEach(function (k) { if (b[k] !== undefined) set[k] = b[k] ? one_(b, k, CUST_ENUM[k]) : null; });
   if (b.ids.length === 1) {
     if (b.name !== undefined) set.name = str_(b, 'name', 150);
     if (b.wa !== undefined) set.wa = opt_(b, 'wa', 40) || '';
@@ -1790,7 +1806,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 17, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 18, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1937,7 +1953,7 @@ function route_(req) {
   if (method === 'POST' && (m = /^\/api\/orders\/(\d+)\/([a-z-]+)$/.exec(path))) return orderAction_(ctx, Number(m[1]), m[2], b);
 
   if (method === 'POST' && path === '/api/analytics') return analytics_(ctx, b);
-  if (method === 'POST' && (m = /^\/api\/customers\/(search|bulk|update)$/.exec(path))) return customers_(ctx, m[1], b);
+  if (method === 'POST' && (m = /^\/api\/customers\/(pick|search|bulk|update)$/.exec(path))) return customers_(ctx, m[1], b);
   if (method === 'POST' && (path === '/api/daily' || path === '/api/daily/submit')) return daily_(ctx, path === '/api/daily/submit', b);
   if (method === 'POST' && (m = /^\/api\/capacity\/(check|loss|overtime|shift)$/.exec(path))) return capacityRoute_(ctx, m[1], b);
 

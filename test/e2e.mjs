@@ -260,7 +260,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 17);
+  check('versi server dikirim', (await state(C.CS)).api === 18);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -408,6 +408,23 @@ async function main() {
   const vip = (await find(C.CS, { q: 'toko 119' })).rows[0];
   r = await call(C.CS, 'POST', '/api/orders', order({ type: 'retail', customer_code: vip.code }));
   check('order retail memakai customer terdaftar dan membuatnya aktif', r.status === 201 && (await find(C.CS, { q: 'toko 119' })).rows[0].active === 1, r);
+
+  // Input Order: daftar ringkas untuk pencarian di browser, segmen internal/external, sales type, basis harga
+  r = await call(C.CS, 'POST', '/api/customers/pick', {});
+  const pickRows = r.data.rows.map((x) => Object.fromEntries(r.data.cols.map((k, i) => [k, x[i]])));
+  check('daftar ringkas customer untuk Input Order (CS)', r.status === 200 && pickRows.length > 120 && pickRows.some((x) => x.code === vip.code && x.active === 1), r.status);
+  check('Store Head juga bisa mencari customer', (await call(C.STH, 'POST', '/api/customers/pick', {})).status === 200);
+  check('operator tidak bisa mengambil daftar customer', (await call(C.QC1, 'POST', '/api/customers/pick', {})).status === 403);
+  check('nilai segmen tidak dikenal ditolak', (await call(C.CRM, 'POST', '/api/customers/update', { ids: two, segment: 'vip' })).status === 400);
+  check('ubah segmen, sales type, basis harga massal', (await call(C.CRM, 'POST', '/api/customers/update', { ids: two, segment: 'internal', sales_type: 'retail', pricing: 'ukuran' })).status === 200);
+  list = await find(C.CRM, { segment: 'internal' });
+  check('filter internal dan ringkasan', list.total === 2 && list.summary.internal === 2 && list.rows.every((x) => x.sales_type === 'retail' && x.pricing === 'ukuran'), list);
+  check('kosong dihitung external', (await find(C.CRM, { segment: 'external', q: 'mk01' })).total === 118);
+  r = await call(C.CRM, 'POST', '/api/customers/bulk', { rows: [{ name: 'MK03 Toko Cabang', segment: 'internal', sales_type: 'maklon', pricing: 'meter' }, { name: 'MK02 Baru', pricing: 'salah' }] });
+  const cab = (await find(C.CRM, { q: 'mk03' })).rows[0], baru = (await find(C.CRM, { q: 'mk02' })).rows[0];
+  check('impor membawa segmen, sales type, basis harga', r.status === 201 && cab?.segment === 'internal' && cab.sales_type === 'maklon' && cab.pricing === 'meter' && baru?.pricing === null, [cab, baru]);
+  r = await call(C.CS, 'POST', '/api/customers/pick', {});
+  check('daftar ringkas memuat segmen dan basis harga', r.data.rows.some((x) => x[r.data.cols.indexOf('code')] === cab.code && x[r.data.cols.indexOf('segment')] === 'internal' && x[r.data.cols.indexOf('pricing')] === 'meter'));
 
   console.log('# Yield PET film');
   const filmAt = async () => (await call(C.MGR, 'POST', '/api/analytics', { period: 'day', date: today })).data.current.film;

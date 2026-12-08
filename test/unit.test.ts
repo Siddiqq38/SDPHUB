@@ -60,6 +60,33 @@ test('setiap menu di server punya halaman di app.js (tidak ada halaman yang hila
   for (const page of [...GRANTABLE, 'atur', 'pengguna', 'akses', 'data', 'akun', 'masuk']) assert.ok(app.includes('V.' + page + '='), 'halaman hilang: ' + page);
 });
 
+test('pencarian customer Input Order: kode, nama tahan salah ketik, dan nomor HP', async () => {
+  const file = '../public/match.js';
+  await import(file); // skrip browser biasa: mendaftarkan globalThis.SDPMatch
+  const { rankCustomers } = (globalThis as any).SDPMatch;
+  const list = [
+    { code: 'CUS-00012', name: 'Halo Sablon', wa: '6281234567890', last_visit: '2026-11-01', active: 1 },
+    { code: 'CUS-00013', name: 'Mala Konveksi', wa: '' },
+    { code: 'CUS-00014', name: 'Sablon Jaya Abadi', wa: '' },
+    { code: 'BR-0012', name: 'Jersey Lain', wa: '0812' },
+  ];
+  const names = (q: string) => rankCustomers(list, q).map((c: any) => c.name);
+  assert.ok(names('hal mala').includes('Halo Sablon'));
+  assert.equal(names('hlo sablon')[0], 'Halo Sablon');
+  assert.equal(names('sabln jaya')[0], 'Sablon Jaya Abadi');
+  assert.deepEqual(names('cus12'), ['Halo Sablon']);
+  assert.deepEqual(names('CUS-00012'), ['Halo Sablon']);
+  assert.deepEqual(names('br12'), ['Jersey Lain']);
+  assert.equal(names('081234567890')[0], 'Halo Sablon');
+  assert.deepEqual(names('zzzz'), []);
+  assert.equal(names('')[0], 'Halo Sablon'); // kosong = kunjungan terbaru dulu
+  const big = Array.from({ length: 3000 }, (_, i) => ({ code: 'CUS-' + String(i).padStart(5, '0'), name: 'Customer ' + i.toString(36) + ' Sablon ' + (i * 7919).toString(36), wa: '0811' + i }));
+  rankCustomers(big, 'x');
+  const t = performance.now();
+  for (let i = 0; i < 10; i++) rankCustomers(big, 'custmer sabln');
+  assert.ok((performance.now() - t) / 10 < 50, '3000 customer dicari di bawah 50 ms');
+});
+
 import { qtyFromWeight, needsNote } from '../src/lib/cycle.ts';
 test('Cycle Count: PET film 8 kg = 70 m, powder dan tinta dari berat bersih', () => {
   assert.equal(qtyFromWeight({ method: 'timbang', tare_g: 1000, ref_qty: 10, ref_g: 1000 }, 8000), 70);
