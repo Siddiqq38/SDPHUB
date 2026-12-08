@@ -852,7 +852,8 @@ function film_route_(ctx, action, b) {
     var loaded = db.filter('film_loads', function (x) { return x.unloaded_at == null; }).map(function (x) { return x.lot_code; });
     return { status: 200, data: filmReport_(lots, ledger, loaded) };
   }
-  allow_(ctx, ['op', 'spv'], 'produksi');
+  // Admin/CS ikut mencatat kegiatan harian dan margin akhir roll; loading dan kembali ke rak tetap Operator/SPV.
+  allow_(ctx, action === 'activity' || (action === 'unload' && b.finish === true) ? ['op', 'spv', 'cs'] : ['op', 'spv'], 'produksi');
   function entry(lot, type, qty, ref, note) { db.insert('stock_ledger', { sku_code: lot.sku_code, lot_code: lot.lot_code, type: type, qty: qty, ref: ref, note: note, by_user: u.code, at: Date.now(), request_key: null }); }
   if (action === 'load') {
     var code = str_(b, 'lot', 40), cur = loadedRoll_(db, true);

@@ -33056,6 +33056,7 @@ function filmReport(lots, ledger, loaded) {
 
 // src/routes/film.ts
 var OPERATORS = ["op", "spv"];
+var RECORDERS = ["op", "spv", "cs"];
 var REPORT_ROLES = ["manager", "spv", "op", "gudang", "cs", "fat"];
 var REPORT_PAGES = ["stok", "produksi", "laporan", "analysis"];
 var round34 = (n) => Math.round(n * 1e3) / 1e3;
@@ -33146,7 +33147,7 @@ filmRoutes.post("/load", async (c) => {
   return c.json(out, 201);
 });
 filmRoutes.post("/activity", async (c) => {
-  await allow(c, OPERATORS, "produksi");
+  await allow(c, RECORDERS, "produksi");
   const b = await readJson(c);
   const requestKey = reqStr(b, "request_key", 64);
   const kind = oneOf(b, "kind", Object.keys(FILM_ACTIVITY));
@@ -33192,9 +33193,9 @@ filmRoutes.post("/activity", async (c) => {
   return c.json(out, 201);
 });
 filmRoutes.post("/unload", async (c) => {
-  await allow(c, OPERATORS, "produksi");
   const b = await readJson(c);
   const finish = b.finish === true;
+  await allow(c, finish ? RECORDERS : OPERATORS, "produksi");
   const u = c.get("user");
   const out = await c.env.DB.tx(async (db) => {
     const r = await loadedRoll(db, true);
