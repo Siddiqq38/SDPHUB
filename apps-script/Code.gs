@@ -2170,8 +2170,13 @@ function route_(req) {
     var min = num_(b, 'min', true);
     var sku = db.find('skus', function (x) { return x.code === m[1]; });
     if (!sku) throw err_(404, 'SKU tidak ditemukan');
-    db.update('skus', sku, { min_stock: min });
-    audit_(ctx, 'sku_updated', 'sku', sku.code, { min: min });
+    var patch = { min_stock: min };
+    if (b.kind != null) {
+      patch.kind = one_(b, 'kind', ['rm', 'fg', 'svc']);
+      if (patch.kind === 'svc' && db.find('lots', function (l) { return l.sku_code === sku.code && l.status !== 'habis'; })) throw err_(409, 'SKU masih punya stok, tidak bisa dijadikan jasa');
+    }
+    db.update('skus', sku, patch);
+    audit_(ctx, 'sku_updated', 'sku', sku.code, { min: min, kind: patch.kind });
     return { status: 200, data: { ok: true } };
   }
 

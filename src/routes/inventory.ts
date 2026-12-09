@@ -137,9 +137,12 @@ inventoryRoutes.put('/sku/:code', async (c) => {
   await allow(c, KEEPERS, 'stok');
   const b = await readJson(c);
   const min = reqNum(b, 'min', 0, true);
-  const r = await c.env.DB.prepare('UPDATE skus SET min_stock = ? WHERE code = ?').bind(min, c.req.param('code')).run();
+  const kind = b.kind == null ? null : oneOf(b, 'kind', ['rm', 'fg', 'svc'] as const);
+  const code = c.req.param('code');
+  if (kind === 'svc' && (await c.env.DB.prepare("SELECT 1 FROM lots WHERE sku_code = ? AND status <> 'habis'").bind(code).first())) throw conflict('SKU masih punya stok, tidak bisa dijadikan jasa');
+  const r = await c.env.DB.prepare('UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind) WHERE code = ?').bind(min, kind, code).run();
   if (!r.meta.changes) throw notFound('SKU tidak ditemukan');
-  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', c.req.param('code'), { min });
+  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', code, { min, kind });
   return c.json({ ok: true });
 });
 inventoryRoutes.post('/bin', async (c) => {

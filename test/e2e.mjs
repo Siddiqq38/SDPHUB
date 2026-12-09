@@ -184,6 +184,7 @@ async function main() {
     const mk = sk.find((k) => k.code === 'SDP-DTF-MKL-CM'), fa = sk.find((k) => k.code === 'SDP-DTF-FG-A'), pr = sk.find((k) => k.code === 'SDP-SUB-FG-PRS');
     check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'cm' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
     check('tambah SKU barang jadi satuan cm', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-FG', name: 'DTF UJI', kind: 'fg', machine: 'dtf', unit: 'cm', min: 0 })).status === 201);
+    check('jenis SKU bisa diubah di Master SKU', (await call(master, 'PUT', '/api/stock/sku/SDP-UJI-FG', { min: 5, kind: 'svc' })).status === 200 && (await state(master)).skus.find((k) => k.code === 'SDP-UJI-FG').kind === 'svc');
     check('jenis SKU tidak dikenal ditolak', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-X', name: 'X', kind: 'lain', machine: 'dtf', unit: 'pcs', min: 0 })).status === 400);
   }
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
@@ -203,6 +204,7 @@ async function main() {
   check('Operator put away', (await call(C.OPR, 'POST', '/api/stock/putaway', { lot: 'FLM001-01', bin: 'A1.2' })).status === 200);
   check('Manager put away', (await call(C.MGR, 'POST', '/api/stock/putaway', { lot: 'FLM001-02', bin: 'A1.2' })).status === 200);
   check('stok tersedia 200 setelah put away', (await skuStock()) === 200);
+  check('SKU yang masih punya stok tidak bisa dijadikan jasa', (await call(master, 'PUT', '/api/stock/sku/' + FILM, { min: 0, kind: 'svc' })).status === 409);
   check('bin berisi tidak bisa dihapus', (await call(C.GDG, 'POST', '/api/stock/bin', { code: 'A1.2', remove: true })).status === 409);
   check('pemakaian melebihi sisa ditolak', (await call(C.GDG, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-02', waste: 500, note: 'x' })).status === 409);
   check('reject tanpa keterangan ditolak', (await call(C.OPR, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-02', reject: 1 })).status === 400);
