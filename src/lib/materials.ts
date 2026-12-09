@@ -4,7 +4,9 @@
 /** Dilacak per kemasan, bukan bahan utama per meter. */
 export const PACKAGE_SKUS = ['SDP-SUB-TSU-01'];
 export type Stage = 'dtf' | 'subp' | 'cal';
-export interface Sku { code: string; machine: string; unit: string }
+export interface Sku { code: string; machine: string; unit: string; kind?: string | null }
+/** Bahan baku (rm). SKU barang jadi (fg) dan jasa (svc) tidak dipakai sebagai bahan. */
+export const isMaterial = (k: { kind?: string | null }) => !k.kind || k.kind === 'rm';
 export interface Lot { lot_code: string; sku_code: string; bin: string | null; status: string; qty_left: number; qty_initial: number; received_at: number }
 export interface MaterialJob {
   id: number; service: 'dtf' | 'sub'; status: string; stage: Stage; meter: number; rework_m: number | null; fabric_sku?: string | null;
@@ -19,7 +21,7 @@ const PENDING = ['cek', 'revisi', 'bayar'];
 
 /** SKU bahan utama satu tahap: film (DTF), kertas (print sublim), kain (press; sesuai pilihan order bila ada). */
 export function candidates(skus: Sku[], stage: Stage, fabric: string | null): string[] {
-  const list = skus.filter((k) => k.machine === stage && k.unit === 'meter' && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
+  const list = skus.filter((k) => isMaterial(k) && k.machine === stage && k.unit === 'meter' && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
   return stage === 'cal' && fabric && list.includes(fabric) ? [fabric] : list;
 }
 export const stagesOf = (service: 'dtf' | 'sub', stage: Stage): Stage[] => (service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']);

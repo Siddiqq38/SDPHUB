@@ -25,6 +25,7 @@ Login memakai kode pengguna. Password awal atau hasil reset wajib diganti saat l
 
 - Semua order (DTF dan Sublim, retail dan B2B) lunas dulu baru dicetak; tidak ada termin.
 - Alur: CS menotakan di Moka dan mengirim screenshot struk ke customer, customer mengirim bukti transfer, CS menekan **Konfirmasi lunas** di menu Payment (isi nomor nota Moka), order masuk antrian cetak, lalu operator klik mulai cetak.
+- Order dari Moka (bila `MOKA_AUTO_ORDER` = 1): nota DTF di outlet Moka SDP otomatis menjadi order (nomor SDP, customer dicocokkan lewat nama atau kode, item MAKLON DTF dalam cm atau DTF Logo/A/B/C/D dalam pcs). CS membuka **Customer Service Desk**, mengisi file desain (dan bila perlu jumlah file, area print, deadline, kode customer) lalu klik **Lengkapi order**. Order masuk antrian setelah lengkap dan lunas.
 - Order belum lunas tetap memakai slot di Papan Kapasitas (garis putus) tetapi tidak bisa mulai cetak.
 
 ## Kapasitas produksi

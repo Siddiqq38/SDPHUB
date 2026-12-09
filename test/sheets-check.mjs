@@ -16,7 +16,7 @@ import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHEC
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
 for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
@@ -51,6 +51,12 @@ console.log('  ok   aturan Code.gs sama dengan server');
   for (const [item_name, category_name] of [['MAKLON DTF', 'MAKLON DTF'], ['DTF A', 'STICKER'], ['DTF LOGO', 'STICKER'], ['DEFECT DTF', 'REJECT'], ['BUNDLING DEFECT DTF', 'Bundle_Package'], ['KAOS HITAM L', 'COMBED 24S'], ['COMBED 24S PDK A DTF', 'REJECT+DTF'], ['DTFX', 'X']])
     assert.equal(g.mokaIsDtf_({ item_name, category_name }), isDtfLine({ item_name, category_name }), item_name);
   console.log('  ok   saringan item DTF Moka Code.gs sama dengan server');
+  const { mokaItems, mokaPaid } = await import('../src/routes/moka.ts');
+  const lines = [{ name: 'MAKLON DTF', qty: 235, net: 54050 }, { name: 'DTF A', qty: 13, net: 117000 }, { name: 'dtf logo', qty: 40, net: 180000 }, { name: 'DTF D', qty: 3, net: 135000, refunded: 1 }, { name: 'DTF HURUF', qty: 7, net: 14000 }, { name: 'DTF B', qty: 2, net: 0, refunded: 2 }];
+  assert.deepEqual(plain(g.mokaItems_(lines)), mokaItems(lines));
+  for (const p of [{ total_collected: 100, payment_type: 'cash' }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }] }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }, { amount_received: 40 }] }, { total_collected: 0 }, { total_collected: 100, is_refunded: true }])
+    assert.equal(g.mokaPaid_(p), mokaPaid(p), JSON.stringify(p));
+  console.log('  ok   item order dan status lunas Moka Code.gs sama dengan server');
 }
 {
   assert.equal(g.CC_TOLERANCE_PCT, CC_TOLERANCE_PCT);

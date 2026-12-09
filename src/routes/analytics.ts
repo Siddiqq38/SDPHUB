@@ -26,8 +26,8 @@ analyticsRoutes.post('/', async (c) => {
     payments: await all('SELECT amount, at FROM payments WHERE at >= ?', since),
     logs: await all('SELECT type, reason, value, counted, at FROM logs WHERE at >= ? ORDER BY id', since),
     ledger: await all('SELECT sku_code, type, qty, at, note FROM stock_ledger WHERE at >= ? ORDER BY id', since),
-    filmSkus: (await all<{ code: string }>("SELECT code FROM skus WHERE machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
-    meterSkus: (await all<{ code: string }>("SELECT code FROM skus WHERE unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
+    filmSkus: (await all<{ code: string }>("SELECT code FROM skus WHERE kind = 'rm' AND machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
+    meterSkus: (await all<{ code: string }>("SELECT code FROM skus WHERE kind = 'rm' AND unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
     ready,
     firstOrderAt: (await all<{ t: number | null }>('SELECT MIN(created_at) AS t FROM orders'))[0].t,
   };

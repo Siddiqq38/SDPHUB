@@ -32393,11 +32393,12 @@ bootstrapRoutes.post("/", async (c) => {
 
 // src/lib/materials.ts
 var PACKAGE_SKUS = ["SDP-SUB-TSU-01"];
+var isMaterial = (k) => !k.kind || k.kind === "rm";
 var round3 = (n) => Math.round(n * 1e3) / 1e3;
 var CONFIRMED = ["antrian", "produksi", "curing"];
 var PENDING = ["cek", "revisi", "bayar"];
 function candidates(skus, stage, fabric) {
-  const list = skus.filter((k) => k.machine === stage && k.unit === "meter" && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
+  const list = skus.filter((k) => isMaterial(k) && k.machine === stage && k.unit === "meter" && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
   return stage === "cal" && fabric && list.includes(fabric) ? [fabric] : list;
 }
 var stagesOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
@@ -32460,7 +32461,7 @@ async function lotOf(db, code) {
 }
 var entry = (db, sku, lot, type, qty, ref, note, by, key = null) => db.prepare("INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at, request_key) VALUES (?,?,?,?,?,?,?,?,?)").bind(sku, lot, type, qty, ref, note, by, now(), key).run();
 async function materialData(db) {
-  const skus = (await db.prepare("SELECT code, name, machine, unit FROM skus ORDER BY code").all()).results;
+  const skus = (await db.prepare("SELECT code, name, machine, unit FROM skus WHERE kind = 'rm' ORDER BY code").all()).results;
   const lots = (await db.prepare("SELECT lot_code, sku_code, bin, status, qty_left, qty_initial, received_at FROM lots WHERE status = 'tersedia' ORDER BY id").all()).results;
   return { skus, lots };
 }
@@ -32530,11 +32531,12 @@ inventoryRoutes.post("/sku", async (c) => {
   const b = await readJson(c);
   const code = codeOf(b, "code", "Kode SKU");
   const machine = oneOf(b, "machine", ["dtf", "subp", "cal"]);
-  const unit = oneOf(b, "unit", ["meter", "ml", "gram", "pcs"]);
+  const unit = oneOf(b, "unit", ["meter", "cm", "ml", "gram", "pcs"]);
+  const kind = b.kind == null ? "rm" : oneOf(b, "kind", ["rm", "fg", "svc"]);
   const min = reqNum(b, "min", 0, true);
   const name = reqStr(b, "name", 150);
   if (await c.env.DB.prepare("SELECT 1 FROM skus WHERE code = ?").bind(code).first()) throw conflict("Kode SKU sudah dipakai");
-  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine) VALUES (?,?,?,?,0,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine).run();
+  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind) VALUES (?,?,?,?,0,?,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine, kind).run();
   await audit(c.env.DB, c.get("user").id, "sku_created", "sku", code);
   return c.json({ ok: true }, 201);
 });
@@ -32542,9 +32544,12 @@ inventoryRoutes.put("/sku/:code", async (c) => {
   await allow(c, KEEPERS, "stok");
   const b = await readJson(c);
   const min = reqNum(b, "min", 0, true);
-  const r = await c.env.DB.prepare("UPDATE skus SET min_stock = ? WHERE code = ?").bind(min, c.req.param("code")).run();
+  const kind = b.kind == null ? null : oneOf(b, "kind", ["rm", "fg", "svc"]);
+  const code = c.req.param("code");
+  if (kind === "svc" && await c.env.DB.prepare("SELECT 1 FROM lots WHERE sku_code = ? AND status <> 'habis'").bind(code).first()) throw conflict("SKU masih punya stok, tidak bisa dijadikan jasa");
+  const r = await c.env.DB.prepare("UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind) WHERE code = ?").bind(min, kind, code).run();
   if (!r.meta.changes) throw notFound("SKU tidak ditemukan");
-  await audit(c.env.DB, c.get("user").id, "sku_updated", "sku", c.req.param("code"), { min });
+  await audit(c.env.DB, c.get("user").id, "sku_updated", "sku", code, { min, kind });
   return c.json({ ok: true });
 });
 inventoryRoutes.post("/bin", async (c) => {
@@ -32700,11 +32705,11 @@ function plan(jobs, now2, cfg) {
     const meter = j.rework_m ?? j.meter;
     let previous = now2;
     for (const m of chainOf(j.service, j.stage)) {
-      const norm2 = cfg.norms[m];
-      if (!norm2) continue;
+      const norm3 = cfg.norms[m];
+      if (!norm3) continue;
       const running = (j.status === "produksi" || j.status === "curing") && m === j.stage;
       const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm2, cfg.cal)) : addWorkSeconds(start, meter * norm2 * 100 / cfg.pct, cfg.cal);
+      const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm3, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -32737,9 +32742,9 @@ function days(jobs, now2, cfg, count = 7) {
   const out = [];
   const round = (n) => Math.round(n * 10) / 10;
   for (const m of MACHINE_LIST) {
-    const norm2 = cfg.norms[m];
-    if (!norm2) continue;
-    const perMeter = norm2 * 100 / cfg.pct;
+    const norm3 = cfg.norms[m];
+    if (!norm3) continue;
+    const perMeter = norm3 * 100 / cfg.pct;
     let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
     for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
       const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
@@ -32809,9 +32814,9 @@ function board(jobs, now2, cfg, count = 7) {
   const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
   const out = [];
   for (const m of MACHINE_LIST) {
-    const norm2 = cfg.norms[m];
-    if (!norm2) continue;
-    const perMeter = norm2 * 100 / cfg.pct;
+    const norm3 = cfg.norms[m];
+    if (!norm3) continue;
+    const perMeter = norm3 * 100 / cfg.pct;
     let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
     for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
       const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
@@ -33065,7 +33070,7 @@ function cmOf(v, label) {
   return v;
 }
 async function filmSkus(db) {
-  const skus = (await db.prepare("SELECT code, machine, unit FROM skus").all()).results;
+  const skus = (await db.prepare("SELECT code, machine, unit, kind FROM skus").all()).results;
   return candidates(skus, "dtf", null);
 }
 async function loadedRoll(db, lock = false) {
@@ -33257,8 +33262,9 @@ async function withOrder(c, id, fn) {
 }
 var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
 async function release(db, orderId) {
-  const o = await db.prepare("SELECT status, total FROM orders WHERE id = ?").bind(orderId).first();
+  const o = await db.prepare("SELECT status, total, file_ref, file_key FROM orders WHERE id = ?").bind(orderId).first();
   if (!["cek", "bayar"].includes(o.status) || await paidOf(db, orderId) < o.total) return false;
+  if (!o.file_ref && !o.file_key) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -33313,8 +33319,8 @@ orderRoutes.post("/", async (c) => {
         wa = reqStr(b, "wa", 40);
         const n = await db.prepare("SELECT COUNT(*) n FROM customers WHERE code LIKE 'BR-%'").first();
         const code = `BR-${String(n.n + 1).padStart(4, "0")}`;
-        const r2 = await db.prepare("INSERT INTO customers (code, name, wa, source, status, kind, created_at) VALUES (?,?,?, 'Customer baru', 'aktif', 'B2B', ?)").bind(code, name, wa, now()).run();
-        customerId = r2.meta.last_row_id;
+        const r3 = await db.prepare("INSERT INTO customers (code, name, wa, source, status, kind, created_at) VALUES (?,?,?, 'Customer baru', 'aktif', 'B2B', ?)").bind(code, name, wa, now()).run();
+        customerId = r3.meta.last_row_id;
       }
     } else {
       name = reqStr(b, "name", 150);
@@ -33386,6 +33392,35 @@ orderRoutes.post("/:id/revise", async (c) => {
     await db.prepare("UPDATE orders SET status = 'cek', file_ref = ?, file_key = ?, issue = NULL WHERE id = ?").bind(ref, key, o.id).run();
     await audit(db, c.get("user").id, "file_revised", "order", o.id);
     return { ok: true };
+  }));
+});
+orderRoutes.post("/:id/complete", async (c) => {
+  await allow(c, ["cs", "spv"], "cs");
+  const b = await readJson(c);
+  const ref = reqStr(b, "file_ref", 300);
+  const key = optStr(b, "file_key", 200);
+  const deadline = optStr(b, "deadline", 16);
+  if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
+  return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
+    if (o.source !== "Moka" || o.file_ref || o.file_key) throw conflict("Order ini tidak menunggu dilengkapi");
+    if (o.status !== "bayar") throw conflict("Order sudah diproses");
+    await checkArtwork(db, key, c.get("user").id);
+    const settings = numericSettings(await loadSettings(db));
+    const items = JSON.parse(o.items);
+    const files = rule(() => filesOf(o.type === "maklon" ? "dtfm" : "dtfr", items, b.files));
+    const film2 = rule(() => printMeter("dtf", o.meter, filmMeter("dtf", o.meter, files, settings), b.print_m));
+    let cust = null;
+    if (b.customer_code) {
+      cust = await db.prepare("SELECT * FROM customers WHERE code = ?").bind(reqStr(b, "customer_code", 40)).first();
+      if (!cust || cust.status === "ditolak") throw bad("Pelanggan tidak ditemukan atau dinonaktifkan");
+    }
+    const extra = optStr(b, "note", 300);
+    await db.prepare(
+      "UPDATE orders SET file_ref = ?, file_key = ?, files = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?"
+    ).bind(ref, key, files, film2, deadline, extra ? (o.note ? o.note + " \xB7 " : "") + extra : o.note, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
+    const released = await release(db, o.id);
+    await audit(db, c.get("user").id, "complete", "order", o.id);
+    return { ok: true, released };
   }));
 });
 orderRoutes.post("/:id/reject", async (c) => {
@@ -33889,7 +33924,7 @@ cycleRoutes.post("/cancel", async (c) => {
 });
 
 // src/routes/moka.ts
-var MOKA_API = "https://api.mokapos.com";
+var MOKA_API = process.env.MOKA_API_URL || "https://api.mokapos.com";
 var LOOKBACK_S = 2 * 86400;
 function isDtfLine(c) {
   const name = String(c.item_name ?? ""), cat = String(c.category_name ?? "");
@@ -33909,13 +33944,99 @@ function mokaNote(p, outlet) {
     total: Number(p.total_collected) || 0,
     dtf_total: items.reduce((a, i) => a + i.net, 0),
     items: JSON.stringify(items),
-    refunded: p.is_refunded ? 1 : 0
+    refunded: p.is_refunded ? 1 : 0,
+    paid: mokaPaid(p) ? 1 : 0
   };
+}
+function mokaPaid(p) {
+  const total = Number(p.total_collected) || 0;
+  if (!(total > 0) || p.is_refunded) return false;
+  if (p.payment_type !== "invoice") return true;
+  return (p.invoice_payment_records ?? []).reduce((a, r) => a + (Number(r.amount_received) || 0), 0) >= total;
+}
+var MOKA_RETAIL = { "DTF LOGO": "DTF Logo", "DTF A": "DTF A", "DTF B": "DTF B", "DTF C": "DTF C", "DTF D": "DTF D" };
+var r2 = (n) => Math.round(n * 100) / 100;
+function mokaItems(lines) {
+  const items = [];
+  let maklon = false;
+  for (const i of lines) {
+    const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = String(i.name ?? "").trim().toUpperCase();
+    if (qty <= 0) continue;
+    if (/MAKLON/.test(key)) {
+      maklon = true;
+      const m = r2(qty / 100);
+      items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m });
+      continue;
+    }
+    const size = MOKA_RETAIL[key], d = size ? RETAIL[size] : void 0;
+    let meter = 0;
+    if (d) {
+      let best = Infinity;
+      for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) {
+        const per = Math.floor(CANVAS_CM / a);
+        if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l);
+      }
+      meter = best / 100;
+    }
+    items.push({ name: size || String(i.name), qty, unit: "pcs", price: Math.round(net / qty), meter });
+  }
+  return { items, type: maklon ? "maklon" : "retail" };
+}
+var norm = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+async function mokaCustomer(db, name) {
+  const n = norm(name);
+  if (!n) return null;
+  const first = String(name).trim().split(/\s+/)[0].toUpperCase();
+  const rows = (await db.prepare("SELECT id, code, name, wa FROM customers WHERE status <> 'ditolak'").all()).results;
+  return rows.find((c) => norm(c.name) === n) ?? rows.find((c) => String(c.code).toUpperCase() === first) ?? null;
+}
+async function mokaOrder(db, note) {
+  if (await db.prepare("SELECT 1 FROM orders WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
+  if (await db.prepare("SELECT 1 FROM payments WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
+  const built = mokaItems(JSON.parse(note.items || "[]"));
+  if (!built.items.length) return null;
+  const s = numericSettings(await loadSettings(db)), t = now();
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0)), files = built.items.length;
+  const cu = await mokaCustomer(db, note.customer);
+  const track = newResi();
+  const r = await db.prepare(
+    `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
+       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, '', NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
+  ).bind(
+    "TMP-" + track,
+    track,
+    built.type,
+    cu?.id ?? null,
+    cu?.name ?? (note.customer || "Customer Moka"),
+    cu?.wa ?? "",
+    JSON.stringify(built.items),
+    meter,
+    note.dtf_total,
+    "Nota Moka " + note.payment_no + (note.outlet ? " \xB7 " + note.outlet : ""),
+    t,
+    "moka:" + note.payment_no,
+    files,
+    filmMeter("dtf", meter, files, s),
+    note.payment_no
+  ).run();
+  const id = r.meta.last_row_id;
+  await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(`SDP-${localDay(t).slice(2).replace(/-/g, "")}-${String(id).padStart(3, "0")}`, id).run();
+  if (cu) await db.prepare("UPDATE customers SET last_visit = ? WHERE id = ?").bind(localDay(t), cu.id).run();
+  return id;
+}
+async function mokaSettle(db, orderId, note) {
+  const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(orderId).first();
+  const paid = (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
+  const left = o.total - paid;
+  if (left <= 0 || o.status === "ditolak") return false;
+  await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?, 'Moka', 'MOKA', ?,?,?)").bind(orderId, left, now(), "moka:" + note.payment_no, note.payment_no).run();
+  if (o.status === "bayar" && (o.file_ref || o.file_key)) await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
+  return true;
 }
 function config() {
   const token = process.env.MOKA_ACCESS_TOKEN;
   const outlets = String(process.env.MOKA_OUTLET_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
-  return { token, outlets, ok: !!token && outlets.length > 0 };
+  return { token, outlets, ok: !!token && outlets.length > 0, autoOrder: process.env.MOKA_AUTO_ORDER === "1", autoLunas: process.env.MOKA_AUTO_LUNAS === "1" };
 }
 async function mokaGet(token, url) {
   const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
@@ -33928,7 +34049,7 @@ async function mokaSync(db) {
   const t = Math.floor(now() / 1e3);
   const last = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
   const since = last ? last - 3600 : t - LOOKBACK_S;
-  let added = 0, seen = 0;
+  let added = 0, seen = 0, orders = 0, settled = 0;
   for (const oid of cfg.outlets) {
     let name = "";
     try {
@@ -33944,18 +34065,25 @@ async function mokaSync(db) {
         const v = mokaNote(p, name);
         if (!v || !v.payment_no) continue;
         const r = await db.prepare(
-          `INSERT INTO moka_notes (payment_no, outlet_id, outlet, created_at, customer, total, dtf_total, items, refunded, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?)
-           ON CONFLICT (payment_no) DO UPDATE SET total = excluded.total, dtf_total = excluded.dtf_total, items = excluded.items, refunded = excluded.refunded, customer = excluded.customer, synced_at = excluded.synced_at
+          `INSERT INTO moka_notes (payment_no, outlet_id, outlet, created_at, customer, total, dtf_total, items, refunded, paid, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (payment_no) DO UPDATE SET total = excluded.total, dtf_total = excluded.dtf_total, items = excluded.items, refunded = excluded.refunded, paid = excluded.paid, customer = excluded.customer, synced_at = excluded.synced_at
            RETURNING (xmax = 0) AS inserted`
-        ).bind(v.payment_no, v.outlet_id, v.outlet, v.created_at, v.customer, v.total, v.dtf_total, v.items, v.refunded, now()).first();
+        ).bind(v.payment_no, v.outlet_id, v.outlet, v.created_at, v.customer, v.total, v.dtf_total, v.items, v.refunded, v.paid, now()).first();
         if (r?.inserted) added++;
+        if (v.refunded) continue;
+        let orderId = (await db.prepare("SELECT id FROM orders WHERE moka_ref = ?").bind(v.payment_no).first())?.id ?? null;
+        if (!orderId && cfg.autoOrder) {
+          orderId = await mokaOrder(db, v);
+          if (orderId) orders++;
+        }
+        if (orderId && cfg.autoLunas && v.paid && await mokaSettle(db, orderId, v)) settled++;
       }
       url = data.completed === false && data.next_url ? String(data.next_url).replace(/access_token=[^&]*&?/, "") : null;
     }
   }
   await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
   await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
-  return { ok: true, added, seen, at: t * 1e3 };
+  return { ok: true, added, seen, orders, settled, at: t * 1e3 };
 }
 async function mokaState(db) {
   const since = now() - 14 * 864e5;
@@ -33965,8 +34093,10 @@ async function mokaState(db) {
   const synced = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
   return {
     configured: config().ok,
+    autoOrder: config().autoOrder,
+    autoLunas: config().autoLunas,
     synced: synced * 1e3,
-    notes: rows.map((n) => ({ no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || "[]"), refunded: !!n.refunded, matched: !!n.used }))
+    notes: rows.map((n) => ({ no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || "[]"), refunded: !!n.refunded, paid: !!n.paid, matched: !!n.used }))
   };
 }
 var mokaRoutes = new Hono3();
@@ -34104,7 +34234,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 20,
+    api: 21,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34161,6 +34291,7 @@ stateRoutes.get("/", async (c) => {
       slotAt: o.slot_at,
       giNo: o.gi_no,
       files: o.files ?? null,
+      mokaRef: o.moka_ref ?? null,
       filmM: o.film_m ?? o.meter,
       handed: o.handed_at,
       createdBy: o.created_by,
@@ -34187,7 +34318,7 @@ stateRoutes.get("/", async (c) => {
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
   if (has("input", "pelanggan")) out.customerCount = (await db.prepare("SELECT COUNT(*) n FROM customers").first()).n;
   if (has("stok", "dashboard", "cycle")) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
   }
   if (has("stok", "cycle")) {
     out.lots = (await db.prepare(
@@ -34468,8 +34599,8 @@ publicRoutes.get("/track/:code", async (c) => {
   let estimate = null;
   if (["antrian", "produksi", "curing"].includes(o.status)) {
     const settings = await loadSettings(c.env.DB);
-    const norm2 = numericSettings(settings)[MACHINES[o.stage].norm];
-    if (norm2) {
+    const norm3 = numericSettings(settings)[MACHINES[o.stage].norm];
+    if (norm3) {
       const cfg = calendarOf(settings);
       const queue = await c.env.DB.prepare(
         `SELECT id, status, started_at, COALESCE(rework_m, meter) AS m FROM orders WHERE stage = ? AND status IN ('antrian','produksi','curing')
@@ -34477,7 +34608,7 @@ publicRoutes.get("/track/:code", async (c) => {
       ).bind(o.stage).all();
       let cursor = now();
       for (const q of queue.results) {
-        const end = addWorkSeconds(q.status === "antrian" ? cursor : q.started_at, q.m * norm2, cfg);
+        const end = addWorkSeconds(q.status === "antrian" ? cursor : q.started_at, q.m * norm3, cfg);
         cursor = Math.max(cursor, end);
         if (q.id === o.id) {
           estimate = end;
@@ -34561,8 +34692,8 @@ function summarize(data, range, now2, cfg) {
   const begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart2(localDay(data.firstOrderAt, cfg.cal), cfg.cal));
   const machines = ["dtf", "subp", "cal"].map((m) => {
     const meter = round1(meterOf2(m === "dtf" ? "dtf" : "sub"));
-    const norm2 = cfg.norms[m];
-    const capacity = norm2 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm2) : null;
+    const norm3 = cfg.norms[m];
+    const capacity = norm3 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm3) : null;
     return { machine: m, meter, capacity, util: capacity ? pct(meter, capacity) : null };
   });
   const byId = new Map(data.orders.map((o) => [o.id, o]));
@@ -34583,7 +34714,7 @@ function summarize(data, range, now2, cfg) {
   const sales = {
     service: group(["dtf", "sub"], (o) => o.service),
     type: group(["retail", "maklon"], (o) => o.type),
-    source: group(["WhatsApp", "Datang langsung", "Toko"], (o) => o.source),
+    source: group(["WhatsApp", "Datang langsung", "Toko", "Moka"], (o) => o.source),
     top: group(names, (o) => o.customer_name).sort((a, b) => b.value - a.value || (a.key < b.key ? -1 : 1)).slice(0, 10)
   };
   const lost = data.logs.filter((l) => l.type === "Loss Sales" && l.counted && inside(l.at));
@@ -34670,8 +34801,8 @@ analyticsRoutes.post("/", async (c) => {
     payments: await all("SELECT amount, at FROM payments WHERE at >= ?", since),
     logs: await all("SELECT type, reason, value, counted, at FROM logs WHERE at >= ? ORDER BY id", since),
     ledger: await all("SELECT sku_code, type, qty, at, note FROM stock_ledger WHERE at >= ? ORDER BY id", since),
-    filmSkus: (await all("SELECT code FROM skus WHERE machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
-    meterSkus: (await all("SELECT code FROM skus WHERE unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
+    filmSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
+    meterSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
     ready,
     firstOrderAt: (await all("SELECT MIN(created_at) AS t FROM orders"))[0].t
   };
@@ -34886,7 +35017,7 @@ function toPg(sql) {
   }
   return out;
 }
-var norm = (a) => a.map((v) => v === void 0 ? null : typeof v === "boolean" ? v ? 1 : 0 : v);
+var norm2 = (a) => a.map((v) => v === void 0 ? null : typeof v === "boolean" ? v ? 1 : 0 : v);
 function finalize(sql) {
   let text = toPg(sql);
   const m = /^\s*INSERT\s+INTO\s+(\w+)/i.exec(text);
@@ -34904,7 +35035,7 @@ var PgStmt = class _PgStmt {
     this.args = args;
   }
   bind(...args) {
-    return new _PgStmt(this.d, this.sql, norm(args));
+    return new _PgStmt(this.d, this.sql, norm2(args));
   }
   async first() {
     const r = await this.d.query(finalize(this.sql).text, this.args);

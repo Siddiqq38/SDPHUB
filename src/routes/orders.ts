@@ -31,8 +31,9 @@ const paidOf = async (db: Db, orderId: number) =>
 
 /** Order masuk antrian cetak hanya bila file sudah layak (status bayar) dan lunas. */
 async function release(db: Db, orderId: number): Promise<boolean> {
-  const o = await db.prepare('SELECT status, total FROM orders WHERE id = ?').bind(orderId).first<any>();
+  const o = await db.prepare('SELECT status, total, file_ref, file_key FROM orders WHERE id = ?').bind(orderId).first<any>();
   if (!['cek', 'bayar'].includes(o.status) || (await paidOf(db, orderId)) < o.total) return false; // 'cek' hanya untuk order lama
+  if (!o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi file desain
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -146,6 +147,37 @@ orderRoutes.post('/:id/revise', async (c) => {
     await db.prepare("UPDATE orders SET status = 'cek', file_ref = ?, file_key = ?, issue = NULL WHERE id = ?").bind(ref, key, o.id).run();
     await audit(db, c.get('user').id, 'file_revised', 'order', o.id);
     return { ok: true };
+  }));
+});
+
+// ---- Order dari nota Moka: CS melengkapi file desain (dan bila perlu jumlah file, area print, deadline, customer) ----
+orderRoutes.post('/:id/complete', async (c) => {
+  await allow(c, ['cs', 'spv'], 'cs');
+  const b = await readJson(c);
+  const ref = reqStr(b, 'file_ref', 300);
+  const key = optStr(b, 'file_key', 200);
+  const deadline = optStr(b, 'deadline', 16);
+  if (deadline && !DEADLINE_RE.test(deadline)) throw bad('Format deadline tidak valid');
+  return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
+    if (o.source !== 'Moka' || o.file_ref || o.file_key) throw conflict('Order ini tidak menunggu dilengkapi');
+    if (o.status !== 'bayar') throw conflict('Order sudah diproses');
+    await checkArtwork(db, key, c.get('user').id);
+    const settings = numericSettings(await loadSettings(db));
+    const items = JSON.parse(o.items);
+    const files = rule(() => filesOf(o.type === 'maklon' ? 'dtfm' : 'dtfr', items, b.files));
+    const film = rule(() => printMeter('dtf', o.meter, filmMeter('dtf', o.meter, files, settings), b.print_m));
+    let cust: any = null;
+    if (b.customer_code) {
+      cust = await db.prepare('SELECT * FROM customers WHERE code = ?').bind(reqStr(b, 'customer_code', 40)).first<any>();
+      if (!cust || cust.status === 'ditolak') throw bad('Pelanggan tidak ditemukan atau dinonaktifkan');
+    }
+    const extra = optStr(b, 'note', 300);
+    await db.prepare(
+      'UPDATE orders SET file_ref = ?, file_key = ?, files = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?',
+    ).bind(ref, key, files, film, deadline, extra ? (o.note ? o.note + ' · ' : '') + extra : o.note, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
+    const released = await release(db, o.id);
+    await audit(db, c.get('user').id, 'complete', 'order', o.id);
+    return { ok: true, released };
   }));
 });
 

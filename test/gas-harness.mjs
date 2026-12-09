@@ -2,6 +2,7 @@
 // agar uji alur yang sama dapat dipakai:  node test/gas-harness.mjs   lalu   SHEETS=1 node test/e2e.mjs
 // GET /__export mengembalikan SQL pindahan Supabase.
 import { createServer } from 'node:http';
+import { mokaReply } from './moka-fixture.mjs';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
@@ -65,22 +66,10 @@ export function loadGas() {
       newBlob: (bytes, type, name) => ({ bytes: typeof bytes === 'string' ? [...Buffer.from(bytes)] : bytes, type, name }),
     },
     DriveApp: { createFolder: () => folder, getFolderById: () => folder, getFileById: (id) => fileObj(id), Access: { ANYONE_WITH_LINK: 'LINK' }, Permission: { VIEW: 'VIEW' } },
-    // Tiruan API Moka: token 'uji-moka' berlaku, 'kedaluwarsa' memicu 401 lalu perpanjangan token.
     UrlFetchApp: {
       fetch: (url, opt = {}) => {
-        const reply = (code, body) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify(body) });
-        if (url.endsWith('/oauth/token')) return opt.payload?.refresh_token === 'segarkan' ? reply(200, { access_token: 'uji-moka', refresh_token: 'segarkan-2' }) : reply(401, {});
-        if ((opt.headers?.Authorization ?? '') !== 'Bearer uji-moka') return reply(401, { meta: { code: 401 } });
-        if (/\/v1\/outlets\/\d+$/.test(url)) return reply(200, { data: { name: 'OUTLET UJI' } });
-        const line = (item_name, category_name, quantity, net_sales) => ({ item_name, category_name, quantity, net_sales, refunded_quantity: 0 });
-        const page2 = url.includes('halaman=2');
-        const payments = page2
-          ? [{ payment_no: 'INVUJI002', outlet_id: 1, created_at: new Date().toISOString(), customer_name: 'Toko Uji', total_collected: 50000, is_refunded: false, checkouts: [line('DTF A', 'STICKER', 5, 50000)] }]
-          : [
-              { payment_no: 'INVUJI001', outlet_id: 1, created_at: new Date().toISOString(), customer_name: 'MK01 Uji', total_collected: 75000, is_refunded: false, checkouts: [line('MAKLON DTF', 'MAKLON DTF', 200, 46000), line('KAOS HITAM L', 'COMBED 24S', 1, 29000)] },
-              { payment_no: 'INVUJIKAOS', outlet_id: 1, created_at: new Date().toISOString(), customer_name: 'Walk in', total_collected: 45000, is_refunded: false, checkouts: [line('KAOS PUTIH M', 'COMBED 24S', 1, 45000), line('DEFECT DTF', 'REJECT', 1, 30000)] },
-            ];
-        return reply(200, { data: { payments, completed: page2, next_url: page2 ? '' : url + '&halaman=2&access_token=rahasia' } });
+        const [code, body] = mokaReply(url, opt.headers?.Authorization ?? '', opt.payload);
+        return { getResponseCode: () => code, getContentText: () => JSON.stringify(body) };
       },
     },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },

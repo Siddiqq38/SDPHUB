@@ -23,7 +23,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 20, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 21, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -52,7 +52,7 @@ stateRoutes.get('/', async (c) => {
       dbId: o.id, id: o.order_no, track: o.track_code, type: o.type, service: o.service, custCode: o.cust_code, customer: o.customer_name,
       wa: seeContact ? o.wa : '', source: o.source, store: o.store ?? '-', items: JSON.parse(o.items), total: o.total, meter: o.meter, file: o.file_ref, fileKey: o.file_key,
       deadline: o.deadline, note: o.note, status: o.status, stage: o.stage, priority: !!o.priority, issue: o.issue, reworkM: o.rework_m, process: o.process,
-      receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at, giNo: o.gi_no, files: o.files ?? null, filmM: o.film_m ?? o.meter, handed: o.handed_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: byOrder.get(o.id) ?? [],
+      receiver: o.receiver, fabric: o.fabric_sku, slotAt: o.slot_at, giNo: o.gi_no, files: o.files ?? null, mokaRef: o.moka_ref ?? null, filmM: o.film_m ?? o.meter, handed: o.handed_at, createdBy: o.created_by, created: o.created_at, approved: o.approved_at, started: o.started_at, pay: byOrder.get(o.id) ?? [],
     }));
   }
   // Jadwal kapasitas memakai semua order (tanpa nama customer), agar Store Head melihat sisa slot yang benar.
@@ -72,7 +72,7 @@ stateRoutes.get('/', async (c) => {
   // Daftar customer tidak dikirim seluruhnya; layar mencarinya lewat /api/customers/search.
   if (has('input', 'pelanggan')) out.customerCount = (await db.prepare('SELECT COUNT(*) n FROM customers').first<{ n: number }>())!.n;
   if (has('stok', 'dashboard', 'cycle')) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
   }
   if (has('stok', 'cycle')) {
     // Semua roll yang masih ada, ditambah 100 roll habis terbaru.
