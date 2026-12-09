@@ -8,12 +8,12 @@ Login memakai kode pengguna. Password awal atau hasil reset wajib diganti saat l
 | Manager | Memantau dashboard, laporan, pembayaran, stok; tanpa tombol tindakan |
 | SPV SDP | Menyetujui atau menahan QC pagi, prioritas antrian, dapat menjalankan produksi dan QC |
 | CS | Input order (Sales Type B2B / Maklon atau Retail), Papan Kapasitas dan geser slot, Meja CS (revisi file, tagihan, tolak = loss sales), serah terima. Tidak mengonfirmasi lunas |
-| Store Head | Input order toko dan pantau Order Toko Saya; lunas dikonfirmasi FAT |
+| Store Head | Input order toko dan pantau Order Toko Saya; lunas dikonfirmasi CS |
 | CRM | Impor dan memantau daftar pelanggan B2B (tanpa verifikasi order) |
 | Operator | Cek file, QC pagi, produksi, QC hasil, kemas, mutasi stok |
 | QC | QC pagi, QC hasil, kemas |
 | Gudang | Stok, minimum dan pemakaian per meter, serah terima |
-| FAT | Memverifikasi pembayaran dan menekan Konfirmasi lunas, melihat laporan |
+| FAT | Memantau pembayaran dan nota Moka (boleh Konfirmasi lunas), melihat laporan |
 
 ## Urutan pertama kali dipakai
 1. Admin: buat akun, isi harga dan norma sublim di **Pengaturan**.
@@ -24,7 +24,7 @@ Login memakai kode pengguna. Password awal atau hasil reset wajib diganti saat l
 ## Pembayaran
 
 - Semua order (DTF dan Sublim, retail dan B2B) lunas dulu baru dicetak; tidak ada termin.
-- Alur: CS menotakan di Moka dan mengirim screenshot struk ke customer, customer membayar, FAT memverifikasi lalu menekan **Konfirmasi lunas** di menu Pembayaran, order masuk antrian cetak.
+- Alur: CS menotakan di Moka dan mengirim screenshot struk ke customer, customer mengirim bukti transfer, CS menekan **Konfirmasi lunas** di menu Payment (isi nomor nota Moka), order masuk antrian cetak, lalu operator klik mulai cetak.
 - Order belum lunas tetap memakai slot di Papan Kapasitas (garis putus) tetapi tidak bisa mulai cetak.
 
 ## Kapasitas produksi

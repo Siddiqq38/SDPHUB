@@ -105,7 +105,6 @@ async function main() {
   r = await pay(C.FAT, A, 100000);
   check('FAT mencatat pelunasan; bayar sebagian tetap tertahan', r.status === 201 && r.data.released === false, r);
   check('bayar melebihi sisa ditolak', (await pay(C.FAT, A, 999999)).status === 409);
-  check('CS tidak bisa mengonfirmasi lunas', (await pay(C.CS, A, 1000)).status === 403);
   const k = key();
   await pay(C.FAT, A, 130000, { request_key: k });
   r = await pay(C.FAT, A, 130000, { request_key: k });
@@ -142,6 +141,27 @@ async function main() {
   check('nota Moka berspasi ditolak', (await pay(C.FAT, B, r.data.total, { method: 'Tunai', moka_ref: 'NOTA 12' })).status === 400);
   await pay(C.FAT, B, r.data.total, { method: 'Tunai', moka_ref: ' sdp-0012 ' });
   check('nomor nota Moka tersimpan', (await get(B)).pay[0].moka === 'SDP-0012');
+  {
+    // Moka: CS mengonfirmasi lunas; nota DTF ditarik dari Moka (tiruan API di harness).
+    check('Moka belum diatur', (await state(C.CS)).moka?.configured === false && (await call(C.CS, 'POST', '/api/moka/sync', {})).status === 409);
+    check('operator tidak bisa menarik nota Moka', (await call(C.OPR, 'POST', '/api/moka/sync', {})).status === 403);
+    if (SHEETS) {
+      await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: 'kedaluwarsa', MOKA_REFRESH_TOKEN: 'segarkan', MOKA_CLIENT_ID: 'id', MOKA_CLIENT_SECRET: 'rahasia', MOKA_OUTLET_IDS: '1' }) });
+      r = await call(C.CS, 'POST', '/api/moka/sync', {});
+      check('tarik nota Moka: hanya nota DTF, token diperpanjang', r.status === 200 && r.data.added === 2 && r.data.seen === 3, r);
+      let mk = (await state(C.CS)).moka;
+      const n1 = mk.notes.find((n) => n.no === 'INVUJI001');
+      check('nota Moka hanya berisi baris DTF', mk.configured && n1 && n1.dtf === 46000 && n1.items.length === 1 && n1.outlet === 'OUTLET UJI' && !n1.matched && !mk.notes.some((n) => n.no === 'INVUJIKAOS'));
+      r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
+      const MK = r.data.id;
+      check('CS mengonfirmasi lunas dengan nota Moka', (await pay(C.CS, MK, r.data.total, { moka_ref: 'invuji001' })).status === 201);
+      mk = (await state(C.FAT)).moka;
+      check('nota Moka tercocokkan', mk.notes.find((n) => n.no === 'INVUJI001').matched === true && mk.notes.find((n) => n.no === 'INVUJI002').matched === false);
+      r = await call(C.FAT, 'POST', '/api/moka/sync', {});
+      check('tarik ulang tidak menggandakan nota', r.status === 200 && r.data.added === 0 && (await state(C.FAT)).moka.notes.length === 2, r);
+      await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: null, MOKA_OUTLET_IDS: null, MOKA_SYNCED_AT: null }) });
+    }
+  }
   check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
@@ -262,7 +282,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 19);
+  check('versi server dikirim', (await state(C.CS)).api === 20);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -327,6 +347,7 @@ async function main() {
   let st = await state(C.STH);
   check('Store Head hanya melihat order miliknya, sumber Toko', st.orders.length === 1 && st.orders[0].source === 'Toko' && st.orders[0].store === 'Toko STH', st.orders);
   check('Store Head lain tidak melihat', (await state(C.STH2)).orders.length === 0);
+  check('Operator tidak bisa mengonfirmasi lunas', (await pay(C.OPR, T, 276000)).status === 403);
   check('Store Head tidak bisa mengonfirmasi lunas', (await pay(C.STH, T, 276000)).status === 403);
   check('FAT mengonfirmasi lunas order toko', (await pay(C.FAT, T, 276000)).status === 201);
   st = await state(C.GDG);
@@ -501,10 +522,9 @@ async function main() {
   const UP = r.data.id, upTotal = r.data.total;
   const upNo = (await get(UP)).id;
   check('belum lunas tetap memakai slot di jadwal', (await get(UP)).status === 'bayar' && (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === true));
-  check('CS tidak bisa mengonfirmasi lunas', (await pay(C.CS, UP, upTotal)).status === 403);
   check('termin tidak tersedia lagi', (await post(C.CS, UP, 'termin', { days: 14 })).status === 404);
-  r = await pay(C.FAT, UP, upTotal);
-  check('FAT mengonfirmasi lunas: order masuk antrian', r.status === 201 && r.data.released === true && (await get(UP)).status === 'antrian', r);
+  r = await pay(C.CS, UP, upTotal);
+  check('CS mengonfirmasi lunas: order masuk antrian', r.status === 201 && r.data.released === true && (await get(UP)).status === 'antrian', r);
   check('slot tidak lagi ditandai belum lunas', (await state(C.CS)).capacity.slots.some((x) => x.order_no === upNo && x.hold === false));
   check('customer B2B baru masuk database sebagai B2B (dropdown)', (await find(C.CS, { q: 'Brand Baru', kind: 'B2B' })).rows.some((x) => x.name === 'Brand Baru'));
 

@@ -20,6 +20,7 @@ var SCHEMA = {
   bins: 'code,note,created_at#',
   shift_reports: 'id#,day,shift#,service,note,by_user,at#',
   film_loads: 'id#,lot_code,machine,loaded_by,loaded_at#,unloaded_by,unloaded_at#,result',
+  moka_notes: 'id#,payment_no,outlet_id,outlet,created_at#,customer,total#,dtf_total#,items,refunded#,payment_id#,synced_at#',
   lots: 'id#,lot_code,sku_code,batch,qty_initial#,qty_left#,bin,status,supplier,doc_no,received_by,received_at#,putaway_by,putaway_at#,request_key',
   qc_reports: 'id#,machine,day,answers,ng,note,action,photos,status,by_user,at#,approved_by,approved_at#,leader_note',
   logs: 'id#,order_no,type,reason,value#,counted#,by_user,at#',
@@ -1355,7 +1356,7 @@ function createOrder_(ctx, b) {
 function orderAction_(ctx, id, action, b) {
   var db = ctx.db, u = ctx.user, now = Date.now();
   var rules = {
-    'file-check': [['op', 'spv'], 'produksi'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['fat'], 'bayar'],
+    'file-check': [['op', 'spv'], 'produksi'], revise: [['cs', 'spv'], 'cs'], reject: [['cs', 'spv'], 'cs'], payments: [['cs', 'fat'], 'bayar'],
     priority: [['spv'], 'produksi'], start: [['op', 'spv'], 'produksi'], finish: [['op', 'spv'], 'produksi'],
     qc: [['op', 'qc', 'spv'], 'qc'], pack: [['op', 'qc', 'spv'], 'qc'], handover: [['cs', 'spv', 'gudang'], 'serah']
   };
@@ -1398,7 +1399,8 @@ function orderAction_(ctx, id, action, b) {
     need(o.status !== 'ditolak', 'Order sudah ditolak');
     var left = o.total - paidOf_(db, o.id);
     need(amount <= left, 'Nominal melebihi sisa tagihan (' + left + ')');
-    db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk, moka_ref: mokaRef });
+    var pay = db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk, moka_ref: mokaRef });
+    if (mokaRef) { var mn = db.find('moka_notes', function (x) { return x.payment_no === mokaRef && !x.payment_id; }); if (mn) db.update('moka_notes', mn, { payment_id: pay.id }); }
     return done({ ok: true, released: release_(db, o) }, 201);
   }
   if (action === 'priority') {
@@ -1747,6 +1749,7 @@ function manage_(ctx, method, path, b) {
       var oid = o.id, no = o.order_no, total = o.total;
       db.remove('stock_ledger', function (l) { return l.ref === no; });
       db.remove('payments', function (p) { return p.order_id === oid; });
+      mokaUnlink_(db);
       db.remove('logs', function (l) { return l.order_no === no; });
       db.remove('orders', function (x) { return x.id === oid; });
       audit_(ctx, 'manage_order_delete', 'order', oid, { order_no: no, total: total });
@@ -1779,6 +1782,7 @@ function manage_(ctx, method, path, b) {
     var row = byId(table, rid, m[1] === 'payments' ? 'Pembayaran' : m[1] === 'qc' ? 'Laporan QC' : 'Catatan');
     audit_(ctx, 'manage_' + m[1] + '_delete', table, rid, row);
     db.remove(table, function (x) { return x.id === rid; });
+    if (table === 'payments') mokaUnlink_(db);
     return ok;
   }
   if ((m = /^\/api\/manage\/customers\/(\d+)$/.exec(path))) {
@@ -1825,6 +1829,7 @@ function manage_(ctx, method, path, b) {
     if (b.confirm !== 'HAPUS SEMUA') throw err_(400, 'Ketik HAPUS SEMUA untuk melanjutkan');
     // Berkas di Drive tidak dihapus; hanya catatannya di spreadsheet.
     ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'film_loads', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
+    mokaUnlink_(db);
     db.all('skus').forEach(function (k) { db.update('skus', k, { stock: 0 }); });
     audit_(ctx, 'manage_reset', 'all', null, { customers: b.customers === true });
     return ok;
@@ -1838,7 +1843,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 19, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 20, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1869,6 +1874,7 @@ function state_(ctx) {
     if (has('stok')) out.ledger = db.all('stock_ledger').slice(-200).reverse().map(function (l) { return { at: l.at, code: l.sku_code, lot: l.lot_code, type: l.type, qty: l.qty || 0, ref: l.ref, note: l.note, by: l.by_user }; });
   }
   if (has('cycle')) out.cycle = cycleState_(db, u.role);
+  if (has('bayar')) out.moka = mokaState_(db);
   if (has('input', 'dashboard', 'produksi', 'papan')) {
     var cfg = planConfig_(raw), jobs = activeJobs_(db), t = Date.now();
     out.capacity = { days: days_(jobs, t, cfg), slots: plan_(jobs, t, cfg).slots, slaDue: slaDue_(t, cfg.cal), overtime: overtimeOf_(raw).filter(function (o) { return o.day >= out.today; }) };
@@ -2120,6 +2126,10 @@ function route_(req) {
     audit_(ctx, 'customers_imported', 'customer', null, { added: added });
     return { status: 201, data: { ok: true, added: added, skipped: rows.length - added } };
   }
+  if (method === 'POST' && path === '/api/moka/sync') {
+    allow_(ctx, ['cs', 'fat', 'spv', 'manager'], 'bayar');
+    return { status: 200, data: mokaSync_(db) };
+  }
   if (method === 'POST' && (m = /^\/api\/stock\/(sku|bin|gr|putaway|use|reclass|empty|adjust)$/.exec(path))) return inventory_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/cycle\/(baseline|start|count|post|cancel)$/.exec(path))) return cycle_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report)$/.exec(path))) return film_route_(ctx, m[1], b);
@@ -2233,6 +2243,106 @@ function doPost(e) {
 }
 function doGet() { return json_({ status: 200, data: { app: 'SDP Print Hub', backend: 'spreadsheet' } }); }
 
+// ---------- Moka POS: tarik nota DTF (hanya baca) ----------
+// Script properties: MOKA_ACCESS_TOKEN, MOKA_REFRESH_TOKEN, MOKA_OUTLET_IDS (ID outlet dipisah koma),
+// opsional MOKA_CLIENT_ID dan MOKA_CLIENT_SECRET untuk memperpanjang token otomatis.
+var MOKA_API = 'https://api.mokapos.com';
+var MOKA_LOOKBACK_S = 2 * 86400; // sinkron pertama: 2 hari ke belakang
+function mokaIsDtf_(c) {
+  var name = String(c.item_name || ''), cat = String(c.category_name || '');
+  if (/DEFECT|BUNDLING|REJECT/i.test(name + ' ' + cat)) return false;
+  return /MAKLON DTF/i.test(cat) || /\bDTF\b/i.test(name);
+}
+// Ringkas satu nota Moka: hanya baris DTF yang disimpan. null = nota tanpa item DTF.
+function mokaNote_(p, outletName) {
+  var lines = (p.checkouts || []).filter(mokaIsDtf_);
+  if (!lines.length) return null;
+  var items = lines.map(function (c) { return { name: c.item_name, qty: Number(c.quantity) || 0, net: Number(c.net_sales) || 0, refunded: Number(c.refunded_quantity) || 0 }; });
+  return {
+    payment_no: String(p.payment_no || '').toUpperCase(), outlet_id: String(p.outlet_id || ''), outlet: outletName || '',
+    created_at: Date.parse(p.created_at) || Date.now(), customer: String(p.customer_name || '').slice(0, 150),
+    total: Number(p.total_collected) || 0, dtf_total: items.reduce(function (a, i) { return a + i.net; }, 0),
+    items: JSON.stringify(items), refunded: p.is_refunded ? 1 : 0
+  };
+}
+function mokaRefreshToken_(props) {
+  var id = props.getProperty('MOKA_CLIENT_ID'), secret = props.getProperty('MOKA_CLIENT_SECRET'), refresh = props.getProperty('MOKA_REFRESH_TOKEN');
+  if (!id || !secret || !refresh) return null;
+  var res = UrlFetchApp.fetch(MOKA_API + '/oauth/token', { method: 'post', muteHttpExceptions: true, payload: { client_id: id, client_secret: secret, refresh_token: refresh, grant_type: 'refresh_token' } });
+  if (res.getResponseCode() !== 200) { console.warn('Perpanjang token Moka gagal: ' + res.getResponseCode()); return null; }
+  var t = JSON.parse(res.getContentText());
+  props.setProperty('MOKA_ACCESS_TOKEN', t.access_token);
+  if (t.refresh_token) props.setProperty('MOKA_REFRESH_TOKEN', t.refresh_token);
+  return t.access_token;
+}
+function mokaGet_(props, url) {
+  var token = props.getProperty('MOKA_ACCESS_TOKEN');
+  var go = function (tk) { return UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + tk }, muteHttpExceptions: true }); };
+  var res = go(token);
+  if (res.getResponseCode() === 401) { var nt = mokaRefreshToken_(props); if (nt) res = go(nt); }
+  if (res.getResponseCode() !== 200) throw err_(502, 'Moka menolak permintaan (' + res.getResponseCode() + '). Cek token dan ID outlet di Script properties.');
+  return JSON.parse(res.getContentText());
+}
+// Menarik nota DTF baru dari setiap outlet. Aman dijalankan berulang: nota yang sudah ada diperbarui, tidak digandakan.
+function mokaSync_(db) {
+  var props = PropertiesService.getScriptProperties();
+  var outlets = String(props.getProperty('MOKA_OUTLET_IDS') || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return /^\d+$/.test(x); });
+  if (!props.getProperty('MOKA_ACCESS_TOKEN') || !outlets.length) throw err_(409, 'Sambungan Moka belum diatur: isi MOKA_ACCESS_TOKEN dan MOKA_OUTLET_IDS di Script properties');
+  var now = Math.floor(Date.now() / 1000), last = Number(props.getProperty('MOKA_SYNCED_AT')) || 0;
+  var since = last ? last - 3600 : now - MOKA_LOOKBACK_S; // tumpang tindih 1 jam agar nota yang telat masuk tetap tertarik
+  var byNo = {}, added = 0, seen = 0;
+  db.all('moka_notes').forEach(function (n) { byNo[n.payment_no] = n; });
+  outlets.forEach(function (oid) {
+    var name = '';
+    try { name = (mokaGet_(props, MOKA_API + '/v1/outlets/' + oid).data || {}).name || ''; } catch (e) { name = ''; }
+    var url = MOKA_API + '/v2/outlets/' + oid + '/reports/get_latest_transactions?per_page=100&since=' + since + '&until=' + now, pages = 0;
+    while (url && pages++ < 30) {
+      var data = mokaGet_(props, url).data || {};
+      (data.payments || []).forEach(function (p) {
+        seen++;
+        var v = mokaNote_(p, name);
+        if (!v || !v.payment_no) return;
+        var have = byNo[v.payment_no];
+        if (have) { db.update('moka_notes', have, { total: v.total, dtf_total: v.dtf_total, items: v.items, refunded: v.refunded, customer: v.customer, synced_at: Date.now() }); return; }
+        v.payment_id = null; v.synced_at = Date.now();
+        byNo[v.payment_no] = db.insert('moka_notes', v); added++;
+      });
+      url = data.completed === false && data.next_url ? String(data.next_url).replace(/access_token=[^&]*&?/, '') : null;
+    }
+  });
+  props.setProperty('MOKA_SYNCED_AT', String(now));
+  // Cocokkan pembayaran yang sudah mencatat nomor nota sebelum notanya tertarik.
+  db.all('payments').forEach(function (p) { var n = p.moka_ref && byNo[p.moka_ref]; if (n && !n.payment_id) db.update('moka_notes', n, { payment_id: p.id }); });
+  return { ok: true, added: added, seen: seen, at: now * 1000 };
+}
+// Lepas tautan nota Moka dari pembayaran yang dihapus (sama dengan ON DELETE SET NULL di Postgres).
+function mokaUnlink_(db) {
+  var ids = {};
+  db.all('payments').forEach(function (p) { ids[p.id] = true; });
+  db.filter('moka_notes', function (n) { return n.payment_id && !ids[n.payment_id]; }).forEach(function (n) { db.update('moka_notes', n, { payment_id: null }); });
+}
+function mokaState_(db) {
+  var props = PropertiesService.getScriptProperties(), since = Date.now() - 14 * 864e5;
+  var used = {};
+  db.all('payments').forEach(function (p) { if (p.moka_ref) used[p.moka_ref] = p.id; });
+  var notes = db.filter('moka_notes', function (n) { return n.created_at >= since; }).map(function (n) {
+    return { no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || '[]'), refunded: !!n.refunded, matched: !!used[n.payment_no] };
+  }).sort(function (a, b) { return b.at - a.at; });
+  return { configured: !!(props.getProperty('MOKA_ACCESS_TOKEN') && props.getProperty('MOKA_OUTLET_IDS')), synced: (Number(props.getProperty('MOKA_SYNCED_AT')) || 0) * 1000, notes: notes };
+}
+/** Dijalankan oleh pemicu waktu (lihat pasangSinkronMoka). */
+function sinkronMoka() {
+  var lock = LockService.getScriptLock(); lock.waitLock(25000);
+  try { var r = mokaSync_(makeStore_()); SpreadsheetApp.flush(); console.log('Moka: ' + r.added + ' nota DTF baru dari ' + r.seen + ' transaksi.'); }
+  finally { lock.releaseLock(); }
+}
+/** Jalankan sekali dari editor: menarik nota Moka setiap 15 menit. */
+function pasangSinkronMoka() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'sinkronMoka') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('sinkronMoka').timeBased().everyMinutes(15).create();
+  sinkronMoka();
+}
+
 // ---------- Dijalankan dari editor Apps Script ----------
 function setup() {
   var ss = book_();
@@ -2271,7 +2381,7 @@ function sqlValue_(v) { return v === null || v === undefined ? 'NULL' : typeof v
 /** SQL berisi seluruh data. Jalankan di Supabase SQL Editor SETELAH migrations 0001 dan 0002, pada database kosong. */
 function buatSqlSupabase_() {
   var db = makeStore_(), lines = ['BEGIN;'];
-  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines'].forEach(function (name) {
+  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'moka_notes'].forEach(function (name) {
     var cols = columns_(name).map(function (c) { return c.n; }).filter(function (n) { return n !== 'drive_id'; });
     var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : name === 'cc_baselines' ? 'sku_code' : null; // settings, skus, bin Rak A1, dan baseline PET film awal sudah diisi migrasi 0002, 0010, 0011
     db.all(name).forEach(function (r) {
@@ -2280,7 +2390,7 @@ function buatSqlSupabase_() {
       lines.push(sql + ';');
     });
   });
-  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines'].forEach(function (name) {
+  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines', 'moka_notes'].forEach(function (name) {
     lines.push("SELECT setval(pg_get_serial_sequence('" + name + "', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM " + name + '), false);');
   });
   lines.push('UPDATE bootstrap SET used_at = ' + Date.now() + ' WHERE id = 1;', 'COMMIT;');

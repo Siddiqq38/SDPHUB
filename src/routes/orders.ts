@@ -163,9 +163,9 @@ orderRoutes.post('/:id/reject', async (c) => {
   }));
 });
 
-// ---- Pembayaran: hanya FAT yang memverifikasi dan mengonfirmasi lunas ----
+// ---- Pembayaran: CS (atau FAT) mengonfirmasi lunas setelah bukti transfer diterima ----
 orderRoutes.post('/:id/payments', async (c) => {
-  await allow(c, ['fat'], 'bayar');
+  await allow(c, ['cs', 'fat'], 'bayar');
   const b = await readJson(c);
   const amount = reqNum(b, 'amount', 0);
   if (!Number.isInteger(amount)) throw bad('Nominal rupiah harus bilangan bulat');
@@ -179,6 +179,7 @@ orderRoutes.post('/:id/payments', async (c) => {
     const left = o.total - (await paidOf(db, o.id));
     if (amount > left) throw conflict(`Nominal melebihi sisa tagihan (${left})`);
     await db.prepare('INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?,?,?,?,?,?)').bind(o.id, amount, method, c.get('user').code, now(), requestKey, mokaRef || null).run();
+    if (mokaRef) await db.prepare('UPDATE moka_notes SET payment_id = (SELECT MAX(id) FROM payments WHERE request_key = ?) WHERE payment_no = ? AND payment_id IS NULL').bind(requestKey, mokaRef).run();
     const released = await release(db, o.id);
     await audit(db, c.get('user').id, 'payment_recorded', 'order', o.id, { amount });
     return { ok: true, released };

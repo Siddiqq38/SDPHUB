@@ -4,6 +4,7 @@ import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
 import { cycleState } from './cycle.ts';
+import { mokaState } from './moka.ts';
 import { filmState } from './film.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
@@ -22,7 +23,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 19, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 20, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -83,6 +84,7 @@ stateRoutes.get('/', async (c) => {
     if (has('stok')) out.ledger = (await db.prepare('SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200').all()).results;
   }
   if (has('cycle')) out.cycle = await cycleState(db, u.role);
+  if (has('bayar')) out.moka = await mokaState(db);
   if (has('input', 'produksi', 'stok', 'dashboard')) {
     const plan = await materialPlan(db);
     out.materials = { needs: plan.needs, booked: plan.booked };
