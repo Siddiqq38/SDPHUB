@@ -56,6 +56,7 @@ function eye(input){const btn=h('button',{type:'button','aria-label':'Tampilkan 
 let me=null,S=null,PUB=null;
 // Backend: kosong = server Vercel + Supabase; berisi URL Apps Script = Google Spreadsheet (sementara).
 const SHEETS=(window.SDP_CONFIG&&window.SDP_CONFIG.sheetsUrl)||'';
+const API_LATEST=20; // versi kontrak server terbaru (apps-script/Code.gs dan src/routes/state.ts)
 const SHEETS_MAX=8*1024*1024,BIG_MAX=50*1024*1024,PART=3*1024*1024; // berkas desain hingga 50 MB dikirim per potongan 3 MB
 let token='';try{token=sessionStorage.getItem('sdp-token')||'';}catch(e){}
 const setToken=t=>{token=t;try{t?sessionStorage.setItem('sdp-token',t):sessionStorage.removeItem('sdp-token');}catch(e){}};
@@ -421,7 +422,7 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
   h('div',{},h('h3',{style:'margin:4px 0 8px'},'Rincian'),detail,h('div',{class:'totalrow'},h('span',{},'Total'),sum)),
   lab('Pilih berkas (opsional, maks '+(SHEETS&&!(S.api>=14)?8:50)+' MB)',up),lab('Nama file',file),fileHint,
   h('div',{class:'row2'},lab('Tanggal deadline',dl),S.api>=2?lab('Jam deadline (24 jam, WITA)',dlh):null),lab('Catatan',note),
-  h('p',{class:'small muted',style:'margin:0'},'Semua order wajib lunas sebelum dicetak. Setelah customer membayar, FAT memverifikasi dan menekan Konfirmasi lunas di menu Payment.'),
+  h('p',{class:'small muted',style:'margin:0'},'Semua order wajib lunas sebelum dicetak. Setelah customer mengirim bukti transfer, CS menekan Konfirmasi lunas di menu Payment.'),
   h('div',{},h('button',{class:'pri',onclick:send},'Simpan dan kirim ke Operator')))),
  hasCap()?card(h('div',{style:'display:flex;align-items:center;justify-content:space-between;gap:12px'},h('h2',{style:'margin:0'},'Cek kapasitas'),capBtn),capBody):null];};
 
@@ -550,7 +551,7 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
  const queued=m=>queueOf(m).filter(o=>o.created>=from),dtf=queued('dtf'),sub=queued('subp').concat(queued('cal')),est=estimates();
  const rows=dtf.concat(sub).filter(o=>dashSvc==='all'||o.service===dashSvc);
  const flow=(svc,title)=>{const list=orders.filter(o=>o.service===svc),c=(...st)=>list.filter(o=>st.includes(o.status)).length,run=m=>list.filter(o=>o.stage===m&&['antrian','produksi','curing'].includes(o.status)).length;
-  const steps=[['Pelunasan','Menunggu pembayaran dikonfirmasi FAT.',c('cek','revisi','bayar'),['bayar','cs']],
+  const steps=[['Pelunasan','Menunggu CS mengonfirmasi lunas.',c('cek','revisi','bayar'),['bayar','cs']],
    ...(svc==='dtf'?[['Cetak','Antrian dan cetak film.',run('dtf'),['produksi']]]:[['Print','Antrian dan cetak kertas sublim.',run('subp'),['produksi']],['Press','Antrian dan press ke kain.',run('cal'),['produksi']]]),
    ['QC dan kemas','Pemeriksaan hasil dan pengemasan.',c('qc','packing'),['qc']],['Siap kirim','Siap diserahkan ke pelanggan.',c('siap'),['serah','toko']]];
   return card(h('div',{class:'row'},h('h2',{},title),svcTag(svc)),h('ol',{class:'flow'},steps.map(([t,d,count,pages],i)=>{const go=openTo(pages,svc);return h('li',{},h(go?'a':'div',{class:'step',...go},h('span',{class:'no'},i+1),h('span',{class:'tx'},h('b',{},t),h('span',{class:'small muted'},d)),h('span',{class:'cnt'+(count?' on':'')},count)));})));};
@@ -744,7 +745,7 @@ V.cs=()=>{const list=S.orders.filter(o=>['cek','revisi','bayar'].includes(o.stat
  let body;
  if(o.status==='cek')body=h('span',{class:'tag warn'},'Menunggu Operator memeriksa file');
  else if(o.status==='revisi')body=[h('button',{onclick:()=>copy('Halo '+o.customer+', file order '+o.id+' belum layak cetak: '+o.issue+'. Mohon kirim file revisi.','Pesan revisi disalin.')},'Salin permintaan revisi'),next,nextUp,h('button',{class:'pri',onclick:ev=>act(ev,async()=>{if(!next.value.trim()&&!nextUp.files.length)throw new Error('Isi atau unggah file revisi dari customer.');const key=nextUp.files.length?await upload('artwork',nextUp.files[0]):undefined;return api('POST',`/api/orders/${o.dbId}/revise`,{file_ref:next.value.trim()||nextUp.files[0].name,file_key:key});},'File revisi dikirim ke Operator.')},'Kirim ulang ke Operator')];
- else body=[h('button',{onclick:()=>copy(billText(o),'Pesan tagihan disalin.')},'Salin pesan tagihan'),h('span',{class:'tag warn'},'Menunggu verifikasi dan konfirmasi lunas FAT')];
+ else body=[h('button',{onclick:()=>copy(billText(o),'Pesan tagihan disalin.')},'Salin pesan tagihan'),h('span',{class:'tag warn'},'Menunggu konfirmasi lunas')];
  return card(h('div',{class:'row'},h('h3',{},o.id+' · '+o.customer),svcTag(o.service),typeTag(o.type),stTag(o),payTag(o)),h('p',{},itemsText(o),h('br'),'Sumber '+o.source+' · '+o.wa+' · File: ',fileView(o),h('br'),num(meterOf(o))+' m · Total '+money(o.total)+(o.deadline?' · Deadline '+dlText(o.deadline):'')+(o.note?' · '+o.note:''),' ',lateTag(o),' ',holdTag(o)),resiBox(o),o.status==='revisi'?h('p',{class:'small',style:'color:var(--bad)'},'Catatan Operator: '+o.issue):null,acting?h('div',{class:'row'},body,why,reject):null);}):card(h('p',{},'Tidak ada order yang menunggu CS.'))];};
 
 V.cekfile=()=>{const list=S.orders.filter(o=>o.status==='cek'),acting=is('op','spv');
@@ -756,7 +757,7 @@ const qcToday=m=>S.qcReports.filter(r=>r.machine===m&&r.day===S.today).pop();
 const qcTag=m=>{const[t,c]=QC_STATE[qcToday(m)?.status]||['QC pagi belum diisi','warn'];return h('span',{class:'tag '+c},t);};
 
 let prodSvc='all';
-V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi FAT) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?filmPanel():null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
+V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi CS) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?filmPanel():null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
  const post=(o,path,body,msg)=>ev=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/${path}`,body?body():{}),msg);
  const action=o=>{if(o.status==='antrian')return[run?h('button',{class:'pri',onclick:post(o,'start',null,m==='cal'?'Press dimulai.':'Cetak dimulai. Pastikan setting RIP: mirror'+(m==='dtf'?' dan white underbase.':'.'))},m==='cal'?'Mulai press':'Mulai cetak'):null,lead?h('button',{onclick:post(o,'priority',()=>({on:!o.priority}),o.priority?'Prioritas dilepas.':'Order diprioritaskan.')},o.priority?'Lepas prioritas':'Prioritaskan'):null];
   if(!run)return null;
@@ -822,15 +823,23 @@ V.qc=()=>{const wait=S.orders.filter(o=>o.status==='qc'),pack=S.orders.filter(o=
 V.serah=()=>[h('h1',{},'Goods Issue'),h('p',{class:'muted'},'Setiap serah terima mendapat nomor Goods Issue (GI-TanggalUrut) yang bisa dicetak atau disimpan sebagai PDF.'),card(table([['Order',o=>o.id+' · '+o.customer],['Rincian',detailText],['Ambil di',o=>o.store==='-'?'Workshop SDP':o.store],['Layanan',o=>svcTag(o.service)],['Bayar',payTag],['Penerima',o=>{if(!is('cs','spv','gudang'))return'-';const n=h('input',{placeholder:'Nama penerima','aria-label':'Nama penerima'});return h('div',{class:'row'},n,h('button',{class:'pri',onclick:ev=>{if(!n.value.trim())return toast('Isi nama penerima.');act(ev,()=>api('POST',`/api/orders/${o.dbId}/handover`,{receiver:n.value}),r=>'Diserahkan. Nomor Goods Issue '+r.gi_no+'.');}},'Serahkan'));}]],S.orders.filter(o=>o.status==='siap'),'Belum ada hasil siap diambil')),
  card(h('h2',{},'Riwayat Goods Issue'),table([['No. Goods Issue',o=>o.giNo||'-'],['Order',o=>o.id+' · '+o.customer],['Rincian',detailText],['Penerima',o=>o.receiver||'-'],['Waktu',o=>o.handed?dt(o.handed):'-'],['Cetak',o=>o.giNo?h('button',{onclick:()=>printGI(o)},icon('file'),'Cetak PDF'):'']],S.orders.filter(o=>o.status==='selesai').sort((a,b)=>(b.handed||0)-(a.handed||0)).slice(0,100),'Belum ada serah terima'))];
 
-V.bayar=()=>{const record=is('fat'),open=live().filter(o=>paidOf(o)<o.total);
+V.bayar=()=>{const record=is('fat')||(is('cs')&&S.api>=20),open=live().filter(o=>paidOf(o)<o.total);
  const met=sel('Metode pembayaran',['Transfer','QRIS','Tunai'].map(x=>[x,x]),{style:'width:auto'});
- const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid()}),r=>r.released?'Lunas dikonfirmasi. Order masuk antrian cetak.':'Lunas dikonfirmasi. Order menunggu Operator memeriksa file.');
+ const mk=S.api>=19,mn=S.moka,refs={},refIn=o=>refs[o.dbId]||(refs[o.dbId]=h('input',{placeholder:'No. nota Moka','aria-label':'Nomor nota Moka order '+o.id,maxlength:40,style:'width:11em',list:mn?'moka-notes':null}));
+ const freeNotes=(mn?.notes||[]).filter(n=>!n.matched&&!n.refunded),mokaList=mn?h('datalist',{id:'moka-notes'},freeNotes.map(n=>h('option',{value:n.no},[n.customer,money(n.dtf),n.items.map(i=>i.name+' x'+i.qty).join(', ')].filter(Boolean).join(' · ')))):null;
+ const unpaid=S.orders.flatMap(o=>o.pay.filter(p=>!p.moka&&p.at>=Date.now()-14*864e5).map(p=>({o,p})));
+ const mokaCard=()=>!mn?null:card(h('div',{class:'row'},h('h2',{},'Nota DTF dari Moka'),mn.configured&&record?h('button',{onclick:ev=>act(ev,()=>api('POST','/api/moka/sync',{}),r=>r.added?r.added+' nota DTF baru ditarik dari Moka.':'Tidak ada nota DTF baru.')},'Tarik nota Moka sekarang'):null),
+  mn.configured?h('p',{class:'small muted'},'Ditarik otomatis tiap 15 menit'+(mn.synced?', terakhir '+dt(mn.synced):'')+'. Saat Konfirmasi lunas, pilih nomor nota di kolom No. nota Moka.'):h('p',{class:'small muted'},'Sambungan Moka belum diatur. Isi MOKA_ACCESS_TOKEN dan MOKA_OUTLET_IDS di Script properties Apps Script, lalu jalankan pasangSinkronMoka().'),
+  h('h3',{},'Belum dicocokkan dengan order ('+freeNotes.length+')'),table([['No. nota',n=>n.no],['Waktu',n=>dt(n.at)],['Outlet',n=>n.outlet||'-'],['Customer',n=>n.customer||'-'],['Item DTF',n=>n.items.map(i=>i.name+' x'+i.qty).join(', ')],['Nominal DTF',n=>money(n.dtf)]],freeNotes,'Semua nota DTF sudah dicocokkan'),
+  h('h3',{class:'mt'},'Lunas tanpa nota Moka, 14 hari terakhir ('+unpaid.length+')'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id+' · '+x.o.customer],['Nominal',x=>money(x.p.amount)],['Dikonfirmasi oleh',x=>x.p.by]],unpaid.sort((a,b)=>b.p.at-a.p.at),'Semua pembayaran sudah punya nota Moka'));
+ const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid(),moka_ref:mk?refIn(o).value.trim()||undefined:undefined}),r=>r.released?'Lunas dikonfirmasi. Order masuk antrian cetak.':'Lunas dikonfirmasi. Order menunggu Operator memeriksa file.');
  const all=S.orders.flatMap(o=>o.pay.map(p=>({o,p}))).sort((a,b)=>b.p.at-a.p.at).slice(0,100);
- return[h('h1',{},'Payment'),h('p',{class:'muted'},'Alur: CS menotakan di Moka dan mengirim struk ke customer, customer membayar, FAT memverifikasi lalu menekan Konfirmasi lunas, baru order boleh dicetak. Berlaku untuk semua order: DTF dan Sublim, retail maupun B2B.'),
- card(h('div',{class:'row'},h('h2',{},'Menunggu verifikasi pembayaran'),record?h('span',{class:'row'},h('span',{class:'muted small'},'Metode:'),met):null),record?null:h('p',{class:'small muted'},'Konfirmasi lunas hanya dilakukan oleh FAT.'),
-  table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Sudah dibayar',o=>money(paidOf(o))],['Status order',stTag],['Aksi',o=>record?h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Konfirmasi lunas'):h('span',{class:'tag warn'},'Menunggu FAT')]],open.slice().reverse(),'Tidak ada order yang menunggu pembayaran')),
+ return[h('h1',{},'Payment'),h('p',{class:'muted'},'Alur: CS menotakan di Moka dan mengirim foto struk ke customer, customer mengirim bukti transfer, CS menekan Konfirmasi lunas, lalu operator mulai cetak. Berlaku untuk semua order: DTF dan Sublim, retail maupun B2B.'+(S.api>=19?' Isi nomor nota Moka agar pembayaran bisa dicocokkan dengan laporan penjualan Moka.':'')),
+ card(h('div',{class:'row'},h('h2',{},'Menunggu konfirmasi lunas'),record?h('span',{class:'row'},h('span',{class:'muted small'},'Metode:'),met):null),record?null:h('p',{class:'small muted'},'Konfirmasi lunas dilakukan oleh CS atau FAT.'),
+  table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Sudah dibayar',o=>money(paidOf(o))],['Status order',stTag],['Aksi',o=>record?h('div',{class:'row'},mk?refIn(o):null,h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Konfirmasi lunas')):h('span',{class:'tag warn'},'Menunggu konfirmasi')]],open.slice().reverse(),'Tidak ada order yang menunggu pembayaran')),
+ mokaCard(),mokaList,
  card(h('h2',{},'Status per order'),table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Dibayar',o=>money(paidOf(o))],['Sisa',o=>money(o.total-paidOf(o))],['Status',payTag],['Resi',o=>h('button',{onclick:()=>copy(resiText(o),'Pesan resi disalin.')},'Salin resi '+o.track)]],live().slice().reverse())),
- card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],['Dikonfirmasi oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
+ card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],...(mk?[['Nota Moka',x=>x.p.moka||'-']]:[]),['Dikonfirmasi oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
 
 // ---------- Papan kapasitas: kotak per hari, usulan geser, dan catatan untuk SPV ----------
 let papanM='dtf';
@@ -1144,7 +1153,7 @@ function render(){
  document.getElementById('menu').replaceChildren(...GROUPS.flatMap(([title,keys])=>{const ks=keys.filter(k=>ok.includes(k));return ks.length?[h('span',{class:'grp'},title),...ks.map(k=>h('a',{href:'#'+k,'aria-current':k===p?'page':null},icon(PAGE_ICON[k]),PAGES[k]))]:[];}));
  if(p!==shownPage){shownPage=p;const nav=document.getElementById('menu'),on=nav.querySelector('[aria-current]');if(on){const n=nav.getBoundingClientRect(),r=on.getBoundingClientRect();if(r.top<n.top||r.bottom>n.bottom)nav.scrollTop+=r.top-n.top-n.height/2;if(r.left<n.left||r.right>n.right)nav.scrollLeft+=r.left-n.left-12;}}
  try{const made=S&&(p==='cs'||p==='toko')&&S.orders.find(o=>o.dbId===newOrder);
-  const top=[S&&!(S.api>=14)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui. '),'Tempel Code.gs terbaru di Apps Script lalu deploy versi baru. Sebelum itu fitur terbaru (satu langkah selesai cetak, nomor Goods Issue, unggah berkas hingga 50 MB) belum aktif.'):null,
+  const top=[S&&SHEETS&&!(S.api>=API_LATEST)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui (versi '+(S.api||'?')+', terbaru '+API_LATEST+'). '),'Tempel Code.gs terbaru di Apps Script, jalankan setup(), lalu Deploy > Manage deployments > Edit > New version. Sebelum itu sebagian fitur terbaru belum aktif.'):null,
    made?h('div',{class:'card notice ok'},h('div',{class:'row'},h('h2',{},'Order '+made.id+' tersimpan'),h('button',{onclick:()=>{newOrder=null;render();}},'Tutup')),h('p',{},'Kirim nomor resi ini ke customer untuk melacak order.'),resiBox(made)):null];
   document.getElementById('view').replaceChildren(...[top,V[p]()].flat(Infinity).filter(Boolean));}
  catch(e){console.error(e);document.getElementById('view').replaceChildren(card(h('p',{},'Halaman gagal ditampilkan: '+e.message)));}

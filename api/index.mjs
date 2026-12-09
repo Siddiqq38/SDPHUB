@@ -2726,12 +2726,12 @@ ${cause.stack}`;
         else this.url.searchParams.append(column, `ov.{${value.join(",")}}`);
         return this;
       }
-      textSearch(column, query, { config, type } = {}) {
+      textSearch(column, query, { config: config2, type } = {}) {
         let typePart = "";
         if (type === "plain") typePart = "pl";
         else if (type === "phrase") typePart = "ph";
         else if (type === "websearch") typePart = "w";
-        const configPart = config === void 0 ? "" : `(${config})`;
+        const configPart = config2 === void 0 ? "" : `(${config2})`;
         this.url.searchParams.append(column, `${typePart}fts${configPart}.${query}`);
         return this;
       }
@@ -8328,7 +8328,7 @@ var require_RealtimeChannel = __commonJS({
           const postgres_changes = (_b = (_a = this.bindings.postgres_changes) === null || _a === void 0 ? void 0 : _a.map((r) => r.filter)) !== null && _b !== void 0 ? _b : [];
           const presence_enabled = !!this.bindings[REALTIME_LISTEN_TYPES.PRESENCE] && this.bindings[REALTIME_LISTEN_TYPES.PRESENCE].length > 0 || ((_c = this.params.config.presence) === null || _c === void 0 ? void 0 : _c.enabled) === true;
           const accessTokenPayload = {};
-          const config = Object.assign({ broadcast, presence: Object.assign(Object.assign({}, presence), { enabled: presence_enabled }), postgres_changes, private: isPrivate }, postgres_changes_options ? { postgres_changes_options } : {});
+          const config2 = Object.assign({ broadcast, presence: Object.assign(Object.assign({}, presence), { enabled: presence_enabled }), postgres_changes, private: isPrivate }, postgres_changes_options ? { postgres_changes_options } : {});
           if (this.socket.accessTokenValue) {
             accessTokenPayload.access_token = this.socket.accessTokenValue;
           }
@@ -8336,7 +8336,7 @@ var require_RealtimeChannel = __commonJS({
             callback === null || callback === void 0 ? void 0 : callback(REALTIME_SUBSCRIBE_STATES.CHANNEL_ERROR, (0, normalizeChannelError_1.normalizeChannelError)(reason));
           });
           this._onClose(() => callback === null || callback === void 0 ? void 0 : callback(REALTIME_SUBSCRIBE_STATES.CLOSED));
-          this.updateJoinPayload(Object.assign({ config }, accessTokenPayload));
+          this.updateJoinPayload(Object.assign({ config: config2 }, accessTokenPayload));
           this._updateFilterMessage();
           const joinTimeout = (postgres_changes_options === null || postgres_changes_options === void 0 ? void 0 : postgres_changes_options.wait) && postgres_changes.length > 0 ? Math.max(timeout, ((_d = postgres_changes_options.timeout) !== null && _d !== void 0 ? _d : constants_1.DEFAULT_POSTGRES_CHANGES_WAIT_TIMEOUT) + constants_1.POSTGRES_CHANGES_WAIT_ERROR_GRACE) : timeout;
           this.channelAdapter.subscribe(joinTimeout).receive("ok", async ({ postgres_changes: postgres_changes2 }) => {
@@ -24439,25 +24439,25 @@ var require_utils = __commonJS({
       if (isBCYear) ret += " BC";
       return ret;
     }
-    function normalizeQueryConfig(config, values, callback) {
-      config = typeof config === "string" ? { text: config } : cloneQueryConfig(config);
+    function normalizeQueryConfig(config2, values, callback) {
+      config2 = typeof config2 === "string" ? { text: config2 } : cloneQueryConfig(config2);
       if (values) {
         if (typeof values === "function") {
-          config.callback = values;
+          config2.callback = values;
         } else {
-          config.values = values;
+          config2.values = values;
         }
       }
       if (callback) {
-        config.callback = callback;
+        config2.callback = callback;
       }
-      return config;
+      return config2;
     }
-    function cloneQueryConfig(config) {
-      if (config == null) {
-        return config;
+    function cloneQueryConfig(config2) {
+      if (config2 == null) {
+        return config2;
       }
-      return Object.defineProperties(Object.create(Object.getPrototypeOf(config)), Object.getOwnPropertyDescriptors(config));
+      return Object.defineProperties(Object.create(Object.getPrototypeOf(config2)), Object.getOwnPropertyDescriptors(config2));
     }
     var escapeIdentifier2 = function(str) {
       return '"' + str.replace(/"/g, '""') + '"';
@@ -24889,10 +24889,10 @@ var require_pg_connection_string = __commonJS({
     "use strict";
     function parse2(str, options = {}) {
       if (str.charAt(0) === "/") {
-        const config2 = str.split(" ");
-        return { host: config2[0], database: config2[1] };
+        const config3 = str.split(" ");
+        return { host: config3[0], database: config3[1] };
       }
-      const config = /* @__PURE__ */ Object.create(null);
+      const config2 = /* @__PURE__ */ Object.create(null);
       let result;
       let dummyHost = false;
       if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(str)) {
@@ -24910,78 +24910,78 @@ var require_pg_connection_string = __commonJS({
         throw err;
       }
       for (const entry2 of result.searchParams.entries()) {
-        config[entry2[0]] = entry2[1];
+        config2[entry2[0]] = entry2[1];
       }
-      config.user = config.user || decodeURIComponent(result.username);
-      config.password = config.password || decodeURIComponent(result.password);
+      config2.user = config2.user || decodeURIComponent(result.username);
+      config2.password = config2.password || decodeURIComponent(result.password);
       if (result.protocol == "socket:") {
-        config.host = decodeURI(result.pathname);
-        config.database = result.searchParams.get("db");
-        config.client_encoding = result.searchParams.get("encoding");
-        return config;
+        config2.host = decodeURI(result.pathname);
+        config2.database = result.searchParams.get("db");
+        config2.client_encoding = result.searchParams.get("encoding");
+        return config2;
       }
       const hostname = (dummyHost ? "" : result.hostname).replace(/^\[(.+)\]$/, "$1");
-      if (!config.host) {
-        config.host = decodeURIComponent(hostname);
+      if (!config2.host) {
+        config2.host = decodeURIComponent(hostname);
       } else if (hostname && /^%2f/i.test(hostname)) {
         result.pathname = hostname + result.pathname;
       }
-      if (!config.port) {
-        config.port = result.port;
+      if (!config2.port) {
+        config2.port = result.port;
       }
       const pathname = result.pathname.slice(1) || null;
-      config.database = pathname ? decodeURI(pathname) : null;
-      if (config.ssl === "true" || config.ssl === "1") {
-        config.ssl = true;
+      config2.database = pathname ? decodeURI(pathname) : null;
+      if (config2.ssl === "true" || config2.ssl === "1") {
+        config2.ssl = true;
       }
-      if (config.ssl === "0") {
-        config.ssl = false;
+      if (config2.ssl === "0") {
+        config2.ssl = false;
       }
-      if (config.sslcert || config.sslkey || config.sslrootcert || config.sslmode) {
-        config.ssl = {};
+      if (config2.sslcert || config2.sslkey || config2.sslrootcert || config2.sslmode) {
+        config2.ssl = {};
       }
-      if (config.sslnegotiation === "direct" && config.ssl === void 0) {
-        config.ssl = true;
+      if (config2.sslnegotiation === "direct" && config2.ssl === void 0) {
+        config2.ssl = true;
       }
-      const fs = config.sslcert || config.sslkey || config.sslrootcert ? __require("fs") : null;
-      if (config.sslcert) {
-        config.ssl.cert = fs.readFileSync(config.sslcert).toString();
+      const fs = config2.sslcert || config2.sslkey || config2.sslrootcert ? __require("fs") : null;
+      if (config2.sslcert) {
+        config2.ssl.cert = fs.readFileSync(config2.sslcert).toString();
       }
-      if (config.sslkey) {
-        config.ssl.key = fs.readFileSync(config.sslkey).toString();
+      if (config2.sslkey) {
+        config2.ssl.key = fs.readFileSync(config2.sslkey).toString();
       }
-      if (config.sslrootcert) {
-        config.ssl.ca = fs.readFileSync(config.sslrootcert).toString();
+      if (config2.sslrootcert) {
+        config2.ssl.ca = fs.readFileSync(config2.sslrootcert).toString();
       }
-      if (options.useLibpqCompat && config.uselibpqcompat) {
+      if (options.useLibpqCompat && config2.uselibpqcompat) {
         throw new Error("Both useLibpqCompat and uselibpqcompat are set. Please use only one of them.");
       }
-      if (config.uselibpqcompat === "true" || options.useLibpqCompat) {
-        switch (config.sslmode) {
+      if (config2.uselibpqcompat === "true" || options.useLibpqCompat) {
+        switch (config2.sslmode) {
           case "disable": {
-            config.ssl = false;
+            config2.ssl = false;
             break;
           }
           case "prefer": {
-            config.ssl.rejectUnauthorized = false;
+            config2.ssl.rejectUnauthorized = false;
             break;
           }
           case "require": {
-            if (config.sslrootcert) {
-              config.ssl.checkServerIdentity = function() {
+            if (config2.sslrootcert) {
+              config2.ssl.checkServerIdentity = function() {
               };
             } else {
-              config.ssl.rejectUnauthorized = false;
+              config2.ssl.rejectUnauthorized = false;
             }
             break;
           }
           case "verify-ca": {
-            if (!config.ssl.ca) {
+            if (!config2.ssl.ca) {
               throw new Error(
                 "SECURITY WARNING: Using sslmode=verify-ca requires specifying a CA with sslrootcert. If a public CA is used, verify-ca allows connections to a server that somebody else may have registered with the CA, making you vulnerable to Man-in-the-Middle attacks. Either specify a custom CA certificate with sslrootcert parameter or use sslmode=verify-full for proper security."
               );
             }
-            config.ssl.checkServerIdentity = function() {
+            config2.ssl.checkServerIdentity = function() {
             };
             break;
           }
@@ -24990,27 +24990,27 @@ var require_pg_connection_string = __commonJS({
           }
         }
       } else {
-        switch (config.sslmode) {
+        switch (config2.sslmode) {
           case "disable": {
-            config.ssl = false;
+            config2.ssl = false;
             break;
           }
           case "prefer":
           case "require":
           case "verify-ca":
           case "verify-full": {
-            if (config.sslmode !== "verify-full") {
-              deprecatedSslModeWarning(config.sslmode);
+            if (config2.sslmode !== "verify-full") {
+              deprecatedSslModeWarning(config2.sslmode);
             }
             break;
           }
           case "no-verify": {
-            config.ssl.rejectUnauthorized = false;
+            config2.ssl.rejectUnauthorized = false;
             break;
           }
         }
       }
-      return config;
+      return config2;
     }
     function toConnectionOptions(sslConfig) {
       const connectionOptions = Object.entries(sslConfig).reduce((c, [key, value]) => {
@@ -25021,8 +25021,8 @@ var require_pg_connection_string = __commonJS({
       }, /* @__PURE__ */ Object.create(null));
       return connectionOptions;
     }
-    function toClientConfig(config) {
-      const poolConfig = Object.entries(config).reduce((c, [key, value]) => {
+    function toClientConfig(config2) {
+      const poolConfig = Object.entries(config2).reduce((c, [key, value]) => {
         if (key === "ssl") {
           const sslConfig = value;
           if (typeof sslConfig === "boolean") {
@@ -25078,9 +25078,9 @@ var require_connection_parameters = __commonJS({
     var dns = __require("dns");
     var defaults2 = require_defaults();
     var parse2 = require_pg_connection_string().parse;
-    var val = function(key, config, envVar) {
-      if (config[key]) {
-        return config[key];
+    var val = function(key, config2, envVar) {
+      if (config2[key]) {
+        return config2[key];
       }
       if (envVar === void 0) {
         envVar = process.env["PG" + key.toUpperCase()];
@@ -25107,34 +25107,34 @@ var require_connection_parameters = __commonJS({
     var quoteParamValue = function(value) {
       return "'" + ("" + value).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
     };
-    var add = function(params, config, paramName) {
-      const value = config[paramName];
+    var add = function(params, config2, paramName) {
+      const value = config2[paramName];
       if (value !== void 0 && value !== null) {
         params.push(paramName + "=" + quoteParamValue(value));
       }
     };
     var ConnectionParameters = class {
-      constructor(config) {
-        config = typeof config === "string" ? parse2(config) : config || {};
-        if (config.connectionString) {
-          config = Object.assign({}, config, parse2(config.connectionString));
+      constructor(config2) {
+        config2 = typeof config2 === "string" ? parse2(config2) : config2 || {};
+        if (config2.connectionString) {
+          config2 = Object.assign({}, config2, parse2(config2.connectionString));
         }
-        this.user = val("user", config);
-        this.database = val("database", config);
+        this.user = val("user", config2);
+        this.database = val("database", config2);
         if (this.database === void 0) {
           this.database = this.user;
         }
-        this.port = parseInt(val("port", config), 10);
-        this.host = val("host", config);
+        this.port = parseInt(val("port", config2), 10);
+        this.host = val("host", config2);
         Object.defineProperty(this, "password", {
           configurable: true,
           enumerable: false,
           writable: true,
-          value: val("password", config)
+          value: val("password", config2)
         });
-        this.binary = val("binary", config);
-        this.options = val("options", config);
-        this.ssl = typeof config.ssl === "undefined" ? readSSLConfigFromEnvironment() : config.ssl;
+        this.binary = val("binary", config2);
+        this.options = val("options", config2);
+        this.ssl = typeof config2.ssl === "undefined" ? readSSLConfigFromEnvironment() : config2.ssl;
         if (typeof this.ssl === "string") {
           if (this.ssl === "true") {
             this.ssl = true;
@@ -25148,7 +25148,7 @@ var require_connection_parameters = __commonJS({
             enumerable: false
           });
         }
-        this.sslnegotiation = val("sslnegotiation", config, "PGSSLNEGOTIATION");
+        this.sslnegotiation = val("sslnegotiation", config2, "PGSSLNEGOTIATION");
         if (this.sslnegotiation !== void 0 && this.sslnegotiation !== "postgres" && this.sslnegotiation !== "direct") {
           throw new Error(
             `Invalid sslnegotiation value: "${this.sslnegotiation}". Valid values are "postgres" and "direct".`
@@ -25157,27 +25157,27 @@ var require_connection_parameters = __commonJS({
         if (this.sslnegotiation === "direct" && !this.ssl) {
           throw new Error("sslnegotiation=direct requires SSL to be enabled");
         }
-        this.client_encoding = val("client_encoding", config);
-        this.replication = val("replication", config);
+        this.client_encoding = val("client_encoding", config2);
+        this.replication = val("replication", config2);
         this.isDomainSocket = !(this.host || "").indexOf("/");
-        this.application_name = val("application_name", config, "PGAPPNAME");
-        this.fallback_application_name = val("fallback_application_name", config, false);
-        this.statement_timeout = val("statement_timeout", config, false);
-        this.lock_timeout = val("lock_timeout", config, false);
-        this.idle_in_transaction_session_timeout = val("idle_in_transaction_session_timeout", config, false);
-        this.query_timeout = val("query_timeout", config, false);
-        if (config.connectionTimeoutMillis === void 0) {
+        this.application_name = val("application_name", config2, "PGAPPNAME");
+        this.fallback_application_name = val("fallback_application_name", config2, false);
+        this.statement_timeout = val("statement_timeout", config2, false);
+        this.lock_timeout = val("lock_timeout", config2, false);
+        this.idle_in_transaction_session_timeout = val("idle_in_transaction_session_timeout", config2, false);
+        this.query_timeout = val("query_timeout", config2, false);
+        if (config2.connectionTimeoutMillis === void 0) {
           this.connect_timeout = process.env.PGCONNECT_TIMEOUT || 0;
         } else {
-          this.connect_timeout = Math.floor(config.connectionTimeoutMillis / 1e3);
+          this.connect_timeout = Math.floor(config2.connectionTimeoutMillis / 1e3);
         }
-        if (config.keepAlive === false) {
+        if (config2.keepAlive === false) {
           this.keepalives = 0;
-        } else if (config.keepAlive === true) {
+        } else if (config2.keepAlive === true) {
           this.keepalives = 1;
         }
-        if (typeof config.keepAliveInitialDelayMillis === "number") {
-          this.keepalives_idle = Math.floor(config.keepAliveInitialDelayMillis / 1e3);
+        if (typeof config2.keepAliveInitialDelayMillis === "number") {
+          this.keepalives_idle = Math.floor(config2.keepAliveInitialDelayMillis / 1e3);
         }
       }
       getLibpqConnectionString(cb) {
@@ -25321,21 +25321,21 @@ var require_query = __commonJS({
     var Result2 = require_result();
     var utils = require_utils();
     var Query2 = class extends EventEmitter {
-      constructor(config, values, callback) {
+      constructor(config2, values, callback) {
         super();
-        config = utils.normalizeQueryConfig(config, values, callback);
-        this.text = config.text;
-        this.values = config.values;
-        this.rows = config.rows;
-        this.types = config.types;
-        this.name = config.name;
-        this.queryMode = config.queryMode;
-        this.binary = config.binary;
-        this.portal = config.portal || "";
-        this.callback = config.callback;
-        this._rowMode = config.rowMode;
-        if (process.domain && config.callback) {
-          this.callback = process.domain.bind(config.callback);
+        config2 = utils.normalizeQueryConfig(config2, values, callback);
+        this.text = config2.text;
+        this.values = config2.values;
+        this.rows = config2.rows;
+        this.types = config2.types;
+        this.name = config2.name;
+        this.queryMode = config2.queryMode;
+        this.binary = config2.binary;
+        this.portal = config2.portal || "";
+        this.callback = config2.callback;
+        this._rowMode = config2.rowMode;
+        if (process.domain && config2.callback) {
+          this.callback = process.domain.bind(config2.callback);
         }
         this._result = new Result2(this._rowMode, this.types);
         this._results = this._result;
@@ -25880,18 +25880,18 @@ var require_serializer2 = __commonJS({
         buf[formatsOffset++] = formatByte;
       }
     };
-    var bind = (config = {}) => {
-      const portal = config.portal || "";
-      const statement = config.statement || "";
-      const binary = config.binary || false;
-      const values = config.values || emptyArray;
+    var bind = (config2 = {}) => {
+      const portal = config2.portal || "";
+      const statement = config2.statement || "";
+      const binary = config2.binary || false;
+      const values = config2.values || emptyArray;
       const len = values.length;
       writer.addCString(portal).addCString(statement);
       writer.addInt16(len);
       const formatsOffset = writer.reserveUnsafe(len * 2);
       writer.addInt16(len);
       try {
-        writeValues(values, config.valueMapper, formatsOffset);
+        writeValues(values, config2.valueMapper, formatsOffset);
       } catch (err) {
         writer.clear();
         throw err;
@@ -25907,12 +25907,12 @@ var require_serializer2 = __commonJS({
       );
     };
     var emptyExecute = Buffer.from([69, 0, 0, 0, 9, 0, 0, 0, 0, 0]);
-    var execute = (config) => {
-      if (!config || !config.portal && !config.rows) {
+    var execute = (config2) => {
+      if (!config2 || !config2.portal && !config2.rows) {
         return emptyExecute;
       }
-      const portal = config.portal || "";
-      const rows = config.rows || 0;
+      const portal = config2.portal || "";
+      const rows = config2.rows || 0;
       const portalLength = Buffer.byteLength(portal);
       const len = 4 + portalLength + 1 + 4;
       const buff = Buffer.allocUnsafe(1 + len);
@@ -26484,19 +26484,19 @@ var require_connection = __commonJS({
     var syncBuffer = serialize2.sync();
     var endBuffer = serialize2.end();
     var Connection2 = class extends EventEmitter {
-      constructor(config) {
+      constructor(config2) {
         super();
-        config = config || {};
-        this.stream = config.stream || getStream(config.ssl);
+        config2 = config2 || {};
+        this.stream = config2.stream || getStream(config2.ssl);
         if (typeof this.stream === "function") {
-          this.stream = this.stream(config);
+          this.stream = this.stream(config2);
         }
-        this._keepAlive = config.keepAlive;
-        this._keepAliveInitialDelayMillis = config.keepAliveInitialDelayMillis;
+        this._keepAlive = config2.keepAlive;
+        this._keepAliveInitialDelayMillis = config2.keepAliveInitialDelayMillis;
         this.parsedStatements = {};
         this.submittedNamedStatements = {};
-        this.ssl = config.ssl || false;
-        this.sslNegotiation = config.sslNegotiation || "postgres";
+        this.ssl = config2.ssl || false;
+        this.sslNegotiation = config2.sslNegotiation || "postgres";
         this._ending = false;
         this._emitMessage = false;
         const self2 = this;
@@ -26594,8 +26594,8 @@ var require_connection = __commonJS({
       requestSsl() {
         this.stream.write(serialize2.requestSsl());
       }
-      startup(config) {
-        this.stream.write(serialize2.startup(config));
+      startup(config2) {
+        this.stream.write(serialize2.startup(config2));
       }
       cancel(processID, secretKey) {
         this._send(serialize2.cancel(processID, secretKey));
@@ -26623,12 +26623,12 @@ var require_connection = __commonJS({
         this._send(serialize2.parse(query));
       }
       // send bind message
-      bind(config) {
-        this._send(serialize2.bind(config));
+      bind(config2) {
+        this._send(serialize2.bind(config2));
       }
       // send execute message
-      execute(config) {
-        this._send(serialize2.execute(config));
+      execute(config2) {
+        this._send(serialize2.execute(config2));
       }
       flush() {
         if (this.stream.writable) {
@@ -27016,9 +27016,9 @@ var require_client = __commonJS({
       return defaultValue;
     }
     var Client2 = class extends EventEmitter {
-      constructor(config) {
+      constructor(config2) {
         super();
-        this.connectionParameters = new ConnectionParameters(config);
+        this.connectionParameters = new ConnectionParameters(config2);
         this.user = this.connectionParameters.user;
         this.database = this.connectionParameters.database;
         this.port = this.connectionParameters.port;
@@ -27030,7 +27030,7 @@ var require_client = __commonJS({
           value: this.connectionParameters.password
         });
         this.replication = this.connectionParameters.replication;
-        const c = config || {};
+        const c = config2 || {};
         if (c.Promise) {
           byoPromiseDeprecationNotice();
         }
@@ -27530,14 +27530,14 @@ var require_client = __commonJS({
           this.emit("drain");
         }
       }
-      query(config, values, callback) {
+      query(config2, values, callback) {
         let query;
         let result;
-        if (config == null) {
+        if (config2 == null) {
           throw new TypeError("Client was passed a null or undefined query");
         }
-        if (typeof config.submit === "function") {
-          result = query = config;
+        if (typeof config2.submit === "function") {
+          result = query = config2;
           if (!query.callback) {
             if (typeof values === "function") {
               query.callback = values;
@@ -27546,7 +27546,7 @@ var require_client = __commonJS({
             }
           }
         } else {
-          query = new Query2(config, values, callback);
+          query = new Query2(config2, values, callback);
           if (!query.callback) {
             result = new this._Promise((resolve, reject) => {
               query.callback = (err, res) => err ? reject(err) : resolve(res);
@@ -27558,7 +27558,7 @@ var require_client = __commonJS({
             throw new TypeError("callback is not a function");
           }
         }
-        const readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
+        const readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
         if (readTimeout) {
           const queryCallback = query.callback || (() => {
           });
@@ -27591,7 +27591,7 @@ var require_client = __commonJS({
           query._result._types = this._types;
         }
         if (this.pipeline) {
-          const portalQuery = typeof config.submit === "function" && !(query instanceof Query2) ? "Custom query classes such as pg-cursor and pg-query-stream are" : query.rows ? "The `rows` option is" : null;
+          const portalQuery = typeof config2.submit === "function" && !(query instanceof Query2) ? "Custom query classes such as pg-cursor and pg-query-stream are" : query.rows ? "The `rows` option is" : null;
           if (portalQuery) {
             process.nextTick(() => {
               query.handleError(new Error(`${portalQuery} not supported in pipeline mode`), this.connection);
@@ -28097,16 +28097,16 @@ var require_query2 = __commonJS({
     var EventEmitter = __require("events").EventEmitter;
     var util = __require("util");
     var utils = require_utils();
-    var NativeQuery = module.exports = function(config, values, callback) {
+    var NativeQuery = module.exports = function(config2, values, callback) {
       EventEmitter.call(this);
-      config = utils.normalizeQueryConfig(config, values, callback);
-      this.text = config.text;
-      this.values = config.values;
-      this.name = config.name;
-      this.queryMode = config.queryMode;
-      this.callback = config.callback;
+      config2 = utils.normalizeQueryConfig(config2, values, callback);
+      this.text = config2.text;
+      this.values = config2.values;
+      this.name = config2.name;
+      this.queryMode = config2.queryMode;
+      this.callback = config2.callback;
       this.state = "new";
-      this._arrayMode = config.rowMode === "array";
+      this._arrayMode = config2.rowMode === "array";
       this._emitRowEvents = false;
       this.on(
         "newListener",
@@ -28253,11 +28253,11 @@ var require_client2 = __commonJS({
       },
       "Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead."
     );
-    var Client2 = module.exports = function(config) {
+    var Client2 = module.exports = function(config2) {
       EventEmitter.call(this);
-      config = config || {};
-      this._Promise = config.Promise || global.Promise;
-      this._types = new TypeOverrides2(config.types);
+      config2 = config2 || {};
+      this._Promise = config2.Promise || global.Promise;
+      this._types = new TypeOverrides2(config2.types);
       this.native = new Native({
         types: this._types
       });
@@ -28266,10 +28266,10 @@ var require_client2 = __commonJS({
       this._connecting = false;
       this._connected = false;
       this._queryable = true;
-      this.pipeline = Boolean(config.pipeline);
+      this.pipeline = Boolean(config2.pipeline);
       this._pipelineInFlight = false;
-      const cp = this.connectionParameters = new ConnectionParameters(config);
-      if (config.nativeConnectionString) cp.nativeConnectionString = config.nativeConnectionString;
+      const cp = this.connectionParameters = new ConnectionParameters(config2);
+      if (config2.nativeConnectionString) cp.nativeConnectionString = config2.nativeConnectionString;
       this.user = cp.user;
       Object.defineProperty(this, "password", {
         configurable: true,
@@ -28346,23 +28346,23 @@ var require_client2 = __commonJS({
         });
       });
     };
-    Client2.prototype.query = function(config, values, callback) {
+    Client2.prototype.query = function(config2, values, callback) {
       let query;
       let result;
       let readTimeout;
       let readTimeoutTimer;
       let queryCallback;
-      if (config === null || config === void 0) {
+      if (config2 === null || config2 === void 0) {
         throw new TypeError("Client was passed a null or undefined query");
-      } else if (typeof config.submit === "function") {
-        readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
-        result = query = config;
+      } else if (typeof config2.submit === "function") {
+        readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
+        result = query = config2;
         if (typeof values === "function") {
-          config.callback = values;
+          config2.callback = values;
         }
       } else {
-        readTimeout = config.query_timeout || this.connectionParameters.query_timeout;
-        query = new NativeQuery(config, values, callback);
+        readTimeout = config2.query_timeout || this.connectionParameters.query_timeout;
+        query = new NativeQuery(config2, values, callback);
         if (!query.callback) {
           let resolveOut, rejectOut;
           result = new this._Promise((resolve, reject) => {
@@ -33401,18 +33401,21 @@ orderRoutes.post("/:id/reject", async (c) => {
   }));
 });
 orderRoutes.post("/:id/payments", async (c) => {
-  await allow(c, ["fat"], "bayar");
+  await allow(c, ["cs", "fat"], "bayar");
   const b = await readJson(c);
   const amount2 = reqNum(b, "amount", 0);
   if (!Number.isInteger(amount2)) throw bad("Nominal rupiah harus bilangan bulat");
   const method = oneOf(b, "method", METHODS2);
   const requestKey = reqStr(b, "request_key", 64);
+  const mokaRef = b.moka_ref == null ? "" : String(b.moka_ref).trim().toUpperCase();
+  if (mokaRef && !/^[A-Z0-9][A-Z0-9/._-]{0,39}$/.test(mokaRef)) throw bad("Nomor nota Moka maksimal 40 huruf/angka tanpa spasi");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (await db.prepare("SELECT 1 FROM payments WHERE request_key = ?").bind(requestKey).first()) return { ok: true, duplicate: true, released: false };
     if (o.status === "ditolak") throw conflict("Order sudah ditolak");
     const left = o.total - await paidOf(db, o.id);
     if (amount2 > left) throw conflict(`Nominal melebihi sisa tagihan (${left})`);
-    await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key) VALUES (?,?,?,?,?,?)").bind(o.id, amount2, method, c.get("user").code, now(), requestKey).run();
+    await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?,?,?,?,?,?)").bind(o.id, amount2, method, c.get("user").code, now(), requestKey, mokaRef || null).run();
+    if (mokaRef) await db.prepare("UPDATE moka_notes SET payment_id = (SELECT MAX(id) FROM payments WHERE request_key = ?) WHERE payment_no = ? AND payment_id IS NULL").bind(requestKey, mokaRef).run();
     const released = await release(db, o.id);
     await audit(db, c.get("user").id, "payment_recorded", "order", o.id, { amount: amount2 });
     return { ok: true, released };
@@ -33885,6 +33888,94 @@ cycleRoutes.post("/cancel", async (c) => {
   return c.json({ ok: true });
 });
 
+// src/routes/moka.ts
+var MOKA_API = "https://api.mokapos.com";
+var LOOKBACK_S = 2 * 86400;
+function isDtfLine(c) {
+  const name = String(c.item_name ?? ""), cat = String(c.category_name ?? "");
+  if (/DEFECT|BUNDLING|REJECT/i.test(name + " " + cat)) return false;
+  return /MAKLON DTF/i.test(cat) || /\bDTF\b/i.test(name);
+}
+function mokaNote(p, outlet) {
+  const lines = (p.checkouts ?? []).filter(isDtfLine);
+  if (!lines.length) return null;
+  const items = lines.map((c) => ({ name: c.item_name, qty: Number(c.quantity) || 0, net: Number(c.net_sales) || 0, refunded: Number(c.refunded_quantity) || 0 }));
+  return {
+    payment_no: String(p.payment_no ?? "").toUpperCase(),
+    outlet_id: String(p.outlet_id ?? ""),
+    outlet,
+    created_at: Date.parse(p.created_at) || now(),
+    customer: String(p.customer_name ?? "").slice(0, 150),
+    total: Number(p.total_collected) || 0,
+    dtf_total: items.reduce((a, i) => a + i.net, 0),
+    items: JSON.stringify(items),
+    refunded: p.is_refunded ? 1 : 0
+  };
+}
+function config() {
+  const token = process.env.MOKA_ACCESS_TOKEN;
+  const outlets = String(process.env.MOKA_OUTLET_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
+  return { token, outlets, ok: !!token && outlets.length > 0 };
+}
+async function mokaGet(token, url) {
+  const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+  if (!res.ok) throw new HttpError(502, `Moka menolak permintaan (${res.status}). Cek token dan ID outlet.`);
+  return await res.json();
+}
+async function mokaSync(db) {
+  const cfg = config();
+  if (!cfg.ok) throw conflict("Sambungan Moka belum diatur: isi MOKA_ACCESS_TOKEN dan MOKA_OUTLET_IDS");
+  const t = Math.floor(now() / 1e3);
+  const last = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
+  const since = last ? last - 3600 : t - LOOKBACK_S;
+  let added = 0, seen = 0;
+  for (const oid of cfg.outlets) {
+    let name = "";
+    try {
+      name = (await mokaGet(cfg.token, `${MOKA_API}/v1/outlets/${oid}`)).data?.name ?? "";
+    } catch {
+      name = "";
+    }
+    let url = `${MOKA_API}/v2/outlets/${oid}/reports/get_latest_transactions?per_page=100&since=${since}&until=${t}`;
+    for (let page = 0; url && page < 30; page++) {
+      const data = (await mokaGet(cfg.token, url)).data ?? {};
+      for (const p of data.payments ?? []) {
+        seen++;
+        const v = mokaNote(p, name);
+        if (!v || !v.payment_no) continue;
+        const r = await db.prepare(
+          `INSERT INTO moka_notes (payment_no, outlet_id, outlet, created_at, customer, total, dtf_total, items, refunded, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (payment_no) DO UPDATE SET total = excluded.total, dtf_total = excluded.dtf_total, items = excluded.items, refunded = excluded.refunded, customer = excluded.customer, synced_at = excluded.synced_at
+           RETURNING (xmax = 0) AS inserted`
+        ).bind(v.payment_no, v.outlet_id, v.outlet, v.created_at, v.customer, v.total, v.dtf_total, v.items, v.refunded, now()).first();
+        if (r?.inserted) added++;
+      }
+      url = data.completed === false && data.next_url ? String(data.next_url).replace(/access_token=[^&]*&?/, "") : null;
+    }
+  }
+  await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
+  await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
+  return { ok: true, added, seen, at: t * 1e3 };
+}
+async function mokaState(db) {
+  const since = now() - 14 * 864e5;
+  const rows = (await db.prepare(
+    "SELECT n.*, EXISTS (SELECT 1 FROM payments p WHERE p.moka_ref = n.payment_no) AS used FROM moka_notes n WHERE n.created_at >= ? ORDER BY n.created_at DESC"
+  ).bind(since).all()).results;
+  const synced = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
+  return {
+    configured: config().ok,
+    synced: synced * 1e3,
+    notes: rows.map((n) => ({ no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || "[]"), refunded: !!n.refunded, matched: !!n.used }))
+  };
+}
+var mokaRoutes = new Hono3();
+mokaRoutes.use("*", authn);
+mokaRoutes.post("/sync", async (c) => {
+  await allow(c, ["cs", "fat", "spv", "manager"], "bayar");
+  return c.json(await mokaSync(c.env.DB));
+});
+
 // src/routes/daily.ts
 var VIEWERS = ["manager", "spv", "op", "qc", "cs", "store", "fat"];
 var SHIFT2_DEFAULT = "16:30";
@@ -34013,7 +34104,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 18,
+    api: 20,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34039,7 +34130,7 @@ stateRoutes.get("/", async (c) => {
     const ids = new Set(rows.results.map((r) => r.id));
     const pays = ids.size ? (await db.prepare("SELECT p.* FROM payments p WHERE p.order_id >= ? ORDER BY p.id").bind(Math.min(...ids)).all()).results.filter((p) => ids.has(p.order_id)) : [];
     const byOrder = /* @__PURE__ */ new Map();
-    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at });
+    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at, moka: p.moka_ref ?? null });
     const seeContact = master || ["cs", "crm", "store", "spv", "manager", "fat"].includes(u.role);
     out.orders = rows.results.map((o) => ({
       dbId: o.id,
@@ -34107,6 +34198,7 @@ stateRoutes.get("/", async (c) => {
     if (has("stok")) out.ledger = (await db.prepare("SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200").all()).results;
   }
   if (has("cycle")) out.cycle = await cycleState(db, u.role);
+  if (has("bayar")) out.moka = await mokaState(db);
   if (has("input", "produksi", "stok", "dashboard")) {
     const plan2 = await materialPlan(db);
     out.materials = { needs: plan2.needs, booked: plan2.booked };
@@ -34757,6 +34849,7 @@ function createApp(getEnv) {
   app2.route("/api/daily", dailyRoutes);
   app2.route("/api/customers", customerRoutes);
   app2.route("/api/cycle", cycleRoutes);
+  app2.route("/api/moka", mokaRoutes);
   app2.route("/api/files", fileRoutes);
   app2.route("/api/manage", manageRoutes);
   app2.route("/api", opsRoutes);

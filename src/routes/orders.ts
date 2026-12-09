@@ -163,20 +163,23 @@ orderRoutes.post('/:id/reject', async (c) => {
   }));
 });
 
-// ---- Pembayaran: hanya FAT yang memverifikasi dan mengonfirmasi lunas ----
+// ---- Pembayaran: CS (atau FAT) mengonfirmasi lunas setelah bukti transfer diterima ----
 orderRoutes.post('/:id/payments', async (c) => {
-  await allow(c, ['fat'], 'bayar');
+  await allow(c, ['cs', 'fat'], 'bayar');
   const b = await readJson(c);
   const amount = reqNum(b, 'amount', 0);
   if (!Number.isInteger(amount)) throw bad('Nominal rupiah harus bilangan bulat');
   const method = oneOf(b, 'method', METHODS);
   const requestKey = reqStr(b, 'request_key', 64);
+  const mokaRef = b.moka_ref == null ? '' : String(b.moka_ref).trim().toUpperCase();
+  if (mokaRef && !/^[A-Z0-9][A-Z0-9/._-]{0,39}$/.test(mokaRef)) throw bad('Nomor nota Moka maksimal 40 huruf/angka tanpa spasi');
   return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
     if (await db.prepare('SELECT 1 FROM payments WHERE request_key = ?').bind(requestKey).first()) return { ok: true, duplicate: true, released: false };
     if (o.status === 'ditolak') throw conflict('Order sudah ditolak');
     const left = o.total - (await paidOf(db, o.id));
     if (amount > left) throw conflict(`Nominal melebihi sisa tagihan (${left})`);
-    await db.prepare('INSERT INTO payments (order_id, amount, method, by_user, at, request_key) VALUES (?,?,?,?,?,?)').bind(o.id, amount, method, c.get('user').code, now(), requestKey).run();
+    await db.prepare('INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?,?,?,?,?,?)').bind(o.id, amount, method, c.get('user').code, now(), requestKey, mokaRef || null).run();
+    if (mokaRef) await db.prepare('UPDATE moka_notes SET payment_id = (SELECT MAX(id) FROM payments WHERE request_key = ?) WHERE payment_no = ? AND payment_id IS NULL').bind(requestKey, mokaRef).run();
     const released = await release(db, o.id);
     await audit(db, c.get('user').id, 'payment_recorded', 'order', o.id, { amount });
     return { ok: true, released };
