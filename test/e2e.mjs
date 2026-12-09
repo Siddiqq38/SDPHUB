@@ -665,7 +665,7 @@ async function main() {
     const skuOf = (st, c) => st.skus.find((k) => k.code === c), slotOf = (st, c) => st.supply.slots.find((x) => x.sku === c);
     let st = await state(master);
     check('titik pengajuan awal: tinta putih 3 botol, CMYK 1, powder 1', skuOf(st, WH).reorder === 3 && skuOf(st, CY).reorder === 1 && skuOf(st, PW).reorder === 1 && skuOf(st, 'SDP-DTF-FLM-60').reorder == null, st.skus);
-    check('slot tinta urut C, M, Y, K, W, lalu cairan cleaning dan powder', st.supply.slots.map((x) => x.sku.slice(-6)).join() === 'INK-CY,INK-MG,INK-YL,INK-BK,INK-WH,CLN-01,PWD-01', st.supply.slots.map((x) => x.sku));
+    check('slot per mesin: DTF (C, M, Y, K, W, cleaning, powder), printer sublim (tinta, kertas), press (kertas pelindung); PET film dan kain tidak', st.supply.slots.map((x) => x.sku.slice(4)).join() === 'DTF-INK-CY,DTF-INK-MG,DTF-INK-YL,DTF-INK-BK,DTF-INK-WH,DTF-CLN-01,DTF-PWD-01,SUB-INK-CY,SUB-INK-MG,SUB-INK-YL,SUB-INK-BK,SUB-PPR-01,SUB-TSU-01' && !st.supply.slots.some((x) => x.sku === 'SDP-DTF-FLM-60' || x.sku === 'KIM001'), st.supply.slots.map((x) => x.sku));
     check('GR 4 botol tinta putih bernomor', (await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: WH, batch: 'INKW1', rolls: 4, qty: 1000, supplier: 'PT Tinta' })).data.lots?.join() === 'INKW1-01,INKW1-02,INKW1-03,INKW1-04');
     check('botol belum put away tidak bisa dipasang', (await sup(C.SPV, 'load', { lot: 'INKW1-01' })).status === 409);
     for (const l of ['INKW1-01', 'INKW1-02']) await call(C.GDG, 'POST', '/api/stock/putaway', { lot: l, bin: 'A1.2' });
@@ -697,6 +697,16 @@ async function main() {
     await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'INKW1-03', bin: 'A1.2' });
     await sup(C.SPV, 'load', { lot: 'INKW1-03' });
     check('master menghapus botol terpasang beserta riwayat pasang', (await call(master, 'DELETE', '/api/manage/lots/INKW1-03')).status === 200 && slotOf(await state(C.SPV), WH).loaded === null);
+    // Sublim: perlakuan sama untuk tinta sublim, kertas sublim roll, dan kertas pelindung press.
+    const PPR = 'SDP-SUB-PPR-01', SCY = 'SDP-SUB-INK-CY';
+    st = await state(master);
+    check('titik pengajuan awal sublim: tinta, kertas, kertas pelindung 1', skuOf(st, SCY).reorder === 1 && skuOf(st, PPR).reorder === 1 && skuOf(st, 'SDP-SUB-TSU-01').reorder === 1 && slotOf(st, PPR).machine === 'subp' && slotOf(st, 'SDP-SUB-TSU-01').machine === 'cal');
+    const pp = (await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: PPR, batch: 'PPRS1', rolls: 2, qty: 100, supplier: 'PT Kertas' })).data.lots;
+    for (const l of pp) await call(C.GDG, 'POST', '/api/stock/putaway', { lot: l, bin: 'A1.2' });
+    check('roll kertas sublim dipasang di printer sublim', (await sup(C.SPV, 'load', { lot: 'PPRS1-01' })).status === 201);
+    r = await sup(C.SPV, 'load', { lot: 'PPRS1-02', prev: 'habis' });
+    st = await state(master);
+    check('ganti roll kertas sublim: roll lama habis di Printer Sublim, sisa 1 roll = perlu pengajuan', r.data.replaced === 'PPRS1-01' && skuOf(st, PPR).packs === 1 && st.ledger.some((l) => l.lot === 'PPRS1-01' && l.type === 'Habis' && l.ref === 'Printer Sublim'), r);
   }
 
   console.log('# Kelola Data (khusus master)');

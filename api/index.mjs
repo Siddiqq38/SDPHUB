@@ -34116,17 +34116,19 @@ mokaRoutes.post("/sync", async (c) => {
 });
 
 // src/lib/supply.ts
-var ORDER = ["CY", "MG", "YL", "BK", "WH"];
-var isSupply = (k) => isMaterial(k) && k.machine === "dtf" && (k.unit === "ml" || k.unit === "gram");
-function supplyRank(code, unit) {
-  const i = ORDER.findIndex((c) => code.endsWith("-" + c));
-  return unit === "ml" ? i < 0 ? ORDER.length : i : 10;
+var MACHINES2 = ["dtf", "subp", "cal"];
+var COLORS = ["CY", "MG", "YL", "BK", "WH"];
+var MACHINE_PLACE = { dtf: "Mesin DTF", subp: "Printer Sublim", cal: "Mesin Press" };
+var isSupply = (k) => isMaterial(k) && MACHINES2.includes(k.machine) && (k.unit === "ml" || k.unit === "gram" || PACKAGE_SKUS.includes(k.code) || k.machine === "subp" && k.unit === "meter");
+function supplyRank(code, unit, machine) {
+  const i = COLORS.findIndex((c) => code.endsWith("-" + c));
+  return Math.max(0, MACHINES2.indexOf(machine)) * 100 + (unit === "ml" ? i < 0 ? COLORS.length : i : 10);
 }
 
 // src/routes/supply.ts
 var OPERATORS2 = ["op", "spv"];
 async function supplySkus(db) {
-  return (await db.prepare("SELECT code, name, machine, unit, kind, reorder_pcs FROM skus").all()).results.filter(isSupply).sort((a, b) => supplyRank(a.code, a.unit) - supplyRank(b.code, b.unit) || (a.code < b.code ? -1 : 1));
+  return (await db.prepare("SELECT code, name, machine, unit, kind, reorder_pcs FROM skus").all()).results.filter(isSupply).sort((a, b) => supplyRank(a.code, a.unit, a.machine) - supplyRank(b.code, b.unit, b.machine) || (a.code < b.code ? -1 : 1));
 }
 async function loadedSupplies(db, lock = false) {
   const rows = (await db.prepare(`SELECT * FROM supply_loads WHERE unloaded_at IS NULL ORDER BY id${lock ? " FOR UPDATE" : ""}`).all()).results;
@@ -34155,6 +34157,7 @@ async function supplyState(db) {
         sku: k.code,
         name: k.name,
         unit: k.unit,
+        machine: k.machine,
         reorder: k.reorder_pcs ?? null,
         packs: mine.length,
         waiting: mine.filter((l) => l.status === "menunggu").length,
@@ -34164,17 +34167,17 @@ async function supplyState(db) {
     })
   };
 }
-async function release2(db, cur, finish, bin, note, by) {
+async function release2(db, cur, place, finish, bin, note, by) {
   const { lot, load } = cur;
   if (finish) {
-    await entry(db, lot.sku_code, lot.lot_code, "Habis", -lot.qty_left, "Mesin DTF", note ?? "Botol / pack habis di mesin", by);
+    await entry(db, lot.sku_code, lot.lot_code, "Habis", -lot.qty_left, place, note ?? "Kemasan habis di mesin", by);
     await db.prepare("UPDATE lots SET qty_left = 0, status = 'habis' WHERE id = ?").bind(lot.id).run();
     await recount(db, lot.sku_code);
   } else {
     if (!bin) throw bad("Pilih bin tujuan");
     if (!await db.prepare("SELECT 1 FROM bins WHERE code = ?").bind(bin).first()) throw bad("Bin belum terdaftar di Master Bin");
     await db.prepare("UPDATE lots SET bin = ? WHERE id = ?").bind(bin, lot.id).run();
-    await entry(db, lot.sku_code, lot.lot_code, "Unloading", 0, bin, `Mesin DTF ke bin ${bin}`, by);
+    await entry(db, lot.sku_code, lot.lot_code, "Unloading", 0, bin, `${place} ke bin ${bin}`, by);
   }
   await db.prepare("UPDATE supply_loads SET unloaded_at = ?, unloaded_by = ?, result = ? WHERE id = ?").bind(now(), by, finish ? "habis" : "rak", load.id).run();
 }
@@ -34190,18 +34193,18 @@ supplyRoutes.post("/load", async (c) => {
   const out = await c.env.DB.tx(async (db) => {
     const lot = await lotOf(db, code);
     const sku = (await supplySkus(db)).find((k) => k.code === lot.sku_code);
-    if (!sku) throw bad("Kemasan ini bukan tinta atau powder DTF");
+    if (!sku) throw bad("Kemasan ini bukan tinta, powder, atau kertas yang dipasang di mesin");
     if (lot.status !== "tersedia") throw conflict(lot.status === "menunggu" ? "Botol / pack belum di-put away" : "Botol / pack ini sudah habis");
     const cur = (await loadedSupplies(db, true)).get(lot.sku_code);
     let replaced = null;
     if (cur) {
       if (cur.lot.lot_code === code) throw conflict(`${code} sudah terpasang`);
       if (!prev) throw conflict(`${cur.lot.lot_code} masih terpasang untuk ${sku.name}. Tandai habis atau kembalikan ke rak dulu.`);
-      await release2(db, cur, prev === "habis", bin, null, u.code);
+      await release2(db, cur, MACHINE_PLACE[sku.machine], prev === "habis", bin, null, u.code);
       replaced = cur.lot.lot_code;
     }
     await db.prepare("INSERT INTO supply_loads (lot_code, sku_code, loaded_by, loaded_at) VALUES (?,?,?,?)").bind(code, lot.sku_code, u.code, now()).run();
-    await entry(db, lot.sku_code, code, "Loading", 0, "Mesin DTF", lot.bin ? `Dari bin ${lot.bin}` : null, u.code);
+    await entry(db, lot.sku_code, code, "Loading", 0, MACHINE_PLACE[sku.machine], lot.bin ? `Dari bin ${lot.bin}` : null, u.code);
     await audit(db, u.id, "supply_loaded", "lot", code, replaced ? { replaced, prev } : void 0);
     return { ok: true, lot: code, sku: lot.sku_code, replaced };
   });
@@ -34217,7 +34220,8 @@ supplyRoutes.post("/unload", async (c) => {
   const out = await c.env.DB.tx(async (db) => {
     const cur = (await loadedSupplies(db, true)).get(sku);
     if (!cur) throw conflict("Tidak ada botol / pack terpasang untuk SKU ini");
-    await release2(db, cur, finish, bin, optStr(b, "note", 300), u.code);
+    const machine = (await db.prepare("SELECT machine FROM skus WHERE code = ?").bind(sku).first())?.machine;
+    await release2(db, cur, MACHINE_PLACE[machine] ?? "Mesin", finish, bin, optStr(b, "note", 300), u.code);
     await audit(db, u.id, "supply_unloaded", "lot", cur.lot.lot_code, { finish });
     return { ok: true, lot: cur.lot.lot_code };
   });

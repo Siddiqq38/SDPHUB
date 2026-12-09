@@ -1,24 +1,33 @@
-// Tinta dan powder DTF: dilacak per botol / pack seperti roll PET film, dengan titik pengajuan dalam jumlah kemasan.
+// Bahan habis pakai mesin yang dipasang per botol / pack / roll: tinta dan powder DTF, tinta sublim, kertas sublim roll,
+// dan kertas pelindung press. Dilacak seperti roll PET film, dengan titik pengajuan dalam jumlah kemasan.
 // Versi Apps Script-nya di apps-script/Code.gs harus sama.
-import { isMaterial, type Sku } from './materials.ts';
+import { PACKAGE_SKUS, isMaterial, type Sku } from './materials.ts';
 
-/** Titik pengajuan awal (botol / pack): tinta putih 3, CMYK 1, powder 1. */
+/** Titik pengajuan awal (botol / pack / roll): tinta putih DTF 3, lainnya 1. */
 export const REORDER_SEED: Record<string, number> = {
   'SDP-DTF-INK-WH': 3, 'SDP-DTF-INK-CY': 1, 'SDP-DTF-INK-MG': 1, 'SDP-DTF-INK-YL': 1, 'SDP-DTF-INK-BK': 1, 'SDP-DTF-PWD-01': 1,
+  'SDP-SUB-INK-CY': 1, 'SDP-SUB-INK-MG': 1, 'SDP-SUB-INK-YL': 1, 'SDP-SUB-INK-BK': 1, 'SDP-SUB-PPR-01': 1, 'SDP-SUB-TSU-01': 1,
 };
-const ORDER = ['CY', 'MG', 'YL', 'BK', 'WH'];
+const MACHINES = ['dtf', 'subp', 'cal'];
+const COLORS = ['CY', 'MG', 'YL', 'BK', 'WH'];
+/** Nama tempat pasang untuk kartu stok. */
+export const MACHINE_PLACE: Record<string, string> = { dtf: 'Mesin DTF', subp: 'Printer Sublim', cal: 'Mesin Press' };
 
-/** Bahan habis pakai mesin DTF yang dipasang per botol / pack: tinta (ml) dan powder (gram). */
-export const isSupply = (k: Sku) => isMaterial(k) && k.machine === 'dtf' && (k.unit === 'ml' || k.unit === 'gram');
+/**
+ * Dipasang di mesin per kemasan: tinta (ml) dan powder (gram) di semua mesin, kertas pelindung press,
+ * dan kertas sublim roll di printer sublim. PET film punya alurnya sendiri (film_loads); kain tidak dipasang.
+ */
+export const isSupply = (k: Sku) => isMaterial(k) && MACHINES.includes(k.machine)
+  && (k.unit === 'ml' || k.unit === 'gram' || PACKAGE_SKUS.includes(k.code) || (k.machine === 'subp' && k.unit === 'meter'));
 
-/** Urutan tampil: C, M, Y, K, W, lalu powder dan lainnya. */
-export function supplyRank(code: string, unit: string) {
-  const i = ORDER.findIndex((c) => code.endsWith('-' + c));
-  return unit === 'ml' ? (i < 0 ? ORDER.length : i) : 10;
+/** Urutan tampil: per mesin (DTF, printer sublim, press); di dalamnya tinta C, M, Y, K, W, tinta lain, lalu bahan lain. */
+export function supplyRank(code: string, unit: string, machine: string) {
+  const i = COLORS.findIndex((c) => code.endsWith('-' + c));
+  return Math.max(0, MACHINES.indexOf(machine)) * 100 + (unit === 'ml' ? (i < 0 ? COLORS.length : i) : 10);
 }
 
 /**
- * Status stok per jumlah botol / pack yang belum habis (rak, menunggu put away, dan terpasang).
+ * Status stok per jumlah kemasan yang belum habis (rak, menunggu put away, dan terpasang).
  * null bila SKU tidak memakai titik pengajuan.
  */
 export function reorderStatus(packs: number, reorder: number | null | undefined): 'aman' | 'ajukan' | 'kosong' | null {

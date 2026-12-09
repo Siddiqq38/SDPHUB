@@ -939,14 +939,18 @@ function film_route_(ctx, action, b) {
   return { status: 200, data: { ok: true, lot: ul.lot_code, left: finish ? 0 : uleft } };
 }
 
-// ---------- Tinta dan powder DTF per botol / pack: pasang di mesin, titik pengajuan (sama dengan src/routes/supply.ts dan src/lib/supply.ts) ----------
-var REORDER_SEED_ = { 'SDP-DTF-INK-WH': 3, 'SDP-DTF-INK-CY': 1, 'SDP-DTF-INK-MG': 1, 'SDP-DTF-INK-YL': 1, 'SDP-DTF-INK-BK': 1, 'SDP-DTF-PWD-01': 1 };
-var SUPPLY_ORDER_ = ['CY', 'MG', 'YL', 'BK', 'WH'];
-function isSupply_(k) { return isMaterial_(k) && k.machine === 'dtf' && (k.unit === 'ml' || k.unit === 'gram'); }
-function supplyRank_(code, unit) {
+// ---------- Tinta, powder, kertas sublim, dan kertas pelindung per botol / pack / roll: pasang di mesin, titik pengajuan (sama dengan src/routes/supply.ts dan src/lib/supply.ts) ----------
+var REORDER_SEED_ = {
+  'SDP-DTF-INK-WH': 3, 'SDP-DTF-INK-CY': 1, 'SDP-DTF-INK-MG': 1, 'SDP-DTF-INK-YL': 1, 'SDP-DTF-INK-BK': 1, 'SDP-DTF-PWD-01': 1,
+  'SDP-SUB-INK-CY': 1, 'SDP-SUB-INK-MG': 1, 'SDP-SUB-INK-YL': 1, 'SDP-SUB-INK-BK': 1, 'SDP-SUB-PPR-01': 1, 'SDP-SUB-TSU-01': 1
+};
+var SUPPLY_ORDER_ = ['CY', 'MG', 'YL', 'BK', 'WH'], SUPPLY_MACHINES_ = ['dtf', 'subp', 'cal'];
+var MACHINE_PLACE_ = { dtf: 'Mesin DTF', subp: 'Printer Sublim', cal: 'Mesin Press' };
+function isSupply_(k) { return isMaterial_(k) && SUPPLY_MACHINES_.indexOf(k.machine) >= 0 && (k.unit === 'ml' || k.unit === 'gram' || PACKAGE_SKUS.indexOf(k.code) >= 0 || (k.machine === 'subp' && k.unit === 'meter')); }
+function supplyRank_(code, unit, machine) {
   var i = -1;
   SUPPLY_ORDER_.forEach(function (c, j) { if (i < 0 && code.slice(-(c.length + 1)) === '-' + c) i = j; });
-  return unit === 'ml' ? (i < 0 ? SUPPLY_ORDER_.length : i) : 10;
+  return Math.max(0, SUPPLY_MACHINES_.indexOf(machine)) * 100 + (unit === 'ml' ? (i < 0 ? SUPPLY_ORDER_.length : i) : 10);
 }
 function reorderStatus_(packs, reorder) {
   if (reorder == null || !(reorder > 0)) return null;
@@ -960,7 +964,7 @@ function reorder_(b) {
   return b.reorder;
 }
 function supplySkus_(db) {
-  return db.all('skus').filter(isSupply_).slice().sort(function (a, b) { return supplyRank_(a.code, a.unit) - supplyRank_(b.code, b.unit) || (a.code < b.code ? -1 : 1); });
+  return db.all('skus').filter(isSupply_).slice().sort(function (a, b) { return supplyRank_(a.code, a.unit, a.machine) - supplyRank_(b.code, b.unit, b.machine) || (a.code < b.code ? -1 : 1); });
 }
 function loadedSupplies_(db, close) {
   var out = {};
@@ -984,7 +988,7 @@ function supplyState_(db) {
       var L = loaded[k.code], mine = lots.filter(function (l) { return l.sku_code === k.code; });
       var rack = mine.filter(function (l) { return l.status === 'tersedia' && (!L || l.lot_code !== L.lot.lot_code); });
       return {
-        sku: k.code, name: k.name, unit: k.unit, reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: mine.length,
+        sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: mine.length,
         waiting: mine.filter(function (l) { return l.status === 'menunggu'; }).length,
         loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left || 0, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,
         rack: rack.map(function (l) { return { lot: l.lot_code, batch: l.batch, bin: l.bin, left: l.qty_left || 0, initial: l.qty_initial }; })
@@ -997,23 +1001,23 @@ function supply_route_(ctx, action, b) {
   allow_(ctx, ['op', 'spv'], 'produksi');
   function entry(lot, type, qty, ref, note) { db.insert('stock_ledger', { sku_code: lot.sku_code, lot_code: lot.lot_code, type: type, qty: qty, ref: ref, note: note, by_user: u.code, at: Date.now(), request_key: null }); }
   function release(cur, finish, bin, note) {
-    var lot = cur.lot;
+    var lot = cur.lot, ks = db.find('skus', function (x) { return x.code === lot.sku_code; }), place = (ks && MACHINE_PLACE_[ks.machine]) || 'Mesin';
     if (finish) {
-      entry(lot, 'Habis', -(lot.qty_left || 0), 'Mesin DTF', note || 'Botol / pack habis di mesin');
+      entry(lot, 'Habis', -(lot.qty_left || 0), place, note || 'Kemasan habis di mesin');
       db.update('lots', lot, { qty_left: 0, status: 'habis' });
       recount_(db, lot.sku_code);
     } else {
       if (!bin) throw err_(400, 'Pilih bin tujuan');
       if (!db.find('bins', function (x) { return x.code === bin; })) throw err_(400, 'Bin belum terdaftar di Master Bin');
       db.update('lots', lot, { bin: bin });
-      entry(lot, 'Unloading', 0, bin, 'Mesin DTF ke bin ' + bin);
+      entry(lot, 'Unloading', 0, bin, place + ' ke bin ' + bin);
     }
     db.update('supply_loads', cur.load, { unloaded_at: Date.now(), unloaded_by: u.code, result: finish ? 'habis' : 'rak' });
   }
   if (action === 'load') {
     var code = str_(b, 'lot', 40), prev = b.prev == null ? null : one_(b, 'prev', ['habis', 'rak']), bin = b.bin == null ? null : str_(b, 'bin', 30).toUpperCase();
     var lot = lotByCode_(db, code), sku = supplySkus_(db).filter(function (k) { return k.code === lot.sku_code; })[0];
-    if (!sku) throw err_(400, 'Kemasan ini bukan tinta atau powder DTF');
+    if (!sku) throw err_(400, 'Kemasan ini bukan tinta, powder, atau kertas yang dipasang di mesin');
     if (lot.status !== 'tersedia') throw err_(409, lot.status === 'menunggu' ? 'Botol / pack belum di-put away' : 'Botol / pack ini sudah habis');
     var cur = loadedSupplies_(db, true)[lot.sku_code], replaced = null;
     if (cur) {
@@ -1023,7 +1027,7 @@ function supply_route_(ctx, action, b) {
       replaced = cur.lot.lot_code;
     }
     db.insert('supply_loads', { lot_code: code, sku_code: lot.sku_code, loaded_by: u.code, loaded_at: Date.now() });
-    entry(lot, 'Loading', 0, 'Mesin DTF', lot.bin ? 'Dari bin ' + lot.bin : null);
+    entry(lot, 'Loading', 0, MACHINE_PLACE_[sku.machine], lot.bin ? 'Dari bin ' + lot.bin : null);
     audit_(ctx, 'supply_loaded', 'lot', code, replaced ? { replaced: replaced, prev: prev } : undefined);
     return { status: 201, data: { ok: true, lot: code, sku: lot.sku_code, replaced: replaced } };
   }
