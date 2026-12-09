@@ -142,24 +142,39 @@ async function main() {
   await pay(C.FAT, B, r.data.total, { method: 'Tunai', moka_ref: ' sdp-0012 ' });
   check('nomor nota Moka tersimpan', (await get(B)).pay[0].moka === 'SDP-0012');
   {
-    // Moka: CS mengonfirmasi lunas; nota DTF ditarik dari Moka (tiruan API di harness).
-    check('Moka belum diatur', (await state(C.CS)).moka?.configured === false && (await call(C.CS, 'POST', '/api/moka/sync', {})).status === 409);
+    // Moka: nota DTF ditarik (tiruan API: test/moka-fixture.mjs), order dibuat otomatis, CS melengkapi file lalu klik lunas.
+    let mk = (await state(C.CS)).moka;
     check('operator tidak bisa menarik nota Moka', (await call(C.OPR, 'POST', '/api/moka/sync', {})).status === 403);
-    if (SHEETS) {
-      await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: 'kedaluwarsa', MOKA_REFRESH_TOKEN: 'segarkan', MOKA_CLIENT_ID: 'id', MOKA_CLIENT_SECRET: 'rahasia', MOKA_OUTLET_IDS: '1' }) });
+    if (!mk.configured) check('Moka belum diatur', (await call(C.CS, 'POST', '/api/moka/sync', {})).status === 409);
+    if (SHEETS) await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: 'kedaluwarsa', MOKA_REFRESH_TOKEN: 'segarkan', MOKA_CLIENT_ID: 'id', MOKA_CLIENT_SECRET: 'rahasia', MOKA_OUTLET_IDS: '1', MOKA_AUTO_ORDER: '1' }) });
+    if (SHEETS || mk.configured) {
       r = await call(C.CS, 'POST', '/api/moka/sync', {});
-      check('tarik nota Moka: hanya nota DTF, token diperpanjang', r.status === 200 && r.data.added === 2 && r.data.seen === 3, r);
-      let mk = (await state(C.CS)).moka;
+      check('tarik nota Moka: hanya nota DTF, order dibuat otomatis' + (SHEETS ? ', token diperpanjang' : ''), r.status === 200 && r.data.added === 3 && r.data.seen === 4 && r.data.orders === 3 && r.data.settled === 0, r);
+      let st = await state(C.CS);
+      mk = st.moka;
       const n1 = mk.notes.find((n) => n.no === 'INVUJI001');
-      check('nota Moka hanya berisi baris DTF', mk.configured && n1 && n1.dtf === 46000 && n1.items.length === 1 && n1.outlet === 'OUTLET UJI' && !n1.matched && !mk.notes.some((n) => n.no === 'INVUJIKAOS'));
-      r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
-      const MK = r.data.id;
-      check('CS mengonfirmasi lunas dengan nota Moka', (await pay(C.CS, MK, r.data.total, { moka_ref: 'invuji001' })).status === 201);
+      check('nota Moka hanya berisi baris DTF', mk.configured && mk.autoOrder && n1 && n1.dtf === 46000 && n1.items.length === 1 && n1.outlet === 'OUTLET UJI' && n1.paid && !mk.notes.some((n) => n.no === 'INVUJIKAOS') && !mk.notes.find((n) => n.no === 'INVUJI002').paid);
+      const o1 = st.orders.find((o) => o.mokaRef === 'INVUJI001'), o2 = st.orders.find((o) => o.mokaRef === 'INVUJI002'), o3 = st.orders.find((o) => o.mokaRef === 'INVUJI003');
+      check('order maklon dari Moka: meter dari cm, total dari nota', o1 && o1.source === 'Moka' && o1.type === 'maklon' && o1.status === 'bayar' && o1.total === 46000 && o1.meter === 2 && !o1.file && /^SDP-\d{6}-\d{3,}$/.test(o1.id), o1);
+      check('order retail dari Moka: ukuran DTF A, customer cocok lewat kode', o2 && o2.type === 'retail' && o2.items[0].name === 'DTF A' && o2.items[0].qty === 5 && o2.custCode === 'TK-0001' && o2.total === 50000, o2);
+      check('customer Moka yang tidak ada di database tetap tercatat', o3 && o3.customer === 'Pelanggan Baru Moka' && o3.custCode === null);
+      r = await pay(C.CS, o1.dbId, o1.total, { moka_ref: 'invuji001' });
+      check('CS klik lunas: order Moka tanpa file belum masuk antrian', r.status === 201 && r.data.released === false && (await get(o1.dbId)).status === 'bayar', r);
+      check('Operator tidak bisa melengkapi order Moka', (await post(C.OPR, o1.dbId, 'complete', { file_ref: 'x.pdf' })).status === 403);
+      check('order biasa tidak bisa dilengkapi', (await post(C.CS, B, 'complete', { file_ref: 'x.pdf' })).status === 409);
+      r = await post(C.CS, o1.dbId, 'complete', { file_ref: 'desain-mk01.pdf', files: 3, print_m: 2.1, deadline: '2030-01-02 15:00' });
+      const done1 = await get(o1.dbId);
+      check('CS melengkapi file: order lunas masuk antrian, area print tersimpan', r.status === 200 && r.data.released === true && done1.status === 'antrian' && done1.filmM === 2.1 && done1.files === 3 && done1.file === 'desain-mk01.pdf', [r, done1]);
+      check('melengkapi dua kali ditolak', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf' })).status === 409);
+      r = await post(C.CS, o3.dbId, 'complete', { file_ref: 'baru.png', customer_code: 'TK-0001' });
+      const done3 = await get(o3.dbId);
+      check('lengkapi dulu, belum lunas: tetap menunggu pelunasan; customer bisa dipilih', r.status === 200 && r.data.released === false && done3.status === 'bayar' && done3.custCode === 'TK-0001', [r, done3]);
+      check('lalu CS klik lunas: masuk antrian', (await pay(C.CS, o3.dbId, o3.total)).data?.released === true && (await get(o3.dbId)).status === 'antrian');
       mk = (await state(C.FAT)).moka;
       check('nota Moka tercocokkan', mk.notes.find((n) => n.no === 'INVUJI001').matched === true && mk.notes.find((n) => n.no === 'INVUJI002').matched === false);
       r = await call(C.FAT, 'POST', '/api/moka/sync', {});
-      check('tarik ulang tidak menggandakan nota', r.status === 200 && r.data.added === 0 && (await state(C.FAT)).moka.notes.length === 2, r);
-      await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: null, MOKA_OUTLET_IDS: null, MOKA_SYNCED_AT: null }) });
+      check('tarik ulang tidak menggandakan nota dan order', r.status === 200 && r.data.added === 0 && r.data.orders === 0 && (await state(C.FAT)).moka.notes.length === 3 && (await state(master)).orders.filter((o) => o.source === 'Moka').length === 3, r);
+      if (SHEETS) await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: null, MOKA_OUTLET_IDS: null, MOKA_SYNCED_AT: null, MOKA_AUTO_ORDER: null }) });
     }
   }
   check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
@@ -282,7 +297,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 20);
+  check('versi server dikirim', (await state(C.CS)).api === 21);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
