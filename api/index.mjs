@@ -33407,12 +33407,14 @@ orderRoutes.post("/:id/payments", async (c) => {
   if (!Number.isInteger(amount2)) throw bad("Nominal rupiah harus bilangan bulat");
   const method = oneOf(b, "method", METHODS2);
   const requestKey = reqStr(b, "request_key", 64);
+  const mokaRef = b.moka_ref == null ? "" : String(b.moka_ref).trim().toUpperCase();
+  if (mokaRef && !/^[A-Z0-9][A-Z0-9/._-]{0,39}$/.test(mokaRef)) throw bad("Nomor nota Moka maksimal 40 huruf/angka tanpa spasi");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (await db.prepare("SELECT 1 FROM payments WHERE request_key = ?").bind(requestKey).first()) return { ok: true, duplicate: true, released: false };
     if (o.status === "ditolak") throw conflict("Order sudah ditolak");
     const left = o.total - await paidOf(db, o.id);
     if (amount2 > left) throw conflict(`Nominal melebihi sisa tagihan (${left})`);
-    await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key) VALUES (?,?,?,?,?,?)").bind(o.id, amount2, method, c.get("user").code, now(), requestKey).run();
+    await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?,?,?,?,?,?)").bind(o.id, amount2, method, c.get("user").code, now(), requestKey, mokaRef || null).run();
     const released = await release(db, o.id);
     await audit(db, c.get("user").id, "payment_recorded", "order", o.id, { amount: amount2 });
     return { ok: true, released };
@@ -34013,7 +34015,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 18,
+    api: 19,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34039,7 +34041,7 @@ stateRoutes.get("/", async (c) => {
     const ids = new Set(rows.results.map((r) => r.id));
     const pays = ids.size ? (await db.prepare("SELECT p.* FROM payments p WHERE p.order_id >= ? ORDER BY p.id").bind(Math.min(...ids)).all()).results.filter((p) => ids.has(p.order_id)) : [];
     const byOrder = /* @__PURE__ */ new Map();
-    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at });
+    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at, moka: p.moka_ref ?? null });
     const seeContact = master || ["cs", "crm", "store", "spv", "manager", "fat"].includes(u.role);
     out.orders = rows.results.map((o) => ({
       dbId: o.id,

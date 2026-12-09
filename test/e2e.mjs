@@ -139,7 +139,9 @@ async function main() {
   console.log('# Produksi DTF, QC, kemas, serah terima');
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
   const B = r.data.id;
-  await pay(C.FAT, B, r.data.total, { method: 'Tunai' });
+  check('nota Moka berspasi ditolak', (await pay(C.FAT, B, r.data.total, { method: 'Tunai', moka_ref: 'NOTA 12' })).status === 400);
+  await pay(C.FAT, B, r.data.total, { method: 'Tunai', moka_ref: ' sdp-0012 ' });
+  check('nomor nota Moka tersimpan', (await get(B)).pay[0].moka === 'SDP-0012');
   check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
@@ -260,7 +262,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 18);
+  check('versi server dikirim', (await state(C.CS)).api === 19);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;

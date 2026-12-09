@@ -22,7 +22,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 18, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 19, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -44,7 +44,7 @@ stateRoutes.get('/', async (c) => {
       ? (await db.prepare('SELECT p.* FROM payments p WHERE p.order_id >= ? ORDER BY p.id').bind(Math.min(...ids)).all<any>()).results.filter((p) => ids.has(p.order_id))
       : [];
     const byOrder = new Map<number, any[]>();
-    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)!).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at });
+    for (const p of pays) (byOrder.get(p.order_id) ?? byOrder.set(p.order_id, []).get(p.order_id)!).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at, moka: p.moka_ref ?? null });
     // Nomor WhatsApp hanya untuk peran yang berurusan dengan customer.
     const seeContact = master || ['cs', 'crm', 'store', 'spv', 'manager', 'fat'].includes(u.role);
     out.orders = rows.results.map((o) => ({

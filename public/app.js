@@ -56,6 +56,7 @@ function eye(input){const btn=h('button',{type:'button','aria-label':'Tampilkan 
 let me=null,S=null,PUB=null;
 // Backend: kosong = server Vercel + Supabase; berisi URL Apps Script = Google Spreadsheet (sementara).
 const SHEETS=(window.SDP_CONFIG&&window.SDP_CONFIG.sheetsUrl)||'';
+const API_LATEST=19; // versi kontrak server terbaru (apps-script/Code.gs dan src/routes/state.ts)
 const SHEETS_MAX=8*1024*1024,BIG_MAX=50*1024*1024,PART=3*1024*1024; // berkas desain hingga 50 MB dikirim per potongan 3 MB
 let token='';try{token=sessionStorage.getItem('sdp-token')||'';}catch(e){}
 const setToken=t=>{token=t;try{t?sessionStorage.setItem('sdp-token',t):sessionStorage.removeItem('sdp-token');}catch(e){}};
@@ -824,13 +825,14 @@ V.serah=()=>[h('h1',{},'Goods Issue'),h('p',{class:'muted'},'Setiap serah terima
 
 V.bayar=()=>{const record=is('fat'),open=live().filter(o=>paidOf(o)<o.total);
  const met=sel('Metode pembayaran',['Transfer','QRIS','Tunai'].map(x=>[x,x]),{style:'width:auto'});
- const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid()}),r=>r.released?'Lunas dikonfirmasi. Order masuk antrian cetak.':'Lunas dikonfirmasi. Order menunggu Operator memeriksa file.');
+ const mk=S.api>=19,refs={},refIn=o=>refs[o.dbId]||(refs[o.dbId]=h('input',{placeholder:'No. nota Moka','aria-label':'Nomor nota Moka order '+o.id,maxlength:40,style:'width:11em'}));
+ const settle=(o,ev)=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/payments`,{amount:o.total-paidOf(o),method:met.value,request_key:uid(),moka_ref:mk?refIn(o).value.trim()||undefined:undefined}),r=>r.released?'Lunas dikonfirmasi. Order masuk antrian cetak.':'Lunas dikonfirmasi. Order menunggu Operator memeriksa file.');
  const all=S.orders.flatMap(o=>o.pay.map(p=>({o,p}))).sort((a,b)=>b.p.at-a.p.at).slice(0,100);
- return[h('h1',{},'Payment'),h('p',{class:'muted'},'Alur: CS menotakan di Moka dan mengirim struk ke customer, customer membayar, FAT memverifikasi lalu menekan Konfirmasi lunas, baru order boleh dicetak. Berlaku untuk semua order: DTF dan Sublim, retail maupun B2B.'),
+ return[h('h1',{},'Payment'),h('p',{class:'muted'},'Alur: CS menotakan di Moka dan mengirim struk ke customer, customer membayar, FAT memverifikasi lalu menekan Konfirmasi lunas, baru order boleh dicetak. Berlaku untuk semua order: DTF dan Sublim, retail maupun B2B.'+(S.api>=19?' Isi nomor nota Moka agar pembayaran bisa dicocokkan dengan laporan penjualan Moka.':'')),
  card(h('div',{class:'row'},h('h2',{},'Menunggu verifikasi pembayaran'),record?h('span',{class:'row'},h('span',{class:'muted small'},'Metode:'),met):null),record?null:h('p',{class:'small muted'},'Konfirmasi lunas hanya dilakukan oleh FAT.'),
-  table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Sudah dibayar',o=>money(paidOf(o))],['Status order',stTag],['Aksi',o=>record?h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Konfirmasi lunas'):h('span',{class:'tag warn'},'Menunggu FAT')]],open.slice().reverse(),'Tidak ada order yang menunggu pembayaran')),
+  table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Sudah dibayar',o=>money(paidOf(o))],['Status order',stTag],['Aksi',o=>record?h('div',{class:'row'},mk?refIn(o):null,h('button',{class:'pri',onclick:ev=>settle(o,ev)},'Konfirmasi lunas')):h('span',{class:'tag warn'},'Menunggu FAT')]],open.slice().reverse(),'Tidak ada order yang menunggu pembayaran')),
  card(h('h2',{},'Status per order'),table([['Order',o=>o.id+' · '+o.customer],['Total',o=>money(o.total)],['Dibayar',o=>money(paidOf(o))],['Sisa',o=>money(o.total-paidOf(o))],['Status',payTag],['Resi',o=>h('button',{onclick:()=>copy(resiText(o),'Pesan resi disalin.')},'Salin resi '+o.track)]],live().slice().reverse())),
- card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],['Dikonfirmasi oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
+ card(h('h2',{},'Riwayat pembayaran'),table([['Waktu',x=>dt(x.p.at)],['Order',x=>x.o.id],['Nominal',x=>money(x.p.amount)],['Metode',x=>x.p.method],...(mk?[['Nota Moka',x=>x.p.moka||'-']]:[]),['Dikonfirmasi oleh',x=>x.p.by]],all,'Belum ada pembayaran'))];};
 
 // ---------- Papan kapasitas: kotak per hari, usulan geser, dan catatan untuk SPV ----------
 let papanM='dtf';
@@ -1144,7 +1146,7 @@ function render(){
  document.getElementById('menu').replaceChildren(...GROUPS.flatMap(([title,keys])=>{const ks=keys.filter(k=>ok.includes(k));return ks.length?[h('span',{class:'grp'},title),...ks.map(k=>h('a',{href:'#'+k,'aria-current':k===p?'page':null},icon(PAGE_ICON[k]),PAGES[k]))]:[];}));
  if(p!==shownPage){shownPage=p;const nav=document.getElementById('menu'),on=nav.querySelector('[aria-current]');if(on){const n=nav.getBoundingClientRect(),r=on.getBoundingClientRect();if(r.top<n.top||r.bottom>n.bottom)nav.scrollTop+=r.top-n.top-n.height/2;if(r.left<n.left||r.right>n.right)nav.scrollLeft+=r.left-n.left-12;}}
  try{const made=S&&(p==='cs'||p==='toko')&&S.orders.find(o=>o.dbId===newOrder);
-  const top=[S&&!(S.api>=14)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui. '),'Tempel Code.gs terbaru di Apps Script lalu deploy versi baru. Sebelum itu fitur terbaru (satu langkah selesai cetak, nomor Goods Issue, unggah berkas hingga 50 MB) belum aktif.'):null,
+  const top=[S&&SHEETS&&!(S.api>=API_LATEST)?h('div',{class:'card notice',role:'alert'},h('b',{},'Server spreadsheet belum diperbarui (versi '+(S.api||'?')+', terbaru '+API_LATEST+'). '),'Tempel Code.gs terbaru di Apps Script, jalankan setup(), lalu Deploy > Manage deployments > Edit > New version. Sebelum itu sebagian fitur terbaru belum aktif.'):null,
    made?h('div',{class:'card notice ok'},h('div',{class:'row'},h('h2',{},'Order '+made.id+' tersimpan'),h('button',{onclick:()=>{newOrder=null;render();}},'Tutup')),h('p',{},'Kirim nomor resi ini ke customer untuk melacak order.'),resiBox(made)):null];
   document.getElementById('view').replaceChildren(...[top,V[p]()].flat(Infinity).filter(Boolean));}
  catch(e){console.error(e);document.getElementById('view').replaceChildren(card(h('p',{},'Halaman gagal ditampilkan: '+e.message)));}

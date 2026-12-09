@@ -14,7 +14,7 @@ var SCHEMA = {
   role_access: 'role,pages',
   customers: 'id#,code,name,wa,source,status,verified_by,verified_at#,created_at#,kind,category,email,city,address,since,last_visit,visits#,spending#,segment,sales_type,pricing',
   orders: 'id#,order_no,track_code,type,service,customer_id#,customer_name,wa,source,store,items,meter#,total#,file_ref,file_key,deadline,note,status,stage,priority#,issue,rework_m#,process,receiver,created_by,created_at#,approved_at#,started_at#,finished_at#,qc_by,handed_at#,request_key,fabric_sku,pay_term,termin_days#,slot_at#,gi_no,files#,film_m#',
-  payments: 'id#,order_id#,amount#,method,by_user,at#,request_key',
+  payments: 'id#,order_id#,amount#,method,by_user,at#,request_key,moka_ref',
   skus: 'code,name,svc,unit,stock#,min_stock#,use_per_m#,machine',
   stock_ledger: 'id#,sku_code,type,qty#,ref,by_user,at#,lot_code,note,request_key',
   bins: 'code,note,created_at#',
@@ -1264,6 +1264,13 @@ function buildItems_(b, s) {
   if (!s[w[0]]) throw err_(400, 'Harga sublim untuk lebar ini belum diatur di Pengaturan');
   return [{ name: 'Sublim print + press, ' + w[1].toLowerCase(), qty: m, unit: 'meter', price: s[w[0]], meter: m }];
 }
+// Nomor nota Moka (opsional) untuk mencocokkan pembayaran dengan penjualan di Moka POS.
+function mokaRef_(b) {
+  var v = b.moka_ref == null ? '' : String(b.moka_ref).trim().toUpperCase();
+  if (!v) return null;
+  if (!/^[A-Z0-9][A-Z0-9\/._-]{0,39}$/.test(v)) throw err_(400, 'Nomor nota Moka maksimal 40 huruf/angka tanpa spasi');
+  return v;
+}
 function paidOf_(db, id) { return db.filter('payments', function (p) { return p.order_id === id; }).reduce(function (a, p) { return a + p.amount; }, 0); }
 function release_(db, o) {
   if (['cek', 'bayar'].indexOf(o.status) < 0 || paidOf_(db, o.id) < o.total) return false; // 'cek' hanya untuk order lama
@@ -1386,11 +1393,12 @@ function orderAction_(ctx, id, action, b) {
     var amount = num_(b, 'amount');
     if (amount % 1 !== 0) throw err_(400, 'Nominal rupiah harus bilangan bulat');
     var method = one_(b, 'method', ['Transfer', 'QRIS', 'Tunai']), rk = str_(b, 'request_key', 64);
+    var mokaRef = mokaRef_(b);
     if (db.find('payments', function (p) { return p.request_key === rk; })) return { status: 201, data: { ok: true, duplicate: true, released: false } };
     need(o.status !== 'ditolak', 'Order sudah ditolak');
     var left = o.total - paidOf_(db, o.id);
     need(amount <= left, 'Nominal melebihi sisa tagihan (' + left + ')');
-    db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk });
+    db.insert('payments', { order_id: o.id, amount: amount, method: method, by_user: u.code, at: now, request_key: rk, moka_ref: mokaRef });
     return done({ ok: true, released: release_(db, o) }, 201);
   }
   if (action === 'priority') {
@@ -1830,7 +1838,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 18, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 19, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1838,7 +1846,7 @@ function state_(ctx) {
     var closed = all.filter(function (o) { return o.status === 'selesai' || o.status === 'ditolak'; }).slice(-300);
     var list = all.filter(function (o) { return o.status !== 'selesai' && o.status !== 'ditolak'; }).concat(closed).sort(function (a, b) { return a.id - b.id; });
     var pays = {};
-    db.all('payments').forEach(function (p) { (pays[p.order_id] = pays[p.order_id] || []).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at }); });
+    db.all('payments').forEach(function (p) { (pays[p.order_id] = pays[p.order_id] || []).push({ id: p.id, amount: p.amount, method: p.method, by: p.by_user, at: p.at, moka: p.moka_ref || null }); });
     var contact = master || ['cs', 'crm', 'store', 'spv', 'manager', 'fat'].indexOf(u.role) >= 0;
     out.orders = list.map(function (o) {
       return {
