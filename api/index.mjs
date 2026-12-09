@@ -32451,6 +32451,12 @@ var amount = (v, label) => {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e6 || Math.abs(round32(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
   return v;
 };
+var reorderOf = (b) => {
+  if (b.reorder === void 0) return void 0;
+  if (b.reorder === null || b.reorder === "") return null;
+  if (typeof b.reorder !== "number" || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1e3) throw bad("Titik pengajuan diisi jumlah botol / pack 0 sampai 1000");
+  return b.reorder;
+};
 async function recount(db, sku) {
   await db.prepare("UPDATE skus SET stock = ROUND((SELECT COALESCE(SUM(qty_left), 0) FROM lots WHERE sku_code = ? AND status = 'tersedia')::numeric, 3) WHERE code = ?").bind(sku, sku).run();
 }
@@ -32534,9 +32540,10 @@ inventoryRoutes.post("/sku", async (c) => {
   const unit = oneOf(b, "unit", ["meter", "cm", "ml", "gram", "pcs"]);
   const kind = b.kind == null ? "rm" : oneOf(b, "kind", ["rm", "fg", "svc"]);
   const min = reqNum(b, "min", 0, true);
+  const reorder = reorderOf(b);
   const name = reqStr(b, "name", 150);
   if (await c.env.DB.prepare("SELECT 1 FROM skus WHERE code = ?").bind(code).first()) throw conflict("Kode SKU sudah dipakai");
-  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind) VALUES (?,?,?,?,0,?,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine, kind).run();
+  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind, reorder_pcs) VALUES (?,?,?,?,0,?,?,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine, kind, reorder ?? null).run();
   await audit(c.env.DB, c.get("user").id, "sku_created", "sku", code);
   return c.json({ ok: true }, 201);
 });
@@ -32547,9 +32554,11 @@ inventoryRoutes.put("/sku/:code", async (c) => {
   const kind = b.kind == null ? null : oneOf(b, "kind", ["rm", "fg", "svc"]);
   const code = c.req.param("code");
   if (kind === "svc" && await c.env.DB.prepare("SELECT 1 FROM lots WHERE sku_code = ? AND status <> 'habis'").bind(code).first()) throw conflict("SKU masih punya stok, tidak bisa dijadikan jasa");
+  const reorder = reorderOf(b);
   const r = await c.env.DB.prepare("UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind) WHERE code = ?").bind(min, kind, code).run();
   if (!r.meta.changes) throw notFound("SKU tidak ditemukan");
-  await audit(c.env.DB, c.get("user").id, "sku_updated", "sku", code, { min, kind });
+  if (reorder !== void 0) await c.env.DB.prepare("UPDATE skus SET reorder_pcs = ? WHERE code = ?").bind(reorder, code).run();
+  await audit(c.env.DB, c.get("user").id, "sku_updated", "sku", code, { min, kind, reorder });
   return c.json({ ok: true });
 });
 inventoryRoutes.post("/bin", async (c) => {
@@ -34106,6 +34115,115 @@ mokaRoutes.post("/sync", async (c) => {
   return c.json(await mokaSync(c.env.DB));
 });
 
+// src/lib/supply.ts
+var ORDER = ["CY", "MG", "YL", "BK", "WH"];
+var isSupply = (k) => isMaterial(k) && k.machine === "dtf" && (k.unit === "ml" || k.unit === "gram");
+function supplyRank(code, unit) {
+  const i = ORDER.findIndex((c) => code.endsWith("-" + c));
+  return unit === "ml" ? i < 0 ? ORDER.length : i : 10;
+}
+
+// src/routes/supply.ts
+var OPERATORS2 = ["op", "spv"];
+async function supplySkus(db) {
+  return (await db.prepare("SELECT code, name, machine, unit, kind, reorder_pcs FROM skus").all()).results.filter(isSupply).sort((a, b) => supplyRank(a.code, a.unit) - supplyRank(b.code, b.unit) || (a.code < b.code ? -1 : 1));
+}
+async function loadedSupplies(db, lock = false) {
+  const rows = (await db.prepare(`SELECT * FROM supply_loads WHERE unloaded_at IS NULL ORDER BY id${lock ? " FOR UPDATE" : ""}`).all()).results;
+  const out = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const lot = await db.prepare(`SELECT * FROM lots WHERE lot_code = ?${lock ? " FOR UPDATE" : ""}`).bind(row.lot_code).first();
+    if (!lot || lot.status !== "tersedia") {
+      if (lock) await db.prepare("UPDATE supply_loads SET unloaded_at = ?, unloaded_by = 'sistem', result = 'habis' WHERE id = ?").bind(now(), row.id).run();
+      continue;
+    }
+    out.set(row.sku_code, { load: row, lot });
+  }
+  return out;
+}
+async function supplyState(db) {
+  const skus = await supplySkus(db);
+  if (!skus.length) return { slots: [] };
+  const loaded = await loadedSupplies(db);
+  const marks = skus.map(() => "?").join(",");
+  const lots = (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...skus.map((k) => k.code)).all()).results;
+  return {
+    slots: skus.map((k) => {
+      const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
+      const rack = mine.filter((l) => l.status === "tersedia" && l.lot_code !== L?.lot.lot_code);
+      return {
+        sku: k.code,
+        name: k.name,
+        unit: k.unit,
+        reorder: k.reorder_pcs ?? null,
+        packs: mine.length,
+        waiting: mine.filter((l) => l.status === "menunggu").length,
+        loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,
+        rack: rack.map((l) => ({ lot: l.lot_code, batch: l.batch, bin: l.bin, left: l.qty_left, initial: l.qty_initial }))
+      };
+    })
+  };
+}
+async function release2(db, cur, finish, bin, note, by) {
+  const { lot, load } = cur;
+  if (finish) {
+    await entry(db, lot.sku_code, lot.lot_code, "Habis", -lot.qty_left, "Mesin DTF", note ?? "Botol / pack habis di mesin", by);
+    await db.prepare("UPDATE lots SET qty_left = 0, status = 'habis' WHERE id = ?").bind(lot.id).run();
+    await recount(db, lot.sku_code);
+  } else {
+    if (!bin) throw bad("Pilih bin tujuan");
+    if (!await db.prepare("SELECT 1 FROM bins WHERE code = ?").bind(bin).first()) throw bad("Bin belum terdaftar di Master Bin");
+    await db.prepare("UPDATE lots SET bin = ? WHERE id = ?").bind(bin, lot.id).run();
+    await entry(db, lot.sku_code, lot.lot_code, "Unloading", 0, bin, `Mesin DTF ke bin ${bin}`, by);
+  }
+  await db.prepare("UPDATE supply_loads SET unloaded_at = ?, unloaded_by = ?, result = ? WHERE id = ?").bind(now(), by, finish ? "habis" : "rak", load.id).run();
+}
+var supplyRoutes = new Hono3();
+supplyRoutes.use("*", authn);
+supplyRoutes.post("/load", async (c) => {
+  await allow(c, OPERATORS2, "produksi");
+  const b = await readJson(c);
+  const code = reqStr(b, "lot", 40);
+  const prev = b.prev == null ? null : oneOf(b, "prev", ["habis", "rak"]);
+  const bin = b.bin == null ? null : reqStr(b, "bin", 30).toUpperCase();
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    const lot = await lotOf(db, code);
+    const sku = (await supplySkus(db)).find((k) => k.code === lot.sku_code);
+    if (!sku) throw bad("Kemasan ini bukan tinta atau powder DTF");
+    if (lot.status !== "tersedia") throw conflict(lot.status === "menunggu" ? "Botol / pack belum di-put away" : "Botol / pack ini sudah habis");
+    const cur = (await loadedSupplies(db, true)).get(lot.sku_code);
+    let replaced = null;
+    if (cur) {
+      if (cur.lot.lot_code === code) throw conflict(`${code} sudah terpasang`);
+      if (!prev) throw conflict(`${cur.lot.lot_code} masih terpasang untuk ${sku.name}. Tandai habis atau kembalikan ke rak dulu.`);
+      await release2(db, cur, prev === "habis", bin, null, u.code);
+      replaced = cur.lot.lot_code;
+    }
+    await db.prepare("INSERT INTO supply_loads (lot_code, sku_code, loaded_by, loaded_at) VALUES (?,?,?,?)").bind(code, lot.sku_code, u.code, now()).run();
+    await entry(db, lot.sku_code, code, "Loading", 0, "Mesin DTF", lot.bin ? `Dari bin ${lot.bin}` : null, u.code);
+    await audit(db, u.id, "supply_loaded", "lot", code, replaced ? { replaced, prev } : void 0);
+    return { ok: true, lot: code, sku: lot.sku_code, replaced };
+  });
+  return c.json(out, 201);
+});
+supplyRoutes.post("/unload", async (c) => {
+  await allow(c, OPERATORS2, "produksi");
+  const b = await readJson(c);
+  const sku = reqStr(b, "sku", 60);
+  const finish = b.finish === true;
+  const bin = finish ? null : reqStr(b, "bin", 30).toUpperCase();
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    const cur = (await loadedSupplies(db, true)).get(sku);
+    if (!cur) throw conflict("Tidak ada botol / pack terpasang untuk SKU ini");
+    await release2(db, cur, finish, bin, optStr(b, "note", 300), u.code);
+    await audit(db, u.id, "supply_unloaded", "lot", cur.lot.lot_code, { finish });
+    return { ok: true, lot: cur.lot.lot_code };
+  });
+  return c.json(out);
+});
+
 // src/routes/daily.ts
 var VIEWERS = ["manager", "spv", "op", "qc", "cs", "store", "fat"];
 var SHIFT2_DEFAULT = "16:30";
@@ -34234,7 +34352,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    api: 21,
+    api: 22,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34318,7 +34436,7 @@ stateRoutes.get("/", async (c) => {
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
   if (has("input", "pelanggan")) out.customerCount = (await db.prepare("SELECT COUNT(*) n FROM customers").first()).n;
   if (has("stok", "dashboard", "cycle")) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind, reorder_pcs AS reorder, (SELECT COUNT(*) FROM lots l WHERE l.sku_code = skus.code AND l.status <> 'habis')::int AS packs FROM skus ORDER BY code`).all()).results;
   }
   if (has("stok", "cycle")) {
     out.lots = (await db.prepare(
@@ -34341,6 +34459,7 @@ stateRoutes.get("/", async (c) => {
     const cal = calendarOf(raw2);
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4);
   }
+  if (has("produksi", "stok", "dashboard")) out.supply = await supplyState(db);
   if (has("loss", "dashboard", "laporan")) {
     out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }
@@ -34479,6 +34598,7 @@ manageRoutes.delete("/lots/:code", async (c) => {
     await db.prepare("DELETE FROM stock_ledger WHERE lot_code = ?").bind(code).run();
     await db.prepare("DELETE FROM cycle_lines WHERE lot_code = ?").bind(code).run();
     await db.prepare("DELETE FROM film_loads WHERE lot_code = ?").bind(code).run();
+    await db.prepare("DELETE FROM supply_loads WHERE lot_code = ?").bind(code).run();
     await db.prepare("DELETE FROM lots WHERE id = ?").bind(lot.id).run();
     await recount(db, lot.sku_code);
     await audit(db, c.get("user").id, "manage_lot_delete", "lot", code, lot);
@@ -34502,7 +34622,7 @@ manageRoutes.post("/reset", async (c) => {
   const b = await readJson(c);
   if (b.confirm !== "HAPUS SEMUA") throw bad("Ketik HAPUS SEMUA untuk melanjutkan");
   await c.env.DB.tx(async (db) => {
-    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "supply_loads", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
     if (b.customers === true) await db.prepare("DELETE FROM customers").run();
     await db.prepare("UPDATE skus SET stock = 0").run();
     await audit(db, c.get("user").id, "manage_reset", "all", void 0, { customers: b.customers === true });
@@ -34976,6 +35096,7 @@ function createApp(getEnv) {
   app2.route("/api/capacity", capacityRoutes);
   app2.route("/api/stock", inventoryRoutes);
   app2.route("/api/film", filmRoutes);
+  app2.route("/api/supply", supplyRoutes);
   app2.route("/api/analytics", analyticsRoutes);
   app2.route("/api/daily", dailyRoutes);
   app2.route("/api/customers", customerRoutes);

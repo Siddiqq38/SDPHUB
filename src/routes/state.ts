@@ -6,6 +6,7 @@ import { materialPlan } from './inventory.ts';
 import { cycleState } from './cycle.ts';
 import { mokaState } from './moka.ts';
 import { filmState } from './film.ts';
+import { supplyState } from './supply.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { WORK_BLOCKS_DEFAULT, authn, calendarOf, loadSettings, now, numericSettings, overtimeOf, pagesOf, type AppEnv } from '../core.ts';
@@ -23,7 +24,7 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    api: 21, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 22, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -72,7 +73,7 @@ stateRoutes.get('/', async (c) => {
   // Daftar customer tidak dikirim seluruhnya; layar mencarinya lewat /api/customers/search.
   if (has('input', 'pelanggan')) out.customerCount = (await db.prepare('SELECT COUNT(*) n FROM customers').first<{ n: number }>())!.n;
   if (has('stok', 'dashboard', 'cycle')) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind, reorder_pcs AS reorder, (SELECT COUNT(*) FROM lots l WHERE l.sku_code = skus.code AND l.status <> 'habis')::int AS packs FROM skus ORDER BY code`).all()).results;
   }
   if (has('stok', 'cycle')) {
     // Semua roll yang masih ada, ditambah 100 roll habis terbaru.
@@ -98,6 +99,8 @@ stateRoutes.get('/', async (c) => {
     const cal = calendarOf(raw);
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000);
   }
+  // Tinta dan powder DTF: botol / pack terpasang di mesin dan sisa di rak.
+  if (has('produksi', 'stok', 'dashboard')) out.supply = await supplyState(db);
   if (has('loss', 'dashboard', 'laporan')) {
     out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }

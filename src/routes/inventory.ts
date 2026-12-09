@@ -25,6 +25,14 @@ const amount = (v: unknown, label: string) => {
   return v;
 };
 
+/** Titik pengajuan (jumlah botol / pack). undefined = tidak diubah, null = tanpa titik pengajuan. */
+const reorderOf = (b: Record<string, any>) => {
+  if (b.reorder === undefined) return undefined;
+  if (b.reorder === null || b.reorder === '') return null;
+  if (typeof b.reorder !== 'number' || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1000) throw bad('Titik pengajuan diisi jumlah botol / pack 0 sampai 1000');
+  return b.reorder;
+};
+
 export async function recount(db: Db, sku: string) {
   await db.prepare("UPDATE skus SET stock = ROUND((SELECT COALESCE(SUM(qty_left), 0) FROM lots WHERE sku_code = ? AND status = 'tersedia')::numeric, 3) WHERE code = ?").bind(sku, sku).run();
 }
@@ -126,10 +134,11 @@ inventoryRoutes.post('/sku', async (c) => {
   const unit = oneOf(b, 'unit', ['meter', 'cm', 'ml', 'gram', 'pcs'] as const);
   const kind = b.kind == null ? 'rm' : oneOf(b, 'kind', ['rm', 'fg', 'svc'] as const);
   const min = reqNum(b, 'min', 0, true);
+  const reorder = reorderOf(b);
   const name = reqStr(b, 'name', 150);
   if (await c.env.DB.prepare('SELECT 1 FROM skus WHERE code = ?').bind(code).first()) throw conflict('Kode SKU sudah dipakai');
-  await c.env.DB.prepare('INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind) VALUES (?,?,?,?,0,?,?,?)')
-    .bind(code, name, machine === 'dtf' ? 'dtf' : 'sub', unit, min, machine, kind).run();
+  await c.env.DB.prepare('INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind, reorder_pcs) VALUES (?,?,?,?,0,?,?,?,?)')
+    .bind(code, name, machine === 'dtf' ? 'dtf' : 'sub', unit, min, machine, kind, reorder ?? null).run();
   await audit(c.env.DB, c.get('user').id, 'sku_created', 'sku', code);
   return c.json({ ok: true }, 201);
 });
@@ -140,9 +149,11 @@ inventoryRoutes.put('/sku/:code', async (c) => {
   const kind = b.kind == null ? null : oneOf(b, 'kind', ['rm', 'fg', 'svc'] as const);
   const code = c.req.param('code');
   if (kind === 'svc' && (await c.env.DB.prepare("SELECT 1 FROM lots WHERE sku_code = ? AND status <> 'habis'").bind(code).first())) throw conflict('SKU masih punya stok, tidak bisa dijadikan jasa');
+  const reorder = reorderOf(b);
   const r = await c.env.DB.prepare('UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind) WHERE code = ?').bind(min, kind, code).run();
   if (!r.meta.changes) throw notFound('SKU tidak ditemukan');
-  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', code, { min, kind });
+  if (reorder !== undefined) await c.env.DB.prepare('UPDATE skus SET reorder_pcs = ? WHERE code = ?').bind(reorder, code).run();
+  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', code, { min, kind, reorder });
   return c.json({ ok: true });
 });
 inventoryRoutes.post('/bin', async (c) => {

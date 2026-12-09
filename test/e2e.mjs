@@ -306,7 +306,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 21);
+  check('versi server dikirim', (await state(C.CS)).api === 22);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -656,6 +656,47 @@ async function main() {
     check('potongan harian bisa diubah di Pengaturan', (await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: 25 })).status === 200 && (await state(C.SPV)).film.defaults.nozzle === 25);
     check('potongan negatif ditolak', (await call(master, 'PUT', '/api/admin/settings', { filmEndCm: -1 })).status === 400);
     await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: null });
+  }
+
+  console.log('# Tinta dan powder DTF: nomor botol, pasang di mesin, titik pengajuan');
+  {
+    const sup = async (cl, path, b) => call(cl, 'POST', '/api/supply/' + path, b);
+    const WH = 'SDP-DTF-INK-WH', CY = 'SDP-DTF-INK-CY', PW = 'SDP-DTF-PWD-01';
+    const skuOf = (st, c) => st.skus.find((k) => k.code === c), slotOf = (st, c) => st.supply.slots.find((x) => x.sku === c);
+    let st = await state(master);
+    check('titik pengajuan awal: tinta putih 3 botol, CMYK 1, powder 1', skuOf(st, WH).reorder === 3 && skuOf(st, CY).reorder === 1 && skuOf(st, PW).reorder === 1 && skuOf(st, 'SDP-DTF-FLM-60').reorder == null, st.skus);
+    check('slot tinta urut C, M, Y, K, W, lalu cairan cleaning dan powder', st.supply.slots.map((x) => x.sku.slice(-6)).join() === 'INK-CY,INK-MG,INK-YL,INK-BK,INK-WH,CLN-01,PWD-01', st.supply.slots.map((x) => x.sku));
+    check('GR 4 botol tinta putih bernomor', (await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: WH, batch: 'INKW1', rolls: 4, qty: 1000, supplier: 'PT Tinta' })).data.lots?.join() === 'INKW1-01,INKW1-02,INKW1-03,INKW1-04');
+    check('botol belum put away tidak bisa dipasang', (await sup(C.SPV, 'load', { lot: 'INKW1-01' })).status === 409);
+    for (const l of ['INKW1-01', 'INKW1-02']) await call(C.GDG, 'POST', '/api/stock/putaway', { lot: l, bin: 'A1.2' });
+    st = await state(master);
+    check('4 botol putih: status aman (di atas 3)', skuOf(st, WH).packs === 4 && slotOf(st, WH).waiting === 2 && slotOf(st, WH).rack.length === 2 && slotOf(st, WH).loaded === null, slotOf(st, WH));
+    check('CMYK tanpa stok: 0 botol', skuOf(st, CY).packs === 0 && slotOf(st, CY).packs === 0);
+    check('CS tidak memasang tinta', (await sup(C.CS, 'load', { lot: 'INKW1-01' })).status === 403);
+    check('roll kain bukan tinta / powder', (await sup(C.SPV, 'load', { lot: 'RCVKN001-01' })).status === 400);
+    r = await sup(C.SPV, 'load', { lot: 'INKW1-01' });
+    check('Operator / SPV memasang botol putih 01', r.status === 201 && r.data.sku === WH && r.data.replaced === null, r);
+    check('botol kedua ditolak tanpa keterangan botol lama', (await sup(C.SPV, 'load', { lot: 'INKW1-02' })).status === 409);
+    check('botol yang sama tidak dipasang dua kali', (await sup(C.SPV, 'load', { lot: 'INKW1-01', prev: 'habis' })).status === 409);
+    st = await state(C.SPV);
+    check('state: botol terpasang terlihat di Production Board', slotOf(st, WH).loaded?.lot === 'INKW1-01' && slotOf(st, WH).loaded.batch === 'INKW1' && slotOf(st, WH).rack.map((l) => l.lot).join() === 'INKW1-02', slotOf(st, WH));
+    r = await sup(C.SPV, 'load', { lot: 'INKW1-02', prev: 'habis' });
+    st = await state(master);
+    check('ganti botol: 01 habis, 02 terpasang, sisa 3 botol = perlu pengajuan', r.status === 201 && r.data.replaced === 'INKW1-01' && st.lots.find((l) => l.lot === 'INKW1-01').status === 'habis' && skuOf(st, WH).packs === 3 && slotOf(st, WH).loaded.lot === 'INKW1-02' && skuOf(st, WH).stock === 1000, [r, skuOf(st, WH)]);
+    check('kartu stok: loading dan habis tercatat', st.ledger.some((l) => l.lot === 'INKW1-01' && l.type === 'Habis' && l.qty === -1000) && st.ledger.some((l) => l.lot === 'INKW1-02' && l.type === 'Loading'));
+    check('kembali ke rak butuh bin', (await sup(C.SPV, 'unload', { sku: WH })).status === 400);
+    check('botol dikembalikan ke rak', (await sup(C.SPV, 'unload', { sku: WH, bin: 'A1.2' })).status === 200 && slotOf(await state(C.SPV), WH).loaded === null);
+    check('lepas tanpa botol terpasang ditolak', (await sup(C.SPV, 'unload', { sku: WH, finish: true })).status === 409);
+    await sup(C.SPV, 'load', { lot: 'INKW1-02' });
+    check('botol habis langsung dari mesin', (await sup(C.SPV, 'unload', { sku: WH, finish: true })).status === 200 && skuOf(await state(master), WH).packs === 2);
+    check('titik pengajuan bukan bilangan bulat ditolak', (await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0, reorder: 1.5 })).status === 400);
+    check('titik pengajuan negatif ditolak', (await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0, reorder: -1 })).status === 400);
+    check('Gudang mengubah titik pengajuan', (await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0, reorder: 1 })).status === 200 && skuOf(await state(master), WH).reorder === 1);
+    check('tanpa reorder, titik pengajuan tidak berubah', (await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0 })).status === 200 && skuOf(await state(master), WH).reorder === 1);
+    await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0, reorder: 3 });
+    await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'INKW1-03', bin: 'A1.2' });
+    await sup(C.SPV, 'load', { lot: 'INKW1-03' });
+    check('master menghapus botol terpasang beserta riwayat pasang', (await call(master, 'DELETE', '/api/manage/lots/INKW1-03')).status === 200 && slotOf(await state(C.SPV), WH).loaded === null);
   }
 
   console.log('# Kelola Data (khusus master)');
