@@ -179,6 +179,13 @@ async function main() {
   }
   check('FAT lunas -> langsung antrian (tanpa cek file)', (await get(B)).status === 'antrian');
   const FILM = 'SDP-DTF-FLM-60';
+  {
+    const sk = (await state(master)).skus;
+    const mk = sk.find((k) => k.code === 'SDP-DTF-MKL-CM'), fa = sk.find((k) => k.code === 'SDP-DTF-FG-A'), pr = sk.find((k) => k.code === 'SDP-SUB-FG-PRS');
+    check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'cm' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
+    check('tambah SKU barang jadi satuan cm', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-FG', name: 'DTF UJI', kind: 'fg', machine: 'dtf', unit: 'cm', min: 0 })).status === 201);
+    check('jenis SKU tidak dikenal ditolak', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-X', name: 'X', kind: 'lain', machine: 'dtf', unit: 'pcs', min: 0 })).status === 400);
+  }
   const skuStock = async (code = FILM) => (await state(master)).skus.find((s) => s.code === code).stock;
   const seedState = await state(master);
   check('Rak A1 berisi 10 bin bawaan', ['A1-01', 'A1-05', 'A1-10'].every((c) => (st0 => st0.bins.some((b) => b.code === c && b.note === 'Rak A1'))(seedState)));
@@ -677,7 +684,7 @@ async function main() {
   check('reset butuh kata konfirmasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'ya' })).status === 400);
   check('master membersihkan data simulasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'HAPUS SEMUA', customers: true })).status === 200);
   st2 = await state(master);
-  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 15 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
+  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 25 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
   r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Setelah Reset', wa: '0800' }));
   check('input order setelah reset berjalan', r.status === 201, r);
 

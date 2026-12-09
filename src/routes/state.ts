@@ -72,7 +72,7 @@ stateRoutes.get('/', async (c) => {
   // Daftar customer tidak dikirim seluruhnya; layar mencarinya lewat /api/customers/search.
   if (has('input', 'pelanggan')) out.customerCount = (await db.prepare('SELECT COUNT(*) n FROM customers').first<{ n: number }>())!.n;
   if (has('stok', 'dashboard', 'cycle')) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
   }
   if (has('stok', 'cycle')) {
     // Semua roll yang masih ada, ditambah 100 roll habis terbaru.

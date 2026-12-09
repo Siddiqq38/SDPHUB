@@ -25,7 +25,7 @@ function cmOf(v: unknown, label: string) {
 
 /** SKU PET film: bahan utama mesin DTF. */
 async function filmSkus(db: Db) {
-  const skus = (await db.prepare('SELECT code, machine, unit FROM skus').all<any>()).results;
+  const skus = (await db.prepare('SELECT code, machine, unit, kind FROM skus').all<any>()).results;
   return candidates(skus, 'dtf', null);
 }
 

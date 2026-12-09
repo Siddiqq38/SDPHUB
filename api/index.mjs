@@ -32393,11 +32393,12 @@ bootstrapRoutes.post("/", async (c) => {
 
 // src/lib/materials.ts
 var PACKAGE_SKUS = ["SDP-SUB-TSU-01"];
+var isMaterial = (k) => !k.kind || k.kind === "rm";
 var round3 = (n) => Math.round(n * 1e3) / 1e3;
 var CONFIRMED = ["antrian", "produksi", "curing"];
 var PENDING = ["cek", "revisi", "bayar"];
 function candidates(skus, stage, fabric) {
-  const list = skus.filter((k) => k.machine === stage && k.unit === "meter" && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
+  const list = skus.filter((k) => isMaterial(k) && k.machine === stage && k.unit === "meter" && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
   return stage === "cal" && fabric && list.includes(fabric) ? [fabric] : list;
 }
 var stagesOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
@@ -32460,7 +32461,7 @@ async function lotOf(db, code) {
 }
 var entry = (db, sku, lot, type, qty, ref, note, by, key = null) => db.prepare("INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at, request_key) VALUES (?,?,?,?,?,?,?,?,?)").bind(sku, lot, type, qty, ref, note, by, now(), key).run();
 async function materialData(db) {
-  const skus = (await db.prepare("SELECT code, name, machine, unit FROM skus ORDER BY code").all()).results;
+  const skus = (await db.prepare("SELECT code, name, machine, unit FROM skus WHERE kind = 'rm' ORDER BY code").all()).results;
   const lots = (await db.prepare("SELECT lot_code, sku_code, bin, status, qty_left, qty_initial, received_at FROM lots WHERE status = 'tersedia' ORDER BY id").all()).results;
   return { skus, lots };
 }
@@ -32530,11 +32531,12 @@ inventoryRoutes.post("/sku", async (c) => {
   const b = await readJson(c);
   const code = codeOf(b, "code", "Kode SKU");
   const machine = oneOf(b, "machine", ["dtf", "subp", "cal"]);
-  const unit = oneOf(b, "unit", ["meter", "ml", "gram", "pcs"]);
+  const unit = oneOf(b, "unit", ["meter", "cm", "ml", "gram", "pcs"]);
+  const kind = b.kind == null ? "rm" : oneOf(b, "kind", ["rm", "fg", "svc"]);
   const min = reqNum(b, "min", 0, true);
   const name = reqStr(b, "name", 150);
   if (await c.env.DB.prepare("SELECT 1 FROM skus WHERE code = ?").bind(code).first()) throw conflict("Kode SKU sudah dipakai");
-  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine) VALUES (?,?,?,?,0,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine).run();
+  await c.env.DB.prepare("INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind) VALUES (?,?,?,?,0,?,?,?)").bind(code, name, machine === "dtf" ? "dtf" : "sub", unit, min, machine, kind).run();
   await audit(c.env.DB, c.get("user").id, "sku_created", "sku", code);
   return c.json({ ok: true }, 201);
 });
@@ -33065,7 +33067,7 @@ function cmOf(v, label) {
   return v;
 }
 async function filmSkus(db) {
-  const skus = (await db.prepare("SELECT code, machine, unit FROM skus").all()).results;
+  const skus = (await db.prepare("SELECT code, machine, unit, kind FROM skus").all()).results;
   return candidates(skus, "dtf", null);
 }
 async function loadedRoll(db, lock = false) {
@@ -34313,7 +34315,7 @@ stateRoutes.get("/", async (c) => {
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
   if (has("input", "pelanggan")) out.customerCount = (await db.prepare("SELECT COUNT(*) n FROM customers").first()).n;
   if (has("stok", "dashboard", "cycle")) {
-    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine FROM skus ORDER BY code`).all()).results;
+    out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind FROM skus ORDER BY code`).all()).results;
   }
   if (has("stok", "cycle")) {
     out.lots = (await db.prepare(
@@ -34796,8 +34798,8 @@ analyticsRoutes.post("/", async (c) => {
     payments: await all("SELECT amount, at FROM payments WHERE at >= ?", since),
     logs: await all("SELECT type, reason, value, counted, at FROM logs WHERE at >= ? ORDER BY id", since),
     ledger: await all("SELECT sku_code, type, qty, at, note FROM stock_ledger WHERE at >= ? ORDER BY id", since),
-    filmSkus: (await all("SELECT code FROM skus WHERE machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
-    meterSkus: (await all("SELECT code FROM skus WHERE unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
+    filmSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
+    meterSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
     ready,
     firstOrderAt: (await all("SELECT MIN(created_at) AS t FROM orders"))[0].t
   };
