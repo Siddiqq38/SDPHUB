@@ -645,9 +645,14 @@ async function main() {
     check('kirim ulang kegiatan tidak memotong dua kali', (await film(C.SPV, 'activity', { request_key: qcKey, kind: 'qc', cm: 12 })).data.duplicate === true);
     check('reject tanpa alasan ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5 })).status === 400);
     check('reject tanpa cm ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', note: 'x' })).status === 400);
-    check('reject 5 cm', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh' })).data.left === 99.18);
+    check('reject tanpa customer atau order ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh' })).status === 400);
+    check('reject 5 cm', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh', customer: 'Halo Sablon' })).data.left === 99.18);
+    {
+      const sp = await state(C.SPV);
+      check('reject tercatat dengan penyebab dan customer di kartu stok dan Log QC', sp.ledger.some((l) => l.type === 'Reject' && l.note === 'Tinta meleleh · Customer: Halo Sablon') && sp.loss.some((l) => l.type === 'Reject' && /Tinta meleleh · Customer: Halo Sablon/.test(l.reason)), sp.loss?.slice(0, 2));
+    }
     st = await state(C.SPV);
-    check('Admin/CS boleh mencatat reject', (await film(C.CS, 'activity', { request_key: key(), kind: 'reject', cm: 1, note: 'uji CS' })).status === 201);
+    check('Admin/CS boleh mencatat reject', (await film(C.CS, 'activity', { request_key: key(), kind: 'reject', cm: 1, note: 'uji CS', customer: 'Internal' })).status === 201);
     check('Admin/CS tidak mengembalikan roll ke rak', (await film(C.CS, 'unload', { bin: 'A1.2' })).status === 403);
     check('kegiatan hari ini tercatat', st.film.today['Cek nozzle']?.n === 1 && st.film.today['Cek nozzle'].m === 0.2, st.film.today);
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle' });
@@ -761,9 +766,9 @@ async function main() {
     st = await state(master);
     check('loading film + test film baru 45 cm memotong tinta putih 4,95 ml', r.status === 201 && slotOf(st, WH).loaded.left === 995.05 && st.ledger.some((l) => l.lot === 'INKW2-01' && l.type === 'Pakai per m film' && l.qty === -4.95), slotOf(st, WH));
     check('tinta tanpa baseline tidak dipotong', st.ledger.every((l) => l.code !== CY || l.type !== 'Pakai per m film'));
-    await call(C.SPV, 'POST', '/api/film/activity', { request_key: key(), kind: 'reject', cm: 1000, note: 'uji tinta' });
+    await call(C.SPV, 'POST', '/api/film/activity', { request_key: key(), kind: 'reject', cm: 1000, note: 'uji tinta', customer: 'Internal' });
     check('reject 10 m memotong 110 ml', slotOf(await state(master), WH).loaded.left === 885.05);
-    await call(C.SPV, 'POST', '/api/film/activity', { request_key: key(), kind: 'reject', cm: 8900, note: 'uji tinta habis' });
+    await call(C.SPV, 'POST', '/api/film/activity', { request_key: key(), kind: 'reject', cm: 8900, note: 'uji tinta habis', customer: 'Internal' });
     st = await state(master);
     check('pemakaian melebihi sisa: botol estimasi habis (0) tapi tetap terpasang', slotOf(st, WH).loaded?.left === 0 && slotOf(st, WH).loaded.lot === 'INKW2-01', slotOf(st, WH));
     await call(C.SPV, 'POST', '/api/film/unload', { finish: true });

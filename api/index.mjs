@@ -33417,6 +33417,13 @@ filmRoutes.post("/activity", async (c) => {
       if (!o || o.service !== "dtf") throw bad("Nomor order DTF tidak ditemukan");
       ref = orderNo;
     }
+    let rejectLog = null;
+    if (kind === "reject") {
+      const who = orderNo ? (await db.prepare("SELECT customer_name FROM orders WHERE order_no = ?").bind(orderNo).first()).customer_name : optStr(b, "customer", 150);
+      if (!who) throw bad("Isi customer yang terkena reject, atau pilih order (tulis Internal bila bukan untuk customer)");
+      note = `${note} \xB7 Customer: ${who}`;
+      rejectLog = `PET film reject ${cm} cm: ${note}`;
+    }
     if (label === "Produksi") {
       if (!orderNo) throw bad("Test print yang menjadi yield wajib dipilih ordernya");
       const o = await db.prepare("SELECT status FROM orders WHERE order_no = ?").bind(orderNo).first();
@@ -33425,6 +33432,7 @@ filmRoutes.post("/activity", async (c) => {
     const r = await loadedRoll(db, true);
     if (!r) throw conflict("Belum ada roll PET film terpasang di mesin DTF. Lakukan loading dulu.");
     const left = await consume(db, r.lot, [{ label, qty: round35(cm / 100) }], ref, note, u.code, requestKey);
+    if (rejectLog) await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(orderNo ?? "-", rejectLog.slice(0, 500), u.code, now()).run();
     return { ok: true, lot: r.lot.lot_code, type: label, cm, left };
   });
   return c.json(out, 201);

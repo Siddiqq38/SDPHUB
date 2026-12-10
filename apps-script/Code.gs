@@ -917,11 +917,21 @@ function film_route_(ctx, action, b) {
       if (label === 'Produksi' && ['antrian', 'produksi', 'curing'].indexOf(o.status) < 0) throw err_(409, 'Order ini tidak sedang menunggu atau dalam cetak');
       ref = orderNo;
     } else if (label === 'Produksi') throw err_(400, 'Test print yang menjadi yield wajib dipilih ordernya');
+    // Reject wajib menyebut penyebab dan customer: dari order bila dipilih, selain itu diisi (atau "Internal").
+    var rejectLog = null;
+    if (kind === 'reject') {
+      var who = orderNo ? o.customer_name : opt_(b, 'customer', 150);
+      if (!who) throw err_(400, 'Isi customer yang terkena reject, atau pilih order (tulis Internal bila bukan untuk customer)');
+      why = why + ' · Customer: ' + who;
+      rejectLog = 'PET film reject ' + acm + ' cm: ' + why;
+    }
     var r = loadedRoll_(db, true);
     if (!r) throw err_(409, 'Belum ada roll PET film terpasang di mesin DTF. Lakukan loading dulu.');
     var ap = [{ label: label, qty: round3_(acm / 100) }];
     totalParts_(r.lot, ap);
-    return { status: 201, data: { ok: true, lot: r.lot.lot_code, type: label, cm: acm, left: consume_(ctx, r.lot, ap, ref, why, key) } };
+    var aleft = consume_(ctx, r.lot, ap, ref, why, key);
+    if (rejectLog) db.insert('logs', { order_no: orderNo || '-', type: 'Reject', reason: rejectLog.slice(0, 500), value: null, counted: 0, by_user: u.code, at: Date.now() });
+    return { status: 201, data: { ok: true, lot: r.lot.lot_code, type: label, cm: acm, left: aleft } };
   }
   // unload
   var finish = b.finish === true, rr = loadedRoll_(db, true);
