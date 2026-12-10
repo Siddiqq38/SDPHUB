@@ -77,7 +77,8 @@ const copy=(text,ok)=>navigator.clipboard.writeText(text).then(()=>toast(ok),()=
 const checklist=items=>{const boxes=items.map(()=>h('input',{type:'checkbox'}));return{view:items.map((t,i)=>h('label',{class:'row'},boxes[i],t)),values:()=>boxes.map(b=>b.checked),all:()=>boxes.every(b=>b.checked)};};
 
 // ---------- Komunikasi dengan server ----------
-const TIMEOUT=45000,UPLOAD_TIMEOUT=300000; // unggah foto asli lewat jaringan HP bisa lama
+// Apps Script bisa antre kunci data hingga 25 detik lalu memproses: beri waktu lebih panjang agar tidak menyerah saat data sebenarnya tersimpan.
+const TIMEOUT=SHEETS?120000:45000,UPLOAD_TIMEOUT=300000; // unggah foto asli lewat jaringan HP bisa lama
 // Galat "network" berarti server tidak terjangkau atau bermasalah; layar menawarkan Coba Lagi.
 const netError=(m,extra)=>Object.assign(new Error(m),{network:true},extra);
 async function send(method,path,body){
@@ -85,7 +86,9 @@ async function send(method,path,body){
  try{
   if(SHEETS){
    // text/plain menghindari preflight CORS, yang tidak didukung Apps Script.
-   const res=await fetch(SHEETS,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({method,path,body,token}),redirect:'follow',signal:ctl.signal});
+   // withState: aksi tulis meminta data layar terbaru dalam jawaban yang sama (hemat satu panggilan /api/state).
+   const withState=wantState&&method!=='GET'&&!NO_STATE.test(path)||undefined;
+   const res=await fetch(SHEETS,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({method,path,body,token,withState}),redirect:'follow',signal:ctl.signal});
    let j=null;try{j=await res.json();}catch(e){}
    if(!j)throw netError('Apps Script tidak merespons. Periksa URL dan izin deployment.');
    return j;
@@ -100,13 +103,16 @@ async function send(method,path,body){
   throw netError(ctl.signal.aborted?'Server terlalu lama merespons.':'Tidak dapat terhubung ke server. Periksa koneksi internet.');
  }finally{clearTimeout(limit);}
 }
-let pending=0;
+let pending=0,wantState=false,fresh=null;
+// POST yang hanya membaca data atau mengunggah berkas tidak perlu membawa data layar.
+const NO_STATE=/^\/api\/(files\/|auth\/|analytics$|daily$|capacity\/check$|customers\/(pick|search)$)/;
 function setPending(d){pending+=d;document.getElementById('busy').hidden=pending<=0;}
 /** quiet: penyegaran latar belakang, tanpa ikon loading. */
 async function api(method,path,body,quiet){
  let res;if(!quiet)setPending(1);
  try{res=await send(method,path,body);}finally{if(!quiet)setPending(-1);}
  const{status,data}=res;
+ if(method!=='GET')fresh=status<300&&res.state?res.state:null;
  if(SHEETS&&status===200&&path==='/api/auth/login')setToken(data.token);
  if(SHEETS&&path==='/api/auth/logout')setToken('');
  if(status===401&&me){me=null;S=null;setToken('');goto('masuk');throw Object.assign(new Error('Sesi berakhir, silakan masuk lagi.'),{status});}
@@ -136,7 +142,9 @@ const oops=e=>e.network?netBar(e.message+' Periksa apakah perubahan sudah tersim
 /** Jalankan aksi, muat ulang data dari server, lalu tampilkan hasilnya. Tombol dikunci selama proses. */
 async function act(ev,fn,msg){
  const b=ev?.currentTarget;if(b){b.disabled=true;b.classList.add('wait');}
- try{const r=await fn();await load();render();const m=typeof msg==='function'?msg(r):msg;if(m)toast(m);}
+ try{wantState=true;fresh=null;let r;try{r=await fn();}finally{wantState=false;}
+  // Server Spreadsheet yang sudah baru mengirim data layar bersama jawaban aksi terakhir.
+  if(fresh&&me){S=fresh;fresh=null;netOk();}else await load();render();const m=typeof msg==='function'?msg(r):msg;if(m)toast(m);}
  catch(e){oops(e);if(b){b.disabled=false;b.classList.remove('wait');}}
 }
 // Unggah dua langkah: izin dari server, unggah langsung ke storage, lalu konfirmasi.
@@ -903,25 +911,52 @@ const num3=n=>Number(n).toLocaleString('id-ID',{maximumFractionDigits:3});
 const skuOf=c=>S.skus.find(k=>k.code===c)||{code:c,name:c,unit:''};
 const lotTag=l=>h('span',{class:'tag '+({tersedia:'ok',menunggu:'warn',habis:''})[l.status]},l.status==='menunggu'?'Menunggu put away':l.status);
 const numInput=(aria,extra={})=>h('input',{type:'number',min:0,step:'0.001',inputmode:'decimal','aria-label':aria,placeholder:'0',...extra});
-const lotColumns=[['ID roll',l=>h('b',{},l.lot)],['SKU',l=>h('span',{},l.sku,h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['Batch',l=>l.batch],['Sisa',l=>qtyText(l.left,skuOf(l.sku).unit)+' dari '+num3(l.initial)],['Bin',l=>S.film?.loaded?.lot===l.lot?h('span',{class:'tag ok'},'Mesin DTF'):l.status==='habis'?'-':l.bin||'-'],['GR',l=>h('span',{},dt(l.at),h('br'),h('span',{class:'small muted'},l.supplier+(l.doc?' · '+l.doc:'')+' · '+l.by))],['Status',lotTag]];
+const lotColumns=[['ID roll',l=>h('b',{},l.lot)],['SKU',l=>h('span',{},l.sku,h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['No GR',l=>l.batch],['Sisa',l=>qtyText(l.left,skuOf(l.sku).unit)+' dari '+num3(l.initial)],['Bin',l=>S.film?.loaded?.lot===l.lot?h('span',{class:'tag ok'},'Mesin DTF'):l.status==='habis'?'-':l.bin||'-'],['GR',l=>h('span',{},dt(l.at),h('br'),h('span',{class:'small muted'},l.supplier+(l.doc?' · '+l.doc:'')+' · '+l.by))],['Status',lotTag]];
 const binSelect=aria=>sel(aria,[['','Pilih bin'],...S.bins.map(b=>[b.code,b.code+(b.note?' · '+b.note:'')])],{style:'width:auto'});
-function stockSummary(){const rows=S.skus,open=l=>l.status!=='habis',of=k=>S.lots.filter(l=>l.sku===k.code&&open(l));
+// Urutan tab Stok dan CSV: Raw Material, Finish Good, lalu Jasa; di dalamnya urut kode SKU.
+const KIND_RANK={rm:0,fg:1,svc:2},skuSorted=()=>S.skus.slice().sort((a,b)=>(KIND_RANK[a.kind||'rm']-KIND_RANK[b.kind||'rm'])||(a.code<b.code?-1:a.code>b.code?1:0));
+function stockSummary(){const rows=skuSorted(),open=l=>l.status!=='habis',of=k=>S.lots.filter(l=>l.sku===k.code&&open(l));
  const list=S.lots.filter(l=>l.sku===stockSku).sort((a,b)=>Number(a.status==='habis')-Number(b.status==='habis')),openCount=list.filter(open).length;
  return[card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},'Stok per SKU'),h('button',{class:'pri',onclick:()=>downloadStock(of)},'Unduh Excel (CSV)')),table([['SKU',k=>h('span',{},h('b',{},k.code),h('br'),h('span',{class:'small muted'},k.name))],['Kategori',k=>h('span',{class:'tag'},catOf(k))],['Tersedia',k=>h('b',{},qtyText(k.stock,k.unit))],['Terbooking',k=>{const b=S.materials?.booked?.[k.code];return b?qtyText(b,k.unit):'-';}],['Bebas',k=>qtyText(Math.max(0,Math.round((k.stock-(S.materials?.booked?.[k.code]||0))*1000)/1000),k.unit)],['Menunggu put away',k=>{const w=of(k).filter(l=>l.status==='menunggu').reduce((a,l)=>a+l.left,0);return w?qtyText(w,k.unit):'-';}],['Roll / kemasan',k=>of(k).length],['Bin',k=>[...new Set(of(k).map(l=>l.bin).filter(Boolean))].join(', ')||'-'],['Minimum',k=>k.reorder>0?'Ajukan saat sisa '+k.reorder+' '+packWord(k):k.min?qtyText(k.min,k.unit):'-'],['Status',k=>k.kind==='svc'?h('span',{class:'small muted'},'Jasa, tanpa stok'):reorderOf(k)?reorderTag(k):!k.stock&&!of(k).length?h('span',{class:'tag'},'Kosong'):h('span',{class:'tag '+(k.min&&k.stock<=k.min?'bad':'ok')},k.min&&k.stock<=k.min?'Di bawah minimum':'Aman')],['Rincian',k=>h('button',{onclick:()=>{stockSku=stockSku===k.code?'':k.code;render();if(stockSku)document.getElementById('rollcard')?.scrollIntoView({behavior:'smooth',block:'start'});}},stockSku===k.code?'Tutup':'Lihat roll')]],rows,'Belum ada SKU')),
   stockSku?h('div',{id:'rollcard'},card(h('h2',{},'Roll '+stockSku+' · '+skuOf(stockSku).name),h('p',{class:'small muted'},openCount+' roll / kemasan masih ada'+(list.length>openCount?', '+(list.length-openCount)+' sudah habis (riwayat terbaru).':'.')),table(lotColumns,list,'Belum ada roll untuk SKU ini. Lakukan GR di tab GR, lalu put away.'))):null];}
 // Stok per SKU dan rincian roll yang belum habis, satu file CSV.
 function downloadStock(of){const booked=c=>S.materials?.booked?.[c]||0,unitOf=u=>u==='meter'?'m':u,low=k=>k.min&&k.stock<=k.min,status=k=>reorderOf(k)?REORDER_TAG[reorderOf(k)][0]:low(k)?'Di bawah minimum':'Aman';
  downloadSheets('SDP-stok-'+S.today+'.csv',['SDP Print Hub - Stok SKU','Diunduh '+new Date().toLocaleString('id-ID')],[
-  ['Stok per SKU',['SKU','Kategori','Nama','Satuan','Tersedia','Terbooking','Bebas','Menunggu put away','Roll / kemasan','Bin','Minimum','Titik pengajuan (botol / pack)','Status'],S.skus.map(k=>[k.code,catOf(k),k.name,unitOf(k.unit),k.stock,booked(k.code),Math.max(0,Math.round((k.stock-booked(k.code))*1000)/1000),of(k).filter(l=>l.status==='menunggu').reduce((a,l)=>a+l.left,0),of(k).length,[...new Set(of(k).map(l=>l.bin).filter(Boolean))].join(', '),k.min||0,k.reorder||'',status(k)])],
-  ['Rincian roll',['ID roll','SKU','Nama','Batch','Sisa','Awal','Satuan','Bin','Status','Diterima','Supplier','No. surat jalan'],S.lots.filter(l=>l.status!=='habis').map(l=>{const k=skuOf(l.sku);return[l.lot,l.sku,k.name,l.batch,l.left,l.initial,unitOf(k.unit),l.bin||'',l.status,dt(l.at),l.supplier,l.doc||''];})]]);}
-function stockGR(){const requestKey=uid(),sku=sel('SKU',[['','Pilih SKU'],...S.skus.filter(k=>k.kind!=='svc').map(k=>[k.code,k.code+' · '+k.name+' ('+k.unit+')'])]),batch=h('input',{placeholder:'mis. RCVKN001',autocapitalize:'characters'}),rolls=h('input',{type:'number',min:1,step:1,value:1,inputmode:'numeric'}),qty=numInput('Isi per roll'),supplier=h('input',{}),doc=h('input',{placeholder:'opsional'}),info=h('p',{class:'small muted'});
- const hint=()=>{const unit=sku.value?skuOf(sku.value).unit:'',total=(Number(rolls.value)||0)*(Number(qty.value)||0);info.textContent=total?'Total diterima '+qtyText(total,unit)+'. Setiap roll mendapat ID sendiri.':'Isi per roll dalam satuan SKU. Roll dengan panjang berbeda diinput terpisah.';};
- for(const e of[sku,rolls,qty])e.addEventListener('input',hint);hint();
- const send=ev=>{if(!sku.value||!batch.value.trim()||!(Number(qty.value)>0)||!supplier.value.trim())return toast('Isi SKU, nomor batch, isi per roll, dan supplier.');
-  act(ev,async()=>{const r=await api('POST','/api/stock/gr',{request_key:requestKey,sku:sku.value,batch:batch.value,rolls:Number(rolls.value),qty:Number(qty.value),supplier:supplier.value,doc_no:doc.value||undefined});grDone=r.lots;},'GR tersimpan. Lanjutkan put away.');};
- return[grDone?card(h('h3',{},'GR tersimpan: '+grDone.join(', ')),h('p',{class:'small muted'},'Tulis ID ini pada label roll, lalu simpan ke rak.'),h('button',{class:'pri',onclick:()=>{stockTab='putaway';grDone=null;render();}},'Lanjut put away')):null,
-  card(h('h2',{},'Penerimaan barang (GR)'),h('div',{class:'f'},lab('SKU',sku),lab('Nomor batch',batch),lab('Jumlah roll / kemasan',rolls),lab('Isi per roll / kemasan',qty),lab('Supplier',supplier),lab('No. surat jalan',doc)),info,h('button',{class:'pri',onclick:send},'Simpan GR'),S.skus.length?null:h('p',{},'Daftarkan SKU di tab Master dahulu.'))];}
-// Put away massal: centang banyak roll, pilih satu bin, satu klik. Memakai endpoint /api/stock/putaway per roll (tanpa ubah backend).
+  ['Stok per SKU',['SKU','Kategori','Nama','Satuan','Tersedia','Terbooking','Bebas','Menunggu put away','Roll / kemasan','Bin','Minimum','Titik pengajuan (botol / pack)','Status'],skuSorted().map(k=>[k.code,catOf(k),k.name,unitOf(k.unit),k.stock,booked(k.code),Math.max(0,Math.round((k.stock-booked(k.code))*1000)/1000),of(k).filter(l=>l.status==='menunggu').reduce((a,l)=>a+l.left,0),of(k).length,[...new Set(of(k).map(l=>l.bin).filter(Boolean))].join(', '),k.min||0,k.reorder||'',status(k)])],
+  ['Rincian roll',['ID roll','SKU','Nama','Batch','Sisa','Awal','Satuan','Bin','Status','Diterima','Supplier','Keterangan'],S.lots.filter(l=>l.status!=='habis').map(l=>{const k=skuOf(l.sku);return[l.lot,l.sku,k.name,l.batch,l.left,l.initial,unitOf(k.unit),l.bin||'',l.status,dt(l.at),l.supplier,l.doc||''];})]]);}
+// No GR otomatis: GRRM + tanggal (YYMMDD) + urutan hari itu. Server membuat nomornya (api>=22); ini perkiraan untuk ditampilkan.
+const grNext=()=>{const d=S.today||new Date().toISOString().slice(0,10),pre='GRRM'+d.slice(2,4)+d.slice(5,7)+d.slice(8,10)+'-';const n=S.lots.reduce((a,l)=>String(l.batch||'').startsWith(pre)?Math.max(a,Number(String(l.batch).slice(pre.length))||0):a,0)+1;return pre+String(n).padStart(2,'0');};
+const packName=u=>u==='meter'?'roll':u==='ml'?'botol':u==='gram'?'pack':'kemasan';
+function stockGR(){const requestKey=uid(),auto=grNext(),sku=sel('SKU',[['','Pilih SKU'],...S.skus.filter(k=>k.kind!=='svc').map(k=>[k.code,k.code+' · '+k.name+' ('+k.unit+')'+(k.pack?' · 1 '+packName(k.unit)+' = '+num3(k.pack)+' '+k.unit:'')])]),batch=h('input',{placeholder:'Otomatis: '+auto,autocapitalize:'characters','aria-label':'No GR'}),rolls=h('input',{type:'number',min:1,step:1,value:1,inputmode:'numeric'}),qty=numInput('Isi per kemasan'),supplier=h('input',{}),doc=h('input',{placeholder:'mis. SJ 0123 · diterima Andi',maxlength:150}),info=h('p',{class:'small muted'});
+ let typed=false;qty.addEventListener('input',()=>{typed=true;});
+ sku.addEventListener('change',()=>{const k=skuOf(sku.value);if(k.pack&&(!typed||!qty.value)){qty.value=k.pack;typed=false;}hint();});
+ const hint=()=>{const k=sku.value?skuOf(sku.value):{},unit=k.unit||'',n=Number(rolls.value)||0,q=Number(qty.value)||0,total=n*q;info.textContent=total?'Total diterima '+n+' '+packName(unit)+' x '+qtyText(q,unit)+' = '+qtyText(total,unit)+'. Setiap '+packName(unit)+' mendapat ID sendiri.'+(k.pack&&q!==k.pack?' Perhatian: isi standar Master SKU '+qtyText(k.pack,unit)+'.':''):sku.value&&!k.pack?'Isi standar per kemasan SKU ini belum diatur di Master SKU. Isi manual dalam satuan '+unit+'.':'Pilih SKU; isi per kemasan terisi otomatis dari Master SKU.';};
+ for(const e of[rolls,qty])e.addEventListener('input',hint);hint();
+ const send=ev=>{if(!sku.value||!(Number(qty.value)>0)||!supplier.value.trim())return toast('Isi SKU, isi per kemasan, dan supplier.');
+  const no=batch.value.trim().toUpperCase()||(S.api>=22?undefined:auto),n=Number(rolls.value),q=Number(qty.value),k=skuOf(sku.value);
+  if(k.pack&&q!==k.pack&&!confirm('Isi per kemasan '+qtyText(q,k.unit)+', berbeda dari standar '+qtyText(k.pack,k.unit)+'. Lanjut simpan?'))return;
+  act(ev,async()=>{const r=await api('POST','/api/stock/gr',{request_key:requestKey,sku:sku.value,batch:no,rolls:n,qty:q,supplier:supplier.value,doc_no:doc.value.trim()||undefined});grDone={no:r.batch||no,lots:r.lots};},'GR tersimpan. Lanjutkan put away.');};
+ return[grDone?card(h('h3',{},'GR tersimpan'+(grDone.no?' · No GR '+grDone.no:'')),h('p',{},'ID roll / kemasan: '+grDone.lots.join(', ')),h('p',{class:'small muted'},'Tulis ID ini pada label, lalu simpan ke rak.'),h('button',{class:'pri',onclick:()=>{stockTab='putaway';grDone=null;render();}},'Lanjut put away')):null,
+  card(h('h2',{},'Penerimaan barang (GR)'),h('div',{class:'f'},lab('SKU',sku),lab('No GR (kosongkan = otomatis)',batch),lab('Jumlah roll / botol / kemasan',rolls),lab('Isi per kemasan (otomatis dari Master SKU)',qty),lab('Supplier',supplier),lab('Keterangan (No SJ, penerima)',doc)),info,h('button',{class:'pri',onclick:send},'Simpan GR'),S.skus.length?null:h('p',{},'Daftarkan SKU di tab Master dahulu.')),
+  grFixCard()];}
+// Koreksi isi GR yang salah input: isi awal dan sisa bergeser sebesar selisihnya, tercatat di kartu stok sebagai "Koreksi GR".
+let fixLot='';
+function grFixCard(){if(!(S.api>=22))return null;const list=S.lots.filter(l=>l.status!=='habis').slice().sort((a,b)=>b.at-a.at);if(!list.length)return null;
+ if(!list.some(l=>l.lot===fixLot))fixLot=list[0].lot;
+ const lot=list.find(l=>l.lot===fixLot),k=skuOf(lot.sku),same=list.filter(l=>l.batch===lot.batch&&l.sku===lot.sku&&l.initial===lot.initial),mine=is('gudang','spv','manager','master')||lot.by===me?.code;
+ const pick=sel('Roll yang dikoreksi',list.map(l=>[l.lot,l.lot+' · '+l.sku+' '+skuOf(l.sku).name+' · isi '+qtyText(l.initial,skuOf(l.sku).unit)+(l.left!==l.initial?' (sisa '+qtyText(l.left,skuOf(l.sku).unit)+')':'')]),{value:fixLot,onchange:e=>{fixLot=e.target.value;render();}});
+ const right=numInput('Isi yang benar',{value:k.pack&&k.pack!==lot.initial?k.pack:''}),all=h('input',{type:'checkbox',checked:same.length>1}),why=h('input',{placeholder:'mis. salah ketik, seharusnya 1000 ml','aria-label':'Alasan koreksi'});
+ return card(h('h2',{},'Koreksi isi GR'),h('p',{class:'small muted'},'Untuk isi yang salah input saat GR (mis. tinta diisi 2000 ml, seharusnya 1000 ml). Isi awal dan sisa disesuaikan, tercatat di Kartu stok sebagai "Koreksi GR". Gudang, SPV, dan Manager bisa mengoreksi semua roll; peran lain hanya GR miliknya.'),
+  h('div',{class:'f'},lab('Roll / kemasan',pick),lab('Isi awal yang benar ('+k.unit+')',right),lab('Alasan',why)),
+  h('p',{class:'mt'},h('b',{},lot.lot),' · No GR '+lot.batch+' · isi awal '+qtyText(lot.initial,k.unit)+' · sisa '+qtyText(lot.left,k.unit)+' · diterima '+lot.by),
+  same.length>1?h('label',{class:'row',style:'gap:6px'},all,'Koreksi juga '+(same.length-1)+' kemasan lain di No GR '+lot.batch+' dengan isi yang sama'):null,
+  mine?null:h('p',{class:'small muted'},'GR ini dibuat oleh '+lot.by+'. Minta Gudang, SPV, atau Manager untuk mengoreksi.'),
+  h('button',{class:'mt',onclick:ev=>{const q=Number(right.value);if(!(q>0)||!why.value.trim())return toast('Isi angka yang benar dan alasannya.');if(q===lot.initial)return toast('Isi sudah '+qtyText(q,k.unit)+'.');
+   const lots=all.checked&&same.length>1?same.map(l=>l.lot):[lot.lot];
+   if(!confirm('Ubah isi '+lots.length+' kemasan dari '+qtyText(lot.initial,k.unit)+' menjadi '+qtyText(q,k.unit)+'?'))return;
+   act(ev,()=>api('POST','/api/stock/fix',{lots,qty:q,note:why.value.trim()}),r=>r.fixed+' kemasan dikoreksi. Lihat Kartu stok.');}},'Simpan koreksi'));}
+// Put away massal: centang banyak roll, pilih satu bin, satu klik. Server baru (features putawayMany) menyimpan semua roll dalam satu
+// permintaan; server lama dipanggil per roll.
 let paSel=new Set(),paSku='',paBin='';
 function putawayBulk(wait,place){
  const ids=new Set(wait.map(l=>l.lot));for(const x of[...paSel])if(!ids.has(x))paSel.delete(x);
@@ -934,6 +969,9 @@ function putawayBulk(wait,place){
   if(!bin.value)return toast('Pilih bin tujuan.');
   const lots=wait.filter(l=>paSel.has(l.lot)).map(l=>l.lot),b=ev.currentTarget,to=bin.value;let done=0,err=null;
   b.disabled=true;b.classList.add('wait');
+  if(S.features?.includes('putawayMany')){b.textContent='Menyimpan '+lots.length+' roll...';
+   return act(null,async()=>{const r=await api('POST','/api/stock/putaway',{lots,bin:to});paSel.clear();return r;},r=>(r?.count||lots.length)+' roll disimpan di bin '+to+'.')
+    .finally(()=>{if(b.isConnected){b.disabled=false;b.classList.remove('wait');}});}
   for(const lot of lots){b.textContent='Menyimpan '+(done+1)+' / '+lots.length+'...';
    try{await api('POST','/api/stock/putaway',{lot,bin:to});done++;paSel.delete(lot);}catch(e){err=e;break;}}
   try{await load();}catch(e){}render();
@@ -980,12 +1018,18 @@ function stockLedger(){const body=h('div'),find=h('input',{value:ledgerFind,plac
   body.replaceChildren(table([['Waktu',l=>dt(l.at)],['ID roll',l=>l.lot||'-'],['SKU',l=>l.code],['Jenis',l=>l.type],['Jumlah',l=>l.qty?(l.qty>0?'+':'')+qtyText(l.qty,skuOf(l.code).unit):'-'],['Order / dok / bin',l=>l.ref],['Keterangan',l=>l.note||'-'],['Oleh',l=>l.by||'-']],rows,'Belum ada mutasi.'));};
  find.addEventListener('input',()=>{ledgerFind=find.value;draw();});draw();
  return[card(h('h2',{},'Kartu stok'),h('p',{class:'small muted'},'200 mutasi terbaru.'),find,body)];}
-function stockMaster(){const code=h('input',{placeholder:'mis. KIM001',autocapitalize:'characters'}),name=h('input',{placeholder:'mis. Kain Milano'}),machine=sel('Dipakai di',Object.entries(MACHINES).map(([m,d])=>[m,d.n])),unit=sel('Satuan',[['meter','meter'],['cm','cm'],['ml','ml'],['gram','gram'],['pcs','pcs']]),kind=sel('Jenis',Object.entries(SKU_KIND)),min=numInput('Minimum');
+function stockMaster(){const code=h('input',{placeholder:'mis. KIM001',autocapitalize:'characters'}),name=h('input',{placeholder:'mis. Kain Milano'}),machine=sel('Dipakai di',Object.entries(MACHINES).map(([m,d])=>[m,d.n])),unit=sel('Satuan',[['meter','meter'],['cm','cm'],['ml','ml'],['gram','gram'],['pcs','pcs']]),kind=sel('Jenis',Object.entries(SKU_KIND)),min=numInput('Minimum'),pack=numInput('Isi per kemasan');
  const bin=h('input',{placeholder:'mis. A1.2','aria-label':'Kode bin',autocapitalize:'characters'}),binNote=h('input',{placeholder:'Keterangan rak','aria-label':'Keterangan bin'});
- return[card(h('h2',{},'Tambah SKU'),h('div',{class:'f'},lab('Kode SKU',code),lab('Nama (sama dengan item Moka untuk barang jadi / jasa)',name),lab('Jenis',kind),lab('Dipakai di',machine),lab('Satuan',unit),lab('Stok minimum',min)),h('button',{class:'pri mt',onclick:ev=>{if(!code.value.trim()||!name.value.trim())return toast('Isi kode dan nama SKU.');act(ev,()=>api('POST','/api/stock/sku',{code:code.value,name:name.value,kind:kind.value,machine:machine.value,unit:unit.value,min:Number(min.value)||0}),'SKU ditambahkan.');}},'Tambah SKU')),
+ return[card(h('h2',{},'Tambah SKU'),h('div',{class:'f'},lab('Kode SKU',code),lab('Nama (sama dengan item Moka untuk barang jadi / jasa)',name),lab('Jenis',kind),lab('Dipakai di',machine),lab('Satuan',unit),lab('Stok minimum',min),lab('Isi per kemasan (mis. 1 botol = 1000 ml)',pack)),h('button',{class:'pri mt',onclick:ev=>{if(!code.value.trim()||!name.value.trim())return toast('Isi kode dan nama SKU.');act(ev,()=>api('POST','/api/stock/sku',{code:code.value,name:name.value,kind:kind.value,machine:machine.value,unit:unit.value,min:Number(min.value)||0,...(S.api>=22&&Number(pack.value)>0?{pack:Number(pack.value)}:{})}),'SKU ditambahkan.');}},'Tambah SKU')),
   card(h('h2',{},'Daftar bin'),h('div',{class:'row'},bin,binNote,h('button',{class:'pri',onclick:ev=>{if(!bin.value.trim())return toast('Isi kode bin.');act(ev,()=>api('POST','/api/stock/bin',{code:bin.value,note:binNote.value||undefined}),'Bin ditambahkan.');}},'Tambah bin')),table([['Bin',b=>h('b',{},b.code)],['Keterangan',b=>b.note||'-'],['Isi',b=>S.lots.filter(l=>l.bin===b.code&&l.status!=='habis').map(l=>l.lot).join(', ')||'Kosong'],['Aksi',b=>h('button',{class:'d',onclick:ev=>act(ev,()=>api('POST','/api/stock/bin',{code:b.code,remove:true}),'Bin dihapus.')},'Hapus')]],S.bins,'Belum ada bin.')),
-  card(h('h2',{},'Kategori dan stok minimum per SKU'),h('p',{class:'small muted'},'Kategori = layanan (DTF / Sublim) + jenis (Raw Material, Finish Good, Jasa). Samakan dengan kategori di Moka.'),h('p',{class:'small muted'},'Ajukan saat sisa = titik pengajuan dalam jumlah botol / pack / roll yang belum habis (di rak, menunggu put away, dan terpasang di mesin). Contoh: tinta putih DTF 3, CMYK 1. Kosong atau 0 = tidak dipakai.'),table([['SKU',k=>k.code+' · '+k.name],['Kategori',k=>catOf(k)],['Satuan',k=>k.unit],['Jenis dan minimum',k=>{const v=numInput('Minimum '+k.code,{value:k.min,style:'width:110px'}),kd=sel('Jenis '+k.code,Object.entries(SKU_KIND),{value:k.kind||'rm',style:'width:auto'}),ro=S.api>=22?h('input',{type:'number',min:0,step:1,inputmode:'numeric','aria-label':'Titik pengajuan '+k.code,title:'Titik pengajuan (botol / pack)',placeholder:'botol / pack',value:k.reorder??'',style:'width:110px'}):null;
-   return h('div',{class:'row'},kd,v,ro?lab('Ajukan saat sisa',ro):null,h('button',{onclick:ev=>{if(ro&&ro.value!==''&&!(Number.isInteger(Number(ro.value))&&Number(ro.value)>=0))return toast('Titik pengajuan diisi jumlah botol / pack.');act(ev,()=>api('PUT','/api/stock/sku/'+k.code,{min:Number(v.value)||0,kind:kd.value,...(ro?{reorder:ro.value===''?0:Number(ro.value)}:{})}),k.code+' disimpan.');}},'Simpan'));}]],S.skus))];}
+  card(h('h2',{},'Kategori, stok minimum, isi per kemasan, dan titik pengajuan per SKU'),h('p',{class:'small muted'},'Kategori = layanan (DTF / Sublim) + jenis (Raw Material, Finish Good, Jasa). Samakan dengan kategori di Moka.'),
+   h('p',{class:'small muted'},'Ajukan saat sisa = titik pengajuan dalam jumlah botol / pack / roll yang belum habis (di rak, menunggu put away, dan terpasang di mesin). Contoh: tinta putih DTF 3, CMYK 1. Kosong atau 0 = tidak dipakai.'),
+   S.api>=23?h('p',{class:'small muted'},'Pakai per m PET film = baseline tinta / powder DTF yang dipotong otomatis dari botol / pack terpasang setiap PET film terpotong (cetak, test, reject, margin cetak; margin akhir roll tidak). Kosong = tidak dipotong otomatis. Rekomendasi awal ada di placeholder; kalibrasi dengan angka "aktual" di Production Board setelah botol habis.'):null,
+   table([['SKU',k=>k.code+' · '+k.name],['Kategori',k=>catOf(k)],['Satuan',k=>k.unit],['Jenis, minimum, isi per kemasan, pengajuan',k=>{const v=numInput('Minimum '+k.code,{value:k.min,style:'width:110px',title:'Stok minimum'}),kd=sel('Jenis '+k.code,Object.entries(SKU_KIND),{value:k.kind||'rm',style:'width:auto'}),pk=S.api>=22&&k.kind!=='svc'?numInput('Isi per kemasan '+k.code,{value:k.pack||'',style:'width:110px',placeholder:'Isi/kemasan',title:'Isi standar per kemasan untuk GR'}):null,
+    ro=S.api>=23&&k.kind!=='svc'?h('input',{type:'number',min:0,step:1,inputmode:'numeric','aria-label':'Titik pengajuan '+k.code,title:'Titik pengajuan (botol / pack)',placeholder:'botol / pack',value:k.reorder??'',style:'width:110px'}):null,
+    pm=S.api>=23&&inkFollows(k)?numInput('Pakai per m PET film '+k.code,{value:k.perM??'',style:'width:110px',placeholder:'mis. '+(PER_M_HINT[k.code]??'-'),title:k.unit+' per meter PET film'}):null;
+    return h('div',{class:'row'},kd,v,pk,ro?lab('Ajukan saat sisa',ro):null,pm?lab(k.unit+' per m PET film',pm):null,h('button',{onclick:ev=>{if(ro&&ro.value!==''&&!(Number.isInteger(Number(ro.value))&&Number(ro.value)>=0))return toast('Titik pengajuan diisi jumlah botol / pack.');
+     act(ev,()=>api('PUT','/api/stock/sku/'+k.code,{min:Number(v.value)||0,kind:kd.value,...(pk?{pack:Number(pk.value)||null}:{}),...(ro?{reorder:ro.value===''?0:Number(ro.value)}:{}),...(pm?{per_m:pm.value===''?null:Number(pm.value)}:{})}),k.code+' disimpan.');}},'Simpan'));}]],S.skus))];}
 V.stok=()=>{const head=h('div',{},h('h1',{},'SKU dan inventory'),h('p',{class:'muted'},'Alur: GR, put away ke bin, lalu pemakaian per roll. Stok tersedia adalah jumlah sisa semua roll yang sudah di rak.'));
  if(!(S.api>=5))return[head,card(h('p',{},'Inventory per roll aktif setelah Code.gs diperbarui.'))];
  const tabs=[['ringkas','Stok',true,stockSummary],['gr','GR',is('gudang','op','cs','spv','manager'),stockGR],['putaway','Put away',is('gudang','op','cs','spv','manager'),stockPutaway],['pakai','Pemakaian',is('gudang','op','spv'),stockUse],['kartu','Kartu stok',true,stockLedger],['film','PET film per batch',S.api>=17,filmReportView],['master','Master SKU & Bin',is('gudang','spv'),stockMaster]].filter(t=>t[2]);
@@ -1058,7 +1102,7 @@ function ccCount(){const open=(S.cycle?.counts||[]).filter(s=>s.status==='hitung
 function ccReport(){const last=ccLast(),lots=(S.lots||[]).filter(l=>l.status!=='habis'),body=h('div'),find=h('input',{value:ccFind,placeholder:'Cari SKU, batch, ID roll, atau bin','aria-label':'Cari inventory',style:'max-width:320px'});
  const per=S.skus.filter(isRm).map(k=>{const of=lots.filter(l=>l.sku===k.code);return{k,rolls:of.length,qty:Math.round(of.reduce((a,l)=>a+l.left,0)*1000)/1000,bins:[...new Set(of.map(l=>l.bin).filter(Boolean))].join(', '),oldest:of.length?Math.min(...of.map(l=>l.at)):null};}).filter(x=>x.rolls);
  const draw=()=>{const q=ccFind.trim().toLowerCase(),rows=lots.filter(l=>!q||[l.sku,l.batch,l.lot,l.bin,skuOf(l.sku).name].some(v=>String(v||'').toLowerCase().includes(q)));
-  body.replaceChildren(table([['SKU',l=>h('span',{},h('b',{},l.sku),h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['Batch',l=>l.batch],['ID roll',l=>l.lot],['Bin',l=>l.bin||h('span',{class:'tag warn'},'Belum put away')],['Tgl datang',l=>ccDay(l.at)],['Supplier',l=>l.supplier+(l.doc?' · '+l.doc:'')],['Sisa',l=>h('b',{},qtyText(l.left,skuOf(l.sku).unit))],['Hitung terakhir',l=>last[l.lot]?h('span',{},ccDay(last[l.lot].at),h('br'),h('span',{class:'small muted'},last[l.lot].no+(last[l.lot].variance?' · '+ccSigned(last[l.lot].variance,l.sku):' · sesuai'))):'-']],rows,'Belum ada stok.'));};
+  body.replaceChildren(table([['SKU',l=>h('span',{},h('b',{},l.sku),h('br'),h('span',{class:'small muted'},skuOf(l.sku).name))],['No GR',l=>l.batch],['ID roll',l=>l.lot],['Bin',l=>l.bin||h('span',{class:'tag warn'},'Belum put away')],['Tgl datang',l=>ccDay(l.at)],['Supplier',l=>l.supplier+(l.doc?' · '+l.doc:'')],['Sisa',l=>h('b',{},qtyText(l.left,skuOf(l.sku).unit))],['Hitung terakhir',l=>last[l.lot]?h('span',{},ccDay(last[l.lot].at),h('br'),h('span',{class:'small muted'},last[l.lot].no+(last[l.lot].variance?' · '+ccSigned(last[l.lot].variance,l.sku):' · sesuai'))):'-']],rows,'Belum ada stok.'));};
  find.addEventListener('input',()=>{ccFind=find.value;draw();});draw();
  return[card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},'Ringkasan per SKU'),h('button',{class:'pri',onclick:()=>ccDownload(lots,per,last)},'Unduh Excel (CSV)')),
    table([['SKU',x=>h('span',{},h('b',{},x.k.code),h('br'),h('span',{class:'small muted'},x.k.name))],['Stok',x=>h('b',{},qtyText(x.qty,x.k.unit))],['Roll / kemasan',x=>x.rolls],['Bin',x=>x.bins||'-'],['GR terlama',x=>ccDay(x.oldest)]],per,'Belum ada stok.')),
@@ -1066,7 +1110,7 @@ function ccReport(){const last=ccLast(),lots=(S.lots||[]).filter(l=>l.status!=='
 function ccDownload(lots,per,last){const u=c=>ccUnit(c);
  downloadSheets('SDP-inventory-'+S.today+'.csv',['SDP Print Hub - Laporan Inventory (Cycle Count)','Diunduh '+new Date().toLocaleString('id-ID')],[
   ['Ringkasan per SKU',['SKU','Nama','Satuan','Stok','Roll / kemasan','Bin','GR terlama'],per.map(x=>[x.k.code,x.k.name,u(x.k.code),x.qty,x.rolls,x.bins,ccDay(x.oldest)])],
-  ['Inventory per roll',['SKU','Nama','Batch','ID roll','Bin','Tgl datang','Supplier','No. surat jalan','Awal','Sisa','Satuan','Status','Hitung terakhir','Sesi','Selisih terakhir'],lots.map(l=>{const k=skuOf(l.sku),c=last[l.lot];return[l.sku,k.name,l.batch,l.lot,l.bin||'',ccDay(l.at),l.supplier,l.doc||'',l.initial,l.left,u(l.sku),l.status,c?ccDay(c.at):'',c?c.no:'',c?c.variance||0:''];})]]);}
+  ['Inventory per roll',['SKU','Nama','Batch','ID roll','Bin','Tgl datang','Supplier','Keterangan','Awal','Sisa','Satuan','Status','Hitung terakhir','Sesi','Selisih terakhir'],lots.map(l=>{const k=skuOf(l.sku),c=last[l.lot];return[l.sku,k.name,l.batch,l.lot,l.bin||'',ccDay(l.at),l.supplier,l.doc||'',l.initial,l.left,u(l.sku),l.status,c?ccDay(c.at):'',c?c.no:'',c?c.variance||0:''];})]]);}
 function ccBaselines(){const approver=!!S.cycle?.approver;
  const row=k=>{const b=ccBase(k.code)||{method:'hitung'},unit=ccUnit(k.code);
   const method=sel('Metode '+k.code,[['timbang','Timbang'],['hitung','Hitung / ukur langsung']],{value:b.method,style:'width:auto'}),tare=numInput('Berat wadah '+k.code,{value:b.tare??'',style:'width:100px'}),refQty=numInput('Isi acuan '+k.code,{value:b.refQty??'',style:'width:90px'}),refG=numInput('Berat isi acuan '+k.code,{value:b.refG??'',style:'width:100px'}),full=numInput('Berat kemasan penuh '+k.code,{style:'width:110px',placeholder:'opsional'}),fullQty=numInput('Isi kemasan penuh '+k.code,{style:'width:90px',placeholder:'isi'});
@@ -1096,22 +1140,30 @@ V.cycle=()=>{const head=h('div',{},h('h1',{},'Cycle Count bahan baku'),h('p',{cl
 const REORDER_TAG={aman:['Aman','ok'],ajukan:['Perlu pengajuan','bad'],kosong:['Habis, segera ajukan','bad']};
 const reorderOf=k=>k&&k.reorder>0?(k.packs<=0?'kosong':k.packs<=k.reorder?'ajukan':'aman'):null;
 const packWord=k=>k.unit==='ml'?'botol':k.unit==='meter'?'roll':'pack';
+// Baseline rekomendasi (per meter PET film 60 cm, cakupan gang sheet ±65%). Dikalibrasi dari pemakaian aktual per botol.
+const PER_M_HINT={'SDP-DTF-INK-WH':12,'SDP-DTF-INK-CY':3,'SDP-DTF-INK-MG':3,'SDP-DTF-INK-YL':3,'SDP-DTF-INK-BK':2.5,'SDP-DTF-PWD-01':35};
+const inkFollows=k=>(!k.kind||k.kind==='rm')&&k.machine==='dtf'&&(k.unit==='ml'||k.unit==='gram');
 const reorderTag=k=>{const st=reorderOf(k);return st?h('span',{class:'tag '+REORDER_TAG[st][1]},REORDER_TAG[st][0]):null;};
 const reorderNeeds=list=>(list||[]).filter(k=>['ajukan','kosong'].includes(reorderOf(k)));
 const reorderLine=k=>k.name+' sisa '+k.packs+' '+packWord(k)+' (ajukan saat '+k.reorder+' '+packWord(k)+')';
 function reorderNotice(list,extra){const need=reorderNeeds(list);if(!need.length)return null;const go=openTo(['stok']);
  return h('div',{class:'card notice bad'},h('b',{},'Pengajuan pembelian: '),need.map(reorderLine).join(' · ')+'. ',extra||'Ajukan pembelian, lalu GR dan put away saat barang datang.',go?[' ',h('a',{...go},'Buka SKU & Inventory')]:null);}
 const PLACE={dtf:'Mesin DTF',subp:'Printer sublim',cal:'Mesin press'};
-function supplyPanel(machines,title){if(!(S.api>=22))return null;const slots=(S.supply?.slots||[]).filter(x=>machines.includes(x.machine||'dtf'));if(!slots.length)return null;const run=is('op','spv'),need=reorderNeeds(slots);
+function supplyPanel(machines,title){if(!(S.api>=23))return null;const slots=(S.supply?.slots||[]).filter(x=>machines.includes(x.machine||'dtf'));if(!slots.length)return null;const run=is('op','spv'),need=reorderNeeds(slots);
  const actions=x=>{const pick=sel('Kemasan '+x.sku,[['',x.rack.length?'Pilih '+packWord(x)+' dari rak':'Tidak ada di rak'],...x.rack.map(l=>[l.lot,l.lot+' · bin '+(l.bin||'-')+(x.unit==='meter'?' · '+qtyText(l.left,x.unit):'')])],{style:'width:auto'}),w=packWord(x);
   const load=ev=>{if(!pick.value)return toast('Pilih '+w+' dari rak.');if(x.loaded&&!confirm(x.loaded.lot+' kosong dan diganti '+pick.value+'?'))return;act(ev,()=>api('POST','/api/supply/load',{lot:pick.value,...(x.loaded?{prev:'habis'}:{})}),r=>r.lot+' terpasang'+(r.replaced?', '+r.replaced+' tercatat habis.':'.'));};
   return h('div',{class:'row'},pick,h('button',{class:'pri',onclick:load,disabled:!x.rack.length},x.loaded?'Ganti '+w+' (lama habis)':'Pasang di mesin'),
    x.loaded?h('button',{class:'d',onclick:ev=>{if(!confirm(x.loaded.lot+' habis?'))return;act(ev,()=>api('POST','/api/supply/unload',{sku:x.sku,finish:true}),x.loaded.lot+' tercatat habis.');}},'Tandai habis'):null);};
  return card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},title),need.length?h('span',{class:'tag bad'},need.length+' perlu pengajuan'):h('span',{class:'tag ok'},'Stok aman')),
-  h('p',{class:'small muted'},'Alur sama dengan PET film: GR (tiap botol / pack / roll bernomor), put away ke bin, lalu pasang di mesin. Saat kosong, pilih kemasan berikutnya dan tekan Ganti: yang lama tercatat habis.'+(machines.includes('subp')?' Pemakaian kertas sublim per order tetap dicatat di form selesai produksi.':'')),
+  h('p',{class:'small muted'},'Alur sama dengan PET film: GR (tiap botol / pack / roll bernomor), put away ke bin, lalu pasang di mesin. Saat kosong, pilih kemasan berikutnya dan tekan Ganti: yang lama tercatat habis.'+(machines.includes('subp')?' Pemakaian kertas sublim per order tetap dicatat di form selesai produksi.':'')+(machines.includes('dtf')&&S.api>=23?' Setiap PET film terpotong, botol / pack terpasang ikut berkurang sesuai pakai per m (atur di Master SKU). Saat botol benar-benar habis, angka Aktual dipakai untuk kalibrasi.':'')),
   reorderNotice(slots),
   table([['Bahan',x=>h('span',{},h('b',{},x.name),h('br'),h('span',{class:'small muted'},x.sku+(machines.length>1?' · '+PLACE[x.machine]:'')))],
-   ['Terpasang',x=>x.loaded?h('span',{},h('b',{},x.loaded.lot),h('br'),h('span',{class:'small muted'},'batch '+x.loaded.batch+' · '+qtyText(x.loaded.left,x.unit)+' · dipasang '+dt(x.loaded.at)+' oleh '+x.loaded.by)):h('span',{class:'tag warn'},'Belum ada')],
+   ['Terpasang',x=>x.loaded?h('span',{},h('b',{},x.loaded.lot),h('br'),h('span',{class:'small muted'},'batch '+x.loaded.batch+' · sisa '+qtyText(x.loaded.left,x.unit)+' dari '+qtyText(x.loaded.initial,x.unit)+' · dipasang '+dt(x.loaded.at)+' oleh '+x.loaded.by),
+     x.perM?h('span',{class:'bar',role:'img','aria-label':'Sisa '+Math.round(x.loaded.left/x.loaded.initial*100)+'%'},h('i',{style:'width:'+Math.max(0,Math.min(100,x.loaded.left/x.loaded.initial*100))+'%'})):null,
+     x.perM&&x.loaded.left<=0?h('span',{class:'tag bad'},'Estimasi habis, cek botol'):null):h('span',{class:'tag warn'},'Belum ada')],
+   ...(machines.includes('dtf')&&S.api>=23?[['Pakai per m PET film',x=>h('span',{},x.perM?h('b',{},num3(x.perM)+' '+x.unit+'/m'):h('span',{class:'small muted'},'Belum diatur (tidak dipotong otomatis)'),
+     x.perM&&x.loaded?h('span',{class:'small muted'},h('br'),'± '+num(Math.floor(x.loaded.left/x.perM))+' m PET film lagi'):null,
+     x.last?h('span',{class:'small muted'},h('br'),'Aktual '+x.last.lot+': '+(x.last.perM!=null?num3(x.last.perM)+' '+x.unit+'/m':'-')+' ('+qtyText(x.last.initial,x.unit)+' / '+num3(x.last.meters)+' m)'):null)]]:[]),
    ['Stok',x=>h('span',{},h('b',{},x.packs+' '+packWord(x)),h('br'),h('span',{class:'small muted'},[x.loaded?'1 terpasang':null,x.rack.length+' di rak',x.waiting?x.waiting+' menunggu put away':null].filter(Boolean).join(' · ')))],
    ['Status',x=>reorderTag(x)||h('span',{class:'small muted'},'Titik pengajuan belum diatur')],
    ...(run?[['Aksi',actions]]:[])],slots));}

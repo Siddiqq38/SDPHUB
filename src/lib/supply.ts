@@ -34,3 +34,14 @@ export function reorderStatus(packs: number, reorder: number | null | undefined)
   if (reorder == null || !(reorder > 0)) return null;
   return packs <= 0 ? 'kosong' : packs <= reorder ? 'ajukan' : 'aman';
 }
+
+/** Jenis kartu stok untuk tinta / powder yang terpotong otomatis mengikuti PET film. */
+export const AUTO_USE = 'Pakai per m film';
+/** Potongan PET film yang tidak dicetak (tanpa tinta). */
+export const NO_INK = 'Margin akhir roll';
+/** Rekomendasi awal pakai per meter PET film 60 cm (cakupan ±65%): putih 12 ml, CMY 3 ml, K 2,5 ml, powder 35 g. */
+export const PER_M_HINT: Record<string, number> = {
+  'SDP-DTF-INK-WH': 12, 'SDP-DTF-INK-CY': 3, 'SDP-DTF-INK-MG': 3, 'SDP-DTF-INK-YL': 3, 'SDP-DTF-INK-BK': 2.5, 'SDP-DTF-PWD-01': 35,
+};
+/** Pemakaian aktual satu botol yang habis: isi awal per meter PET film yang tercetak selama terpasang. */
+export const actualPerM = (initial: number, meters: number) => (meters > 0 ? Math.round((initial / meters) * 100) / 100 : null);

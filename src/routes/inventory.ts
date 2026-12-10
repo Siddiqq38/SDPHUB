@@ -5,15 +5,28 @@ import { allow, audit, authn, bad, conflict, notFound, now, oneOf, optStr, readJ
 import type { Db } from '../db.ts';
 import type { Role } from '../domain.ts';
 import { allocate, candidates, type Lot, type Sku, type Stage } from '../lib/materials.ts';
+import { NO_INK } from '../lib/supply.ts';
+import { followFilm } from './supply.ts';
 import { activeJobs, planConfig } from './capacity.ts';
-import { loadSettings } from '../core.ts';
+import { calendarOf, forbidden, loadSettings } from '../core.ts';
+import { localDay } from '../lib/calendar.ts';
 
 export const RECEIVERS: Role[] = ['gudang', 'op', 'cs', 'spv', 'manager']; // GR dan put away: seluruh tim SDP
 export const USERS_OF_STOCK: Role[] = ['gudang', 'op', 'spv'];
 const KEEPERS: Role[] = ['gudang', 'spv'];
 export const USAGE = { produksi: 'Produksi', test: 'Test print', reject: 'Reject', refund: 'Refund', waste: 'Waste' } as const;
 
+const GR_FIXERS: Role[] = ['gudang', 'spv', 'manager']; // boleh koreksi GR siapa pun; peran lain hanya GR miliknya
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
+/** Isi standar per kemasan (Master SKU). undefined = tidak diubah, null = dikosongkan. */
+const packOf = (b: Record<string, any>) => (b.pack === undefined ? undefined : b.pack === null || b.pack === '' || b.pack === 0 ? null : amount(b.pack, 'Isi per kemasan'));
+/** No GR otomatis: GRRM + tanggal lokal (YYMMDD) + urutan hari itu, mis. GRRM261210-01. */
+export const grPrefix = (day: string) => `GRRM${day.slice(2, 4)}${day.slice(5, 7)}${day.slice(8, 10)}-`;
+export function nextGrNo(batches: string[], day: string) {
+  const pre = grPrefix(day);
+  const n = batches.reduce((a, b) => (b.startsWith(pre) ? Math.max(a, Number(b.slice(pre.length)) || 0) : a), 0) + 1;
+  return pre + String(n).padStart(2, '0');
+}
 const CODE = /^[A-Z0-9][A-Z0-9._-]{1,29}$/;
 const codeOf = (b: Record<string, any>, k: string, label: string) => {
   const v = reqStr(b, k, 30).toUpperCase();
@@ -25,6 +38,13 @@ const amount = (v: unknown, label: string) => {
   return v;
 };
 
+/** Pakai per meter PET film (tinta / powder). undefined = tidak diubah, null = tidak dipotong otomatis. */
+const perMOf = (b: Record<string, any>) => {
+  if (b.per_m === undefined) return undefined;
+  if (b.per_m === null || b.per_m === '') return null;
+  if (typeof b.per_m !== 'number' || !Number.isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 10000 || Math.abs(round3(b.per_m) - b.per_m) > 1e-9) throw bad('Pakai per m PET film diisi angka lebih dari 0, maksimal 3 angka desimal');
+  return b.per_m;
+};
 /** Titik pengajuan (jumlah botol / pack). undefined = tidak diubah, null = tanpa titik pengajuan. */
 const reorderOf = (b: Record<string, any>) => {
   if (b.reorder === undefined) return undefined;
@@ -64,6 +84,12 @@ export async function consume(db: Db, lot: any, parts: { label: string; qty: num
   for (const p of parts) await entry(db, lot.sku_code, lot.lot_code, p.label, -p.qty, ref, note, by, key);
   await db.prepare('UPDATE lots SET qty_left = ?, status = ? WHERE id = ?').bind(left, left > 0 ? 'tersedia' : 'habis', lot.id).run();
   await recount(db, lot.sku_code);
+  // PET film terpotong: tinta dan powder yang terpasang ikut berkurang sesuai baseline per meter.
+  const meters = round3(parts.filter((p) => p.label !== NO_INK).reduce((a, p) => a + p.qty, 0));
+  if (meters > 0) {
+    const k = await db.prepare('SELECT code, machine, unit, kind FROM skus WHERE code = ?').bind(lot.sku_code).first<any>();
+    if (k && candidates([k], 'dtf', null).length) await followFilm(db, meters, ref, by);
+  }
   return left;
 }
 function partsOf(b: Record<string, any>) {
@@ -136,9 +162,10 @@ inventoryRoutes.post('/sku', async (c) => {
   const min = reqNum(b, 'min', 0, true);
   const reorder = reorderOf(b);
   const name = reqStr(b, 'name', 150);
+  const pack = packOf(b) ?? null;
   if (await c.env.DB.prepare('SELECT 1 FROM skus WHERE code = ?').bind(code).first()) throw conflict('Kode SKU sudah dipakai');
-  await c.env.DB.prepare('INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind, reorder_pcs) VALUES (?,?,?,?,0,?,?,?,?)')
-    .bind(code, name, machine === 'dtf' ? 'dtf' : 'sub', unit, min, machine, kind, reorder ?? null).run();
+  await c.env.DB.prepare('INSERT INTO skus (code, name, svc, unit, stock, min_stock, machine, kind, reorder_pcs, pack_qty) VALUES (?,?,?,?,0,?,?,?,?,?)')
+    .bind(code, name, machine === 'dtf' ? 'dtf' : 'sub', unit, min, machine, kind, reorder ?? null, pack).run();
   await audit(c.env.DB, c.get('user').id, 'sku_created', 'sku', code);
   return c.json({ ok: true }, 201);
 });
@@ -147,13 +174,16 @@ inventoryRoutes.put('/sku/:code', async (c) => {
   const b = await readJson(c);
   const min = reqNum(b, 'min', 0, true);
   const kind = b.kind == null ? null : oneOf(b, 'kind', ['rm', 'fg', 'svc'] as const);
+  const pack = packOf(b);
   const code = c.req.param('code');
   if (kind === 'svc' && (await c.env.DB.prepare("SELECT 1 FROM lots WHERE sku_code = ? AND status <> 'habis'").bind(code).first())) throw conflict('SKU masih punya stok, tidak bisa dijadikan jasa');
   const reorder = reorderOf(b);
-  const r = await c.env.DB.prepare('UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind) WHERE code = ?').bind(min, kind, code).run();
+  const perM = perMOf(b);
+  const r = await c.env.DB.prepare('UPDATE skus SET min_stock = ?, kind = COALESCE(?, kind), pack_qty = CASE WHEN ? THEN ? ELSE pack_qty END WHERE code = ?').bind(min, kind, pack !== undefined, pack ?? null, code).run();
   if (!r.meta.changes) throw notFound('SKU tidak ditemukan');
   if (reorder !== undefined) await c.env.DB.prepare('UPDATE skus SET reorder_pcs = ? WHERE code = ?').bind(reorder, code).run();
-  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', code, { min, kind, reorder });
+  if (perM !== undefined) await c.env.DB.prepare('UPDATE skus SET use_per_m = ? WHERE code = ?').bind(perM, code).run();
+  await audit(c.env.DB, c.get('user').id, 'sku_updated', 'sku', code, { min, kind, pack, reorder, perM });
   return c.json({ ok: true });
 });
 inventoryRoutes.post('/bin', async (c) => {
@@ -179,18 +209,25 @@ inventoryRoutes.post('/gr', async (c) => {
   const b = await readJson(c);
   const requestKey = reqStr(b, 'request_key', 64);
   const sku = reqStr(b, 'sku', 60);
-  const batch = codeOf(b, 'batch', 'Nomor batch');
+  const auto = b.batch == null || b.batch === '';
+  let batch = auto ? '' : codeOf(b, 'batch', 'No GR');
   const rolls = reqNum(b, 'rolls', 0);
   if (!Number.isInteger(rolls) || rolls > 100) throw bad('Jumlah roll / kemasan 1 sampai 100');
   const qty = amount(b.qty, 'Isi per roll');
   if (!qty) throw bad('Isi per roll harus lebih dari 0');
   const supplier = reqStr(b, 'supplier', 150);
-  const docNo = optStr(b, 'doc_no', 60);
+  const docNo = optStr(b, 'doc_no', 150); // Keterangan: No SJ, penerima, dll.
   const u = c.get('user');
   const result = await c.env.DB.tx(async (db) => {
     const dup = await db.prepare('SELECT lot_code FROM lots WHERE request_key = ? ORDER BY id').bind(requestKey).all<any>();
     if (dup.results.length) return { ok: true, duplicate: true, lots: dup.results.map((x) => x.lot_code) };
     if (!(await db.prepare('SELECT 1 FROM skus WHERE code = ? FOR UPDATE').bind(sku).first())) throw notFound('SKU tidak ditemukan');
+    if (auto) {
+      await db.prepare('SELECT pg_advisory_xact_lock(7311)').run(); // satu No GR otomatis pada satu waktu
+      const day = localDay(now(), calendarOf(await loadSettings(db)));
+      const seen = await db.prepare('SELECT DISTINCT batch FROM lots WHERE batch LIKE ?').bind(grPrefix(day) + '%').all<any>();
+      batch = nextGrNo(seen.results.map((x) => String(x.batch)), day);
+    }
     const used = await db.prepare('SELECT lot_code FROM lots WHERE batch = ?').bind(batch).all<any>();
     let n = used.results.reduce((a, x) => Math.max(a, Number(x.lot_code.slice(batch.length + 1)) || 0), 0);
     const codes: string[] = [];
@@ -198,32 +235,79 @@ inventoryRoutes.post('/gr', async (c) => {
       const code = `${batch}-${String(++n).padStart(2, '0')}`;
       await db.prepare("INSERT INTO lots (lot_code, sku_code, batch, qty_initial, qty_left, status, supplier, doc_no, received_by, received_at, request_key) VALUES (?,?,?,?,?, 'menunggu', ?,?,?,?,?)")
         .bind(code, sku, batch, qty, qty, supplier, docNo, u.code, now(), requestKey).run();
-      await entry(db, sku, code, 'GR', qty, docNo ?? 'GR', supplier, u.code);
+      await entry(db, sku, code, 'GR', qty, batch, supplier + (docNo ? ' · ' + docNo : ''), u.code);
       codes.push(code);
     }
     await audit(db, u.id, 'goods_received', 'sku', sku, { batch, rolls, qty });
-    return { ok: true, lots: codes };
+    return { ok: true, batch, lots: codes };
   });
   return c.json(result, 201);
 });
 
+// Koreksi isi GR yang salah input (mis. 2000 ml seharusnya 1000 ml). Isi awal dan sisa bergeser sebesar selisihnya,
+// tercatat di kartu stok sebagai "Koreksi GR". Gudang, SPV, Manager untuk semua roll; peran lain hanya GR miliknya.
+inventoryRoutes.post('/fix', async (c) => {
+  await allow(c, RECEIVERS, 'stok');
+  const b = await readJson(c);
+  const right = amount(b.qty, 'Isi yang benar');
+  if (!right) throw bad('Isi yang benar harus lebih dari 0');
+  const note = reqStr(b, 'note', 300);
+  const list = b.lots;
+  if (!Array.isArray(list) || !list.length || list.length > 100 || list.some((x) => typeof x !== 'string') || new Set(list).size !== list.length) throw bad('Pilih 1 sampai 100 roll / kemasan');
+  const u = c.get('user');
+  const keeper = u.role === 'master' || GR_FIXERS.includes(u.role);
+  const fixed = await c.env.DB.tx(async (db) => {
+    const plan = [];
+    for (const code of list as string[]) {
+      const l = await lotOf(db, code);
+      if (l.status === 'habis') throw conflict(`${code} sudah habis, tidak bisa dikoreksi`);
+      if (!keeper && l.received_by !== u.code) throw forbidden(`${code} diterima oleh ${l.received_by}. Koreksi oleh Gudang, SPV, atau Manager`);
+      const from = Number(l.qty_initial), d = round3(right - from), left = round3(Number(l.qty_left) + d);
+      if (!d) throw conflict(`${code} isinya sudah ${right}`);
+      if (left < 0) throw conflict(`${code} sudah terpakai ${round3(from - Number(l.qty_left))}, lebih dari isi yang benar`);
+      plan.push({ l, d, left, from });
+    }
+    const skus = new Set<string>();
+    for (const x of plan) {
+      await entry(db, x.l.sku_code, x.l.lot_code, 'Koreksi GR', x.d, x.l.batch, `Isi ${x.from} ke ${right}: ${note}`, u.code);
+      await db.prepare('UPDATE lots SET qty_initial = ?, qty_left = ?, status = ? WHERE id = ?').bind(right, x.left, x.left > 0 ? x.l.status : 'habis', x.l.id).run();
+      await audit(db, u.id, 'gr_corrected', 'lot', x.l.lot_code, { from: x.from, to: right, delta: x.d });
+      skus.add(x.l.sku_code);
+    }
+    for (const k of skus) await recount(db, k);
+    return plan.length;
+  });
+  return c.json({ ok: true, fixed });
+});
+
 // Put away (atau pindah bin). Stok baru dihitung tersedia setelah punya bin.
+// Satu roll ("lot") atau banyak roll sekaligus ("lots", put away massal) dalam satu permintaan.
 inventoryRoutes.post('/putaway', async (c) => {
   await allow(c, RECEIVERS, 'stok');
   const b = await readJson(c);
-  const code = reqStr(b, 'lot', 40);
+  const many = Array.isArray(b.lots);
+  if (many && ((b.lots as unknown[]).length === 0 || (b.lots as unknown[]).length > 200)) throw bad('Pilih 1 sampai 200 roll');
+  const codes = many ? (b.lots as unknown[]).map((x) => reqStr({ lot: x }, 'lot', 40)) : [reqStr(b, 'lot', 40)];
+  if (new Set(codes).size !== codes.length) throw bad('Ada roll yang dipilih dua kali');
   const bin = reqStr(b, 'bin', 30).toUpperCase();
   const u = c.get('user');
   await c.env.DB.tx(async (db) => {
-    const lot = await lotOf(db, code);
-    if (lot.status === 'habis') throw conflict('Roll ini sudah habis');
     if (!(await db.prepare('SELECT 1 FROM bins WHERE code = ?').bind(bin).first())) throw bad('Bin belum terdaftar di Master Bin');
-    if (lot.bin === bin) throw conflict('Roll sudah berada di bin tersebut');
-    await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
-    await entry(db, lot.sku_code, code, lot.bin ? 'Pindah bin' : 'Put away', 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
-    await recount(db, lot.sku_code);
+    // Periksa semua roll dulu agar tidak ada yang tersimpan setengah.
+    const lots = [];
+    for (const code of codes) {
+      const lot = await lotOf(db, code);
+      if (lot.status === 'habis') throw conflict((many ? code + ': ' : '') + 'Roll ini sudah habis');
+      if (lot.bin === bin) throw conflict((many ? code + ': ' : '') + 'Roll sudah berada di bin tersebut');
+      lots.push(lot);
+    }
+    for (const lot of lots) {
+      await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
+      await entry(db, lot.sku_code, lot.lot_code, lot.bin ? 'Pindah bin' : 'Put away', 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
+    }
+    for (const sku of new Set(lots.map((l) => l.sku_code))) await recount(db, sku);
   });
-  return c.json({ ok: true });
+  return c.json(many ? { ok: true, count: codes.length } : { ok: true });
 });
 
 // ---- Pemakaian per roll: produksi, test print, reject, waste dicatat terpisah ----
