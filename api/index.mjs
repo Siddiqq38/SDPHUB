@@ -34264,7 +34264,7 @@ function mokaItems(lines) {
     if (qty <= 0) continue;
     if (/MAKLON/.test(key)) {
       maklon = true;
-      const m = r2(qty / 100);
+      const m = r2(qty);
       items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m });
       continue;
     }
@@ -34295,13 +34295,13 @@ async function mokaOrder(db, note) {
   if (await db.prepare("SELECT 1 FROM payments WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
   const built = mokaItems(JSON.parse(note.items || "[]"));
   if (!built.items.length) return null;
-  const s = numericSettings(await loadSettings(db)), t = now();
-  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0)), files = built.items.length;
+  const t = now();
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
   const cu = await mokaCustomer(db, note.customer);
   const track = newResi();
   const r = await db.prepare(
     `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, '', NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
+       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, ?, NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
   ).bind(
     "TMP-" + track,
     track,
@@ -34312,11 +34312,12 @@ async function mokaOrder(db, note) {
     JSON.stringify(built.items),
     meter,
     note.dtf_total,
+    String(note.customer || "Customer Moka").trim().slice(0, 300) || "Customer Moka",
     "Nota Moka " + note.payment_no + (note.outlet ? " \xB7 " + note.outlet : ""),
     t,
     "moka:" + note.payment_no,
-    files,
-    filmMeter("dtf", meter, files, s),
+    1,
+    meter,
     note.payment_no
   ).run();
   const id = r.meta.last_row_id;

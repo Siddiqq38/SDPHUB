@@ -96,7 +96,7 @@ var SKU_SEED = [
 var PACK_SEED_ = { 'SDP-DTF-FLM-60': 100, 'SDP-DTF-INK-WH': 1000, 'SDP-DTF-INK-CY': 1000, 'SDP-DTF-INK-MG': 1000, 'SDP-DTF-INK-YL': 1000, 'SDP-DTF-INK-BK': 1000, 'SDP-SUB-INK-CY': 1000, 'SDP-SUB-INK-MG': 1000, 'SDP-SUB-INK-YL': 1000, 'SDP-SUB-INK-BK': 1000 };
 // SKU barang jadi (fg) dan jasa (svc): nama sama dengan item di Moka (outlet TIGALAPAN GRAFIKA). Bukan bahan baku, tidak dipotong sebagai bahan.
 var SKU_FG_SEED = [
-  ['SDP-DTF-MKL-CM', 'MAKLON DTF', 'dtf', 'cm', 'dtf', 'svc'],
+  ['SDP-DTF-MKL-CM', 'MAKLON DTF', 'dtf', 'meter', 'dtf', 'svc'],
   ['SDP-DTF-FG-LOGO', 'DTF LOGO', 'dtf', 'pcs', 'dtf', 'fg'],
   ['SDP-DTF-FG-A', 'DTF A', 'dtf', 'pcs', 'dtf', 'fg'],
   ['SDP-DTF-FG-B', 'DTF B', 'dtf', 'pcs', 'dtf', 'fg'],
@@ -2600,13 +2600,13 @@ function mokaPaid_(p) {
   return (p.invoice_payment_records || []).reduce(function (a, r) { return a + (Number(r.amount_received) || 0); }, 0) >= total;
 }
 var MOKA_RETAIL_ = { 'DTF LOGO': 'DTF Logo', 'DTF A': 'DTF A', 'DTF B': 'DTF B', 'DTF C': 'DTF C', 'DTF D': 'DTF D' };
-// Item order dari baris DTF nota Moka. MAKLON DTF: qty dalam cm. Ukuran retail: pcs, panjang film dari tata letak kanvas.
+// Item order dari baris DTF nota Moka. MAKLON DTF: qty dalam meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas.
 function mokaItems_(lines) {
   var items = [], maklon = false;
   lines.forEach(function (i) {
     var qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = String(i.name || '').trim().toUpperCase();
     if (qty <= 0) return;
-    if (/MAKLON/.test(key)) { maklon = true; var m = round2_(qty / 100); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m }); return; }
+    if (/MAKLON/.test(key)) { maklon = true; var m = round2_(qty); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m }); return; }
     var size = MOKA_RETAIL_[key], d = size && RETAIL[size], meter = 0;
     if (d) { var best = Infinity; [[d.w, d.l], [d.l, d.w]].forEach(function (pp) { var per = Math.floor(CANVAS_CM / pp[0]); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * pp[1]); }); meter = best / 100; }
     items.push({ name: size || String(i.name), qty: qty, unit: 'pcs', price: Math.round(net / qty), meter: meter });
@@ -2622,22 +2622,24 @@ function mokaCustomer_(db, name) {
   return db.find('customers', function (c) { return c.status !== 'ditolak' && mokaNorm_(c.name) === n; }) ||
     db.find('customers', function (c) { return c.status !== 'ditolak' && String(c.code).toUpperCase() === first; }) || null;
 }
-// Buat order dari nota Moka (status menunggu pelunasan, file desain dilengkapi CS). null bila sudah ada.
+// Isi otomatis order dari Moka: nama file = nama customer di nota, jumlah file 1, area print = meter nota.
+function mokaFileName_(note) { return String(note.customer || 'Customer Moka').trim().slice(0, 300) || 'Customer Moka'; }
+// Buat order dari nota Moka (status menunggu pelunasan; lunas langsung masuk antrian). null bila sudah ada.
 function mokaOrder_(db, note) {
   if (db.find('orders', function (o) { return o.moka_ref === note.payment_no; })) return null;
   if (db.find('payments', function (p) { return p.moka_ref === note.payment_no; })) return null; // sudah dicatat CS di order manual
   var built = mokaItems_(JSON.parse(note.items || '[]'));
   if (!built.items.length) return null;
   var raw = settings_(db), s = numeric_(raw), cal = calendar_(raw), t = Date.now();
-  var meter = round2_(built.items.reduce(function (a, i) { return a + i.meter; }, 0)), files = built.items.length;
+  var meter = round2_(built.items.reduce(function (a, i) { return a + i.meter; }, 0));
   var cu = mokaCustomer_(db, note.customer);
   var id = db.all('orders').reduce(function (m, o) { return Math.max(m, o.id); }, 0) + 1;
   var orderNo = 'SDP-' + localDay_(t, cal).slice(2).replace(/-/g, '') + '-' + ('00' + id).slice(-Math.max(3, String(id).length));
   var rec = db.insert('orders', {
     id: id, order_no: orderNo, track_code: newResi_(), type: built.type, service: 'dtf', customer_id: cu ? cu.id : null, customer_name: cu ? cu.name : (note.customer || 'Customer Moka'), wa: cu ? cu.wa : '',
-    source: 'Moka', store: null, items: JSON.stringify(built.items), meter: meter, total: note.dtf_total, file_ref: '', file_key: null, deadline: null,
+    source: 'Moka', store: null, items: JSON.stringify(built.items), meter: meter, total: note.dtf_total, file_ref: mokaFileName_(note), file_key: null, deadline: null,
     note: 'Nota Moka ' + note.payment_no + (note.outlet ? ' · ' + note.outlet : ''), status: 'bayar', stage: 'dtf', priority: 0, created_by: 'MOKA', created_at: t,
-    request_key: 'moka:' + note.payment_no, files: files, film_m: filmOf_('dtf', meter, files, s), moka_ref: note.payment_no
+    request_key: 'moka:' + note.payment_no, files: 1, film_m: meter, moka_ref: note.payment_no
   });
   if (cu) db.update('customers', cu, { last_visit: localDay_(t, cal) });
   return rec;
@@ -2708,7 +2710,15 @@ function mokaSync_(db) {
 }
 // Order Moka yang sudah lunas tapi masih tertahan (aturan lama: menunggu file desain) dimasukkan ke antrian.
 function mokaRelease_(db) {
-  var n = 0;
+  var n = 0, notes = {};
+  db.all('moka_notes').forEach(function (x) { notes[x.payment_no] = x; });
+  // Order Moka lama yang belum dicetak dan belum dilengkapi: hitung ulang dari nota (MAKLON DTF dalam meter) dan isi otomatis.
+  db.filter('orders', function (o) { return o.source === 'Moka' && o.created_by === 'MOKA' && ['bayar', 'antrian'].indexOf(o.status) >= 0 && !o.file_ref && !o.file_key && notes[o.moka_ref]; }).forEach(function (o) {
+    var note = notes[o.moka_ref], built = mokaItems_(JSON.parse(note.items || '[]'));
+    if (!built.items.length) return;
+    var meter = round2_(built.items.reduce(function (a, i) { return a + i.meter; }, 0));
+    db.update('orders', o, { items: JSON.stringify(built.items), type: built.type, meter: meter, files: 1, film_m: meter, file_ref: mokaFileName_(note) });
+  });
   db.filter('orders', function (o) { return o.source === 'Moka' && o.status === 'bayar'; }).forEach(function (o) { if (release_(db, o)) n++; });
   return n;
 }
@@ -2757,6 +2767,7 @@ function setup() {
   // Titik pengajuan awal tinta dan powder DTF (botol / pack). Nilai yang sudah diatur tidak ditimpa.
   db.all('skus').forEach(function (k) { if (k.reorder_pcs == null && REORDER_SEED_[k.code] != null) db.update('skus', k, { reorder_pcs: REORDER_SEED_[k.code] }); });
   SKU_FG_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4], kind: k[5] }); });
+  db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit === 'cm') db.update('skus', k, { unit: 'meter' }); }); // Moka menjual MAKLON DTF per meter
   db.all('skus').forEach(function (k) { if (k.pack_qty == null && PACK_SEED_[k.code]) db.update('skus', k, { pack_qty: PACK_SEED_[k.code] }); });
   if (db.find('skus', function (x) { return x.code === CC_SEED.sku_code; }) && !db.find('cc_baselines', function (x) { return x.sku_code === CC_SEED.sku_code; })) db.insert('cc_baselines', Object.assign({ updated_at: Date.now() }, CC_SEED));
   if (!db.all('bins').length) BIN_SEED.forEach(function (c) { db.insert('bins', { code: c, note: 'Rak A1', created_at: Date.now() }); });

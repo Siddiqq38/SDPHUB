@@ -12,10 +12,10 @@ export function mokaReply(url, auth, form) {
   const payments = page2
     ? [
         { payment_no: 'INVUJI002', outlet_id: 1, created_at: at, customer_name: 'TK-0001 Toko', total_collected: 50000, payment_type: 'invoice', invoice_payment_records: [], is_refunded: false, checkouts: [line('DTF A', 'STICKER', 5, 50000)] },
-        { payment_no: 'INVUJI003', outlet_id: 1, created_at: at, customer_name: 'Pelanggan Baru Moka', total_collected: 34500, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 34500 }], is_refunded: false, checkouts: [line('MAKLON DTF', 'MAKLON DTF', 150, 34500)] },
+        { payment_no: 'INVUJI003', outlet_id: 1, created_at: at, customer_name: 'Pelanggan Baru Moka', total_collected: 34500, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 34500 }], is_refunded: false, checkouts: [line('MAKLON DTF', 'MAKLON DTF', 1.5, 34500)] },
       ]
     : [
-        { payment_no: 'INVUJI001', outlet_id: 1, created_at: at, customer_name: 'MK01 Uji', total_collected: 75000, payment_type: 'cash', is_refunded: false, checkouts: [line('MAKLON DTF', 'MAKLON DTF', 200, 46000), line('KAOS HITAM L', 'COMBED 24S', 1, 29000)] },
+        { payment_no: 'INVUJI001', outlet_id: 1, created_at: at, customer_name: 'MK01 Uji', total_collected: 75000, payment_type: 'cash', is_refunded: false, checkouts: [line('MAKLON DTF', 'MAKLON DTF', 2, 46000), line('KAOS HITAM L', 'COMBED 24S', 1, 29000)] },
         { payment_no: 'INVUJIKAOS', outlet_id: 1, created_at: at, customer_name: 'Walk in', total_collected: 45000, payment_type: 'cash', is_refunded: false, checkouts: [line('KAOS PUTIH M', 'COMBED 24S', 1, 45000), line('DEFECT DTF', 'REJECT', 1, 30000)] },
       ];
   return [200, { data: { payments, completed: page2, next_url: page2 ? '' : url + '&halaman=2&access_token=rahasia' } }];

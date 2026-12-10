@@ -3,7 +3,7 @@
 import { Hono } from 'hono';
 import { allow, authn, conflict, HttpError, loadSettings, now, numericSettings, type AppEnv } from '../core.ts';
 import type { Db } from '../db.ts';
-import { CANVAS_CM, RETAIL, filmMeter, newResi } from '../domain.ts';
+import { CANVAS_CM, RETAIL, newResi } from '../domain.ts';
 import { localDay } from '../lib/calendar.ts';
 
 const MOKA_API = process.env.MOKA_API_URL || 'https://api.mokapos.com'; // MOKA_API_URL hanya untuk uji
@@ -39,14 +39,14 @@ export function mokaPaid(p: any) {
 }
 const MOKA_RETAIL: Record<string, string> = { 'DTF LOGO': 'DTF Logo', 'DTF A': 'DTF A', 'DTF B': 'DTF B', 'DTF C': 'DTF C', 'DTF D': 'DTF D' };
 const r2 = (n: number) => Math.round(n * 100) / 100;
-/** Item order dari baris DTF nota. MAKLON DTF: qty cm. Ukuran retail: pcs, panjang film dari tata letak kanvas. */
+/** Item order dari baris DTF nota. MAKLON DTF: qty meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas. */
 export function mokaItems(lines: { name?: string; qty?: number; net?: number; refunded?: number }[]) {
   const items: { name: string; qty: number; unit: string; price: number; meter: number }[] = [];
   let maklon = false;
   for (const i of lines) {
     const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = String(i.name ?? '').trim().toUpperCase();
     if (qty <= 0) continue;
-    if (/MAKLON/.test(key)) { maklon = true; const m = r2(qty / 100); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m }); continue; }
+    if (/MAKLON/.test(key)) { maklon = true; const m = r2(qty); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m }); continue; }
     const size = MOKA_RETAIL[key], d = size ? RETAIL[size] : undefined;
     let meter = 0;
     if (d) { let best = Infinity; for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) { const per = Math.floor(CANVAS_CM / a); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l); } meter = best / 100; }
@@ -68,15 +68,15 @@ async function mokaOrder(db: Db, note: any) {
   if (await db.prepare('SELECT 1 FROM payments WHERE moka_ref = ?').bind(note.payment_no).first()) return null; // sudah dicatat CS di order manual
   const built = mokaItems(JSON.parse(note.items || '[]'));
   if (!built.items.length) return null;
-  const s = numericSettings(await loadSettings(db)), t = now();
-  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0)), files = built.items.length;
+  const t = now();
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
   const cu = await mokaCustomer(db, note.customer);
   const track = newResi();
   const r = await db.prepare(
     `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, '', NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`,
-  ).bind('TMP-' + track, track, built.type, cu?.id ?? null, cu?.name ?? (note.customer || 'Customer Moka'), cu?.wa ?? '', JSON.stringify(built.items), meter, note.dtf_total,
-    'Nota Moka ' + note.payment_no + (note.outlet ? ' · ' + note.outlet : ''), t, 'moka:' + note.payment_no, files, filmMeter('dtf', meter, files, s), note.payment_no).run();
+       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, ?, NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`,
+  ).bind('TMP-' + track, track, built.type, cu?.id ?? null, cu?.name ?? (note.customer || 'Customer Moka'), cu?.wa ?? '', JSON.stringify(built.items), meter, note.dtf_total, String(note.customer || 'Customer Moka').trim().slice(0, 300) || 'Customer Moka',
+    'Nota Moka ' + note.payment_no + (note.outlet ? ' · ' + note.outlet : ''), t, 'moka:' + note.payment_no, 1, meter, note.payment_no).run(); // isi otomatis: file = nama customer nota, 1 file, area print = meter
   const id = r.meta.last_row_id;
   await db.prepare('UPDATE orders SET order_no = ? WHERE id = ?').bind(`SDP-${localDay(t).slice(2).replace(/-/g, '')}-${String(id).padStart(3, '0')}`, id).run();
   if (cu) await db.prepare('UPDATE customers SET last_visit = ? WHERE id = ?').bind(localDay(t), cu.id).run();

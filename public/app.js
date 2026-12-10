@@ -756,12 +756,11 @@ V.harian=()=>{const head=h('div',{},h('h1',{},'Laporan Harian'),h('p',{class:'mu
 // Order yang dibuat otomatis dari nota Moka dan belum punya file desain.
 // Sejak api 26 order Moka yang lunas langsung masuk antrian; file desain tetap bisa dilengkapi CS sebelum cetak.
 const needsFile=o=>o.source==='Moka'&&!o.file&&!o.fileKey&&(o.status==='bayar'||(S.api>=26&&o.status==='antrian'));
-function completeForm(o){const ref=h('input',{placeholder:'Nama file / tautan Drive','aria-label':'File desain order '+o.id,style:'width:220px'}),up=h('input',{type:'file','aria-label':'Unggah file desain'}),
+function completeForm(o){const ref=h('input',{placeholder:'Nama file / tautan Drive','aria-label':'File desain order '+o.id,style:'width:220px',value:o.customer||''}),
   files=h('input',{type:'number',min:1,step:1,placeholder:'Jumlah file','aria-label':'Jumlah file desain',style:'width:110px'}),print=h('input',{type:'number',min:1,step:1,placeholder:'Area print (cm)','aria-label':'Area print aktual (cm)',style:'width:140px'}),
   dl=h('input',{type:'date','aria-label':'Deadline'}),cust=o.custCode?null:h('input',{placeholder:'Kode customer (opsional)','aria-label':'Kode customer',style:'width:170px'});
- return[o.custCode?null:h('span',{class:'tag warn'},'Customer belum cocok di database'),ref,up,files,o.type==='maklon'?print:null,dl,cust,h('button',{class:'pri',onclick:ev=>act(ev,async()=>{if(!ref.value.trim()&&!up.files.length)throw new Error('Isi nama file atau unggah file desain.');
-  const key=up.files.length?await upload('artwork',up.files[0]):undefined;
-  return api('POST',`/api/orders/${o.dbId}/complete`,{file_ref:ref.value.trim()||up.files[0].name,file_key:key,files:files.value?Number(files.value):undefined,print_m:print.value?Number(print.value)/100:undefined,deadline:dl.value||undefined,customer_code:cust&&cust.value.trim()?cust.value.trim().toUpperCase():undefined});},
+ return[o.custCode?null:h('span',{class:'tag warn'},'Customer belum cocok di database'),ref,files,o.type==='maklon'?print:null,dl,cust,h('button',{class:'pri',onclick:ev=>act(ev,async()=>{if(!ref.value.trim())throw new Error('Isi nama file.');
+  return api('POST',`/api/orders/${o.dbId}/complete`,{file_ref:ref.value.trim(),files:files.value?Number(files.value):undefined,print_m:print.value?Number(print.value)/100:undefined,deadline:dl.value||undefined,customer_code:cust&&cust.value.trim()?cust.value.trim().toUpperCase():undefined});},
   r=>o.status==='antrian'?'File desain tersimpan. Operator bisa mulai cetak.':r.released?'Order lengkap dan sudah lunas: masuk antrian cetak.':'Order lengkap. Masuk antrian setelah lunas.')},'Lengkapi order')];}
 V.cs=()=>{const list=S.orders.filter(o=>['cek','revisi','bayar'].includes(o.status)||needsFile(o)).sort((a,b)=>needsFile(b)-needsFile(a)),acting=is('cs','spv');
  return[h('h1',{},'Customer Service Desk'),h('p',{class:'muted'},'Satu CS menangani DTF dan Sublim: terima file, teruskan permintaan revisi dari Operator, dan pastikan order lunas sebelum antrian.'),list.length?list.map(o=>{
