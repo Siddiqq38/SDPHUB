@@ -204,6 +204,18 @@ async function main() {
   check('Operator put away', (await call(C.OPR, 'POST', '/api/stock/putaway', { lot: 'FLM001-01', bin: 'A1.2' })).status === 200);
   check('Manager put away', (await call(C.MGR, 'POST', '/api/stock/putaway', { lot: 'FLM001-02', bin: 'A1.2' })).status === 200);
   check('stok tersedia 200 setelah put away', (await skuStock()) === 200);
+  // Put away massal: banyak roll dalam satu permintaan, semua atau tidak sama sekali.
+  check('SPV menambah SKU tinta uji', (await call(C.SPV, 'POST', '/api/stock/sku', { code: 'INKX01', name: 'Tinta uji massal', machine: 'dtf', unit: 'ml', min: 0 })).status === 201);
+  await call(C.CS, 'POST', '/api/stock/gr', { request_key: key(), sku: 'INKX01', batch: 'INKX', rolls: 3, qty: 1000, supplier: 'PT Tinta' });
+  await call(C.OPR, 'POST', '/api/stock/putaway', { lot: 'INKX-03', bin: 'A1.2' });
+  r = await call(C.OPR, 'POST', '/api/stock/putaway', { lots: ['INKX-01', 'INKX-02', 'INKX-03'], bin: 'A1.2' });
+  check('put away massal ditolak utuh bila satu roll sudah di bin itu', r.status === 409 && /INKX-03/.test(r.data.error), r);
+  check('roll lain tidak ikut tersimpan', (await skuStock('INKX01')) === 1000);
+  check('roll dobel ditolak', (await call(C.OPR, 'POST', '/api/stock/putaway', { lots: ['INKX-01', 'INKX-01'], bin: 'A1.2' })).status === 400);
+  r = await call(C.OPR, 'POST', '/api/stock/putaway', { lots: ['INKX-01', 'INKX-02'], bin: 'A1.2' });
+  check('put away massal 2 roll satu permintaan', r.status === 200 && r.data.count === 2 && (await skuStock('INKX01')) === 3000, r);
+  r = await call(master, 'GET', '/api/state');
+  check('state mengumumkan fitur put away massal', r.data.features?.includes('putawayMany'), r.data.features);
   check('SKU yang masih punya stok tidak bisa dijadikan jasa', (await call(master, 'PUT', '/api/stock/sku/' + FILM, { min: 0, kind: 'svc' })).status === 409);
   check('bin berisi tidak bisa dihapus', (await call(C.GDG, 'POST', '/api/stock/bin', { code: 'A1.2', remove: true })).status === 409);
   check('pemakaian melebihi sisa ditolak', (await call(C.GDG, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-02', waste: 500, note: 'x' })).status === 409);
@@ -686,7 +698,7 @@ async function main() {
   check('reset butuh kata konfirmasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'ya' })).status === 400);
   check('master membersihkan data simulasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'HAPUS SEMUA', customers: true })).status === 200);
   st2 = await state(master);
-  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 25 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
+  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 26 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
   r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Setelah Reset', wa: '0800' }));
   check('input order setelah reset berjalan', r.status === 201, r);
 

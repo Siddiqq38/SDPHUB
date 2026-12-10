@@ -77,7 +77,8 @@ const copy=(text,ok)=>navigator.clipboard.writeText(text).then(()=>toast(ok),()=
 const checklist=items=>{const boxes=items.map(()=>h('input',{type:'checkbox'}));return{view:items.map((t,i)=>h('label',{class:'row'},boxes[i],t)),values:()=>boxes.map(b=>b.checked),all:()=>boxes.every(b=>b.checked)};};
 
 // ---------- Komunikasi dengan server ----------
-const TIMEOUT=45000,UPLOAD_TIMEOUT=300000; // unggah foto asli lewat jaringan HP bisa lama
+// Apps Script bisa antre kunci data hingga 25 detik lalu memproses: beri waktu lebih panjang agar tidak menyerah saat data sebenarnya tersimpan.
+const TIMEOUT=SHEETS?120000:45000,UPLOAD_TIMEOUT=300000; // unggah foto asli lewat jaringan HP bisa lama
 // Galat "network" berarti server tidak terjangkau atau bermasalah; layar menawarkan Coba Lagi.
 const netError=(m,extra)=>Object.assign(new Error(m),{network:true},extra);
 async function send(method,path,body){
@@ -85,7 +86,9 @@ async function send(method,path,body){
  try{
   if(SHEETS){
    // text/plain menghindari preflight CORS, yang tidak didukung Apps Script.
-   const res=await fetch(SHEETS,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({method,path,body,token}),redirect:'follow',signal:ctl.signal});
+   // withState: aksi tulis meminta data layar terbaru dalam jawaban yang sama (hemat satu panggilan /api/state).
+   const withState=wantState&&method!=='GET'&&!NO_STATE.test(path)||undefined;
+   const res=await fetch(SHEETS,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({method,path,body,token,withState}),redirect:'follow',signal:ctl.signal});
    let j=null;try{j=await res.json();}catch(e){}
    if(!j)throw netError('Apps Script tidak merespons. Periksa URL dan izin deployment.');
    return j;
@@ -100,13 +103,16 @@ async function send(method,path,body){
   throw netError(ctl.signal.aborted?'Server terlalu lama merespons.':'Tidak dapat terhubung ke server. Periksa koneksi internet.');
  }finally{clearTimeout(limit);}
 }
-let pending=0;
+let pending=0,wantState=false,fresh=null;
+// POST yang hanya membaca data atau mengunggah berkas tidak perlu membawa data layar.
+const NO_STATE=/^\/api\/(files\/|auth\/|analytics$|daily$|capacity\/check$|customers\/(pick|search)$)/;
 function setPending(d){pending+=d;document.getElementById('busy').hidden=pending<=0;}
 /** quiet: penyegaran latar belakang, tanpa ikon loading. */
 async function api(method,path,body,quiet){
  let res;if(!quiet)setPending(1);
  try{res=await send(method,path,body);}finally{if(!quiet)setPending(-1);}
  const{status,data}=res;
+ if(method!=='GET')fresh=status<300&&res.state?res.state:null;
  if(SHEETS&&status===200&&path==='/api/auth/login')setToken(data.token);
  if(SHEETS&&path==='/api/auth/logout')setToken('');
  if(status===401&&me){me=null;S=null;setToken('');goto('masuk');throw Object.assign(new Error('Sesi berakhir, silakan masuk lagi.'),{status});}
@@ -136,7 +142,9 @@ const oops=e=>e.network?netBar(e.message+' Periksa apakah perubahan sudah tersim
 /** Jalankan aksi, muat ulang data dari server, lalu tampilkan hasilnya. Tombol dikunci selama proses. */
 async function act(ev,fn,msg){
  const b=ev?.currentTarget;if(b){b.disabled=true;b.classList.add('wait');}
- try{const r=await fn();await load();render();const m=typeof msg==='function'?msg(r):msg;if(m)toast(m);}
+ try{wantState=true;fresh=null;let r;try{r=await fn();}finally{wantState=false;}
+  // Server Spreadsheet yang sudah baru mengirim data layar bersama jawaban aksi terakhir.
+  if(fresh&&me){S=fresh;fresh=null;netOk();}else await load();render();const m=typeof msg==='function'?msg(r):msg;if(m)toast(m);}
  catch(e){oops(e);if(b){b.disabled=false;b.classList.remove('wait');}}
 }
 // Unggah dua langkah: izin dari server, unggah langsung ke storage, lalu konfirmasi.
@@ -920,7 +928,8 @@ function stockGR(){const requestKey=uid(),sku=sel('SKU',[['','Pilih SKU'],...S.s
   act(ev,async()=>{const r=await api('POST','/api/stock/gr',{request_key:requestKey,sku:sku.value,batch:batch.value,rolls:Number(rolls.value),qty:Number(qty.value),supplier:supplier.value,doc_no:doc.value||undefined});grDone=r.lots;},'GR tersimpan. Lanjutkan put away.');};
  return[grDone?card(h('h3',{},'GR tersimpan: '+grDone.join(', ')),h('p',{class:'small muted'},'Tulis ID ini pada label roll, lalu simpan ke rak.'),h('button',{class:'pri',onclick:()=>{stockTab='putaway';grDone=null;render();}},'Lanjut put away')):null,
   card(h('h2',{},'Penerimaan barang (GR)'),h('div',{class:'f'},lab('SKU',sku),lab('Nomor batch',batch),lab('Jumlah roll / kemasan',rolls),lab('Isi per roll / kemasan',qty),lab('Supplier',supplier),lab('No. surat jalan',doc)),info,h('button',{class:'pri',onclick:send},'Simpan GR'),S.skus.length?null:h('p',{},'Daftarkan SKU di tab Master dahulu.'))];}
-// Put away massal: centang banyak roll, pilih satu bin, satu klik. Memakai endpoint /api/stock/putaway per roll (tanpa ubah backend).
+// Put away massal: centang banyak roll, pilih satu bin, satu klik. Server baru (features putawayMany) menyimpan semua roll dalam satu
+// permintaan; server lama dipanggil per roll.
 let paSel=new Set(),paSku='',paBin='';
 function putawayBulk(wait,place){
  const ids=new Set(wait.map(l=>l.lot));for(const x of[...paSel])if(!ids.has(x))paSel.delete(x);
@@ -933,6 +942,9 @@ function putawayBulk(wait,place){
   if(!bin.value)return toast('Pilih bin tujuan.');
   const lots=wait.filter(l=>paSel.has(l.lot)).map(l=>l.lot),b=ev.currentTarget,to=bin.value;let done=0,err=null;
   b.disabled=true;b.classList.add('wait');
+  if(S.features?.includes('putawayMany')){b.textContent='Menyimpan '+lots.length+' roll...';
+   return act(null,async()=>{const r=await api('POST','/api/stock/putaway',{lots,bin:to});paSel.clear();return r;},r=>(r?.count||lots.length)+' roll disimpan di bin '+to+'.')
+    .finally(()=>{if(b.isConnected){b.disabled=false;b.classList.remove('wait');}});}
   for(const lot of lots){b.textContent='Menyimpan '+(done+1)+' / '+lots.length+'...';
    try{await api('POST','/api/stock/putaway',{lot,bin:to});done++;paSel.delete(lot);}catch(e){err=e;break;}}
   try{await load();}catch(e){}render();

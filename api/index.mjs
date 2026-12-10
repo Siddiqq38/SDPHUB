@@ -32602,19 +32602,28 @@ inventoryRoutes.post("/gr", async (c) => {
 inventoryRoutes.post("/putaway", async (c) => {
   await allow(c, RECEIVERS, "stok");
   const b = await readJson(c);
-  const code = reqStr(b, "lot", 40);
+  const many = Array.isArray(b.lots);
+  if (many && (b.lots.length === 0 || b.lots.length > 200)) throw bad("Pilih 1 sampai 200 roll");
+  const codes = many ? b.lots.map((x) => reqStr({ lot: x }, "lot", 40)) : [reqStr(b, "lot", 40)];
+  if (new Set(codes).size !== codes.length) throw bad("Ada roll yang dipilih dua kali");
   const bin = reqStr(b, "bin", 30).toUpperCase();
   const u = c.get("user");
   await c.env.DB.tx(async (db) => {
-    const lot = await lotOf(db, code);
-    if (lot.status === "habis") throw conflict("Roll ini sudah habis");
     if (!await db.prepare("SELECT 1 FROM bins WHERE code = ?").bind(bin).first()) throw bad("Bin belum terdaftar di Master Bin");
-    if (lot.bin === bin) throw conflict("Roll sudah berada di bin tersebut");
-    await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
-    await entry(db, lot.sku_code, code, lot.bin ? "Pindah bin" : "Put away", 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
-    await recount(db, lot.sku_code);
+    const lots = [];
+    for (const code of codes) {
+      const lot = await lotOf(db, code);
+      if (lot.status === "habis") throw conflict((many ? code + ": " : "") + "Roll ini sudah habis");
+      if (lot.bin === bin) throw conflict((many ? code + ": " : "") + "Roll sudah berada di bin tersebut");
+      lots.push(lot);
+    }
+    for (const lot of lots) {
+      await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
+      await entry(db, lot.sku_code, lot.lot_code, lot.bin ? "Pindah bin" : "Put away", 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
+    }
+    for (const sku of new Set(lots.map((l) => l.sku_code))) await recount(db, sku);
   });
-  return c.json({ ok: true });
+  return c.json(many ? { ok: true, count: codes.length } : { ok: true });
 });
 inventoryRoutes.post("/use", async (c) => {
   await allow(c, USERS_OF_STOCK, "stok");
@@ -34234,6 +34243,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
+    features: ["putawayMany"],
     api: 21,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },

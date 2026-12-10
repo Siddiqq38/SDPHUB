@@ -1565,15 +1565,28 @@ function inventory_(ctx, action, b) {
   }
   if (action === 'putaway') {
     allow_(ctx, RECEIVERS_, 'stok');
-    var pc = str_(b, 'lot', 40), bin = str_(b, 'bin', 30).toUpperCase(), lot = lotOf(pc);
-    if (lot.status === 'habis') throw err_(409, 'Roll ini sudah habis');
+    // Satu roll ("lot") atau banyak roll sekaligus ("lots", put away massal) dalam satu permintaan.
+    var bin = str_(b, 'bin', 30).toUpperCase(), many = Array.isArray(b.lots);
+    if (many && (!b.lots.length || b.lots.length > 200)) throw err_(400, 'Pilih 1 sampai 200 roll');
+    var codesIn = many ? b.lots.map(function (x) { return str_({ lot: x }, 'lot', 40); }) : [str_(b, 'lot', 40)];
+    if (codesIn.some(function (c, i) { return codesIn.indexOf(c) !== i; })) throw err_(400, 'Ada roll yang dipilih dua kali');
     if (!db.find('bins', function (x) { return x.code === bin; })) throw err_(400, 'Bin belum terdaftar di Master Bin');
-    if (lot.bin === bin) throw err_(409, 'Roll sudah berada di bin tersebut');
-    var from = lot.bin;
-    db.update('lots', lot, { bin: bin, status: 'tersedia', putaway_by: u.code, putaway_at: now });
-    entry(lot.sku_code, pc, from ? 'Pindah bin' : 'Put away', 0, bin, from ? from + ' ke ' + bin : null);
-    recount_(db, lot.sku_code);
-    return ok;
+    // Periksa semua roll dulu agar tidak ada yang tersimpan setengah.
+    var picked = codesIn.map(function (pc) {
+      var lot = lotOf(pc);
+      if (lot.status === 'habis') throw err_(409, (many ? pc + ': ' : '') + 'Roll ini sudah habis');
+      if (lot.bin === bin) throw err_(409, (many ? pc + ': ' : '') + 'Roll sudah berada di bin tersebut');
+      return lot;
+    });
+    var touched = {};
+    picked.forEach(function (lot) {
+      var from = lot.bin;
+      db.update('lots', lot, { bin: bin, status: 'tersedia', putaway_by: u.code, putaway_at: now });
+      entry(lot.sku_code, lot.lot_code, from ? 'Pindah bin' : 'Put away', 0, bin, from ? from + ' ke ' + bin : null);
+      touched[lot.sku_code] = 1;
+    });
+    Object.keys(touched).forEach(function (sku) { recount_(db, sku); });
+    return many ? { status: 200, data: { ok: true, count: picked.length } } : ok;
   }
   if (action === 'use') {
     allow_(ctx, STOCK_USERS_, 'stok');
@@ -1875,7 +1888,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 21, shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 21, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -1942,9 +1955,10 @@ function addUser_(db, code, name, role, store, password, mustChange) {
   return db.insert('users', { code: code, name: name, role: role, store: store, active: 1, pass_hash: h.hash, pass_salt: h.salt, pass_iter: h.iter, must_change_password: mustChange, session_epoch: 0, created_at: Date.now() });
 }
 
-function route_(req) {
+function route_(req, holder) {
   var method = req.method, path = String(req.path || '').split('?')[0], b = req.body || {};
   var db = makeStore_(), ctx = { db: db, user: null }, m;
+  if (holder) holder.ctx = ctx;
 
   if (method === 'GET' && path === '/api/public/info') {
     var s = numeric_(settings_(db));
@@ -2257,13 +2271,22 @@ function route_(req) {
 }
 
 // Semua perubahan diserialkan dengan kunci skrip: berfungsi sebagai transaksi.
+// Aksi yang meminta withState mendapat data layar terbaru dalam jawaban yang sama,
+// sehingga aplikasi tidak perlu memanggil /api/state lagi (hemat satu perjalanan ke Google).
+function withState_(req, res, holder) {
+  var ctx = holder.ctx, path = String(req.path || '');
+  if (!req.withState || req.method === 'GET' || res.status >= 300 || !ctx || !ctx.user || path.indexOf('/api/auth/') === 0) return res;
+  if (ctx.user.must_change_password || !ctx.user.active) return res;
+  try { res.state = state_(ctx).data; } catch (e) { console.error(e && e.stack ? e.stack : e); }
+  return res;
+}
 function handle_(req) {
-  var lock = null;
+  var lock = null, holder = {};
   try {
     if (req.method !== 'GET') { lock = LockService.getScriptLock(); lock.waitLock(25000); }
-    var res = route_(req);
-    if (lock) SpreadsheetApp.flush();
-    return res;
+    var res = route_(req, holder);
+    if (lock) { SpreadsheetApp.flush(); lock.releaseLock(); lock = null; }
+    return withState_(req, res, holder);
   } catch (e) {
     if (e.status) return { status: e.status, data: { error: e.message } };
     console.error(e && e.stack ? e.stack : e);

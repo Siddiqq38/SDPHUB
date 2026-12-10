@@ -197,22 +197,33 @@ inventoryRoutes.post('/gr', async (c) => {
 });
 
 // Put away (atau pindah bin). Stok baru dihitung tersedia setelah punya bin.
+// Satu roll ("lot") atau banyak roll sekaligus ("lots", put away massal) dalam satu permintaan.
 inventoryRoutes.post('/putaway', async (c) => {
   await allow(c, RECEIVERS, 'stok');
   const b = await readJson(c);
-  const code = reqStr(b, 'lot', 40);
+  const many = Array.isArray(b.lots);
+  if (many && ((b.lots as unknown[]).length === 0 || (b.lots as unknown[]).length > 200)) throw bad('Pilih 1 sampai 200 roll');
+  const codes = many ? (b.lots as unknown[]).map((x) => reqStr({ lot: x }, 'lot', 40)) : [reqStr(b, 'lot', 40)];
+  if (new Set(codes).size !== codes.length) throw bad('Ada roll yang dipilih dua kali');
   const bin = reqStr(b, 'bin', 30).toUpperCase();
   const u = c.get('user');
   await c.env.DB.tx(async (db) => {
-    const lot = await lotOf(db, code);
-    if (lot.status === 'habis') throw conflict('Roll ini sudah habis');
     if (!(await db.prepare('SELECT 1 FROM bins WHERE code = ?').bind(bin).first())) throw bad('Bin belum terdaftar di Master Bin');
-    if (lot.bin === bin) throw conflict('Roll sudah berada di bin tersebut');
-    await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
-    await entry(db, lot.sku_code, code, lot.bin ? 'Pindah bin' : 'Put away', 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
-    await recount(db, lot.sku_code);
+    // Periksa semua roll dulu agar tidak ada yang tersimpan setengah.
+    const lots = [];
+    for (const code of codes) {
+      const lot = await lotOf(db, code);
+      if (lot.status === 'habis') throw conflict((many ? code + ': ' : '') + 'Roll ini sudah habis');
+      if (lot.bin === bin) throw conflict((many ? code + ': ' : '') + 'Roll sudah berada di bin tersebut');
+      lots.push(lot);
+    }
+    for (const lot of lots) {
+      await db.prepare("UPDATE lots SET bin = ?, status = 'tersedia', putaway_by = ?, putaway_at = ? WHERE id = ?").bind(bin, u.code, now(), lot.id).run();
+      await entry(db, lot.sku_code, lot.lot_code, lot.bin ? 'Pindah bin' : 'Put away', 0, bin, lot.bin ? `${lot.bin} ke ${bin}` : null, u.code);
+    }
+    for (const sku of new Set(lots.map((l) => l.sku_code))) await recount(db, sku);
   });
-  return c.json({ ok: true });
+  return c.json(many ? { ok: true, count: codes.length } : { ok: true });
 });
 
 // ---- Pemakaian per roll: produksi, test print, reject, waste dicatat terpisah ----
