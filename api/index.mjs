@@ -33531,7 +33531,6 @@ var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amoun
 async function release2(db, orderId) {
   const o = await db.prepare("SELECT status, total, file_ref, file_key, source FROM orders WHERE id = ?").bind(orderId).first();
   if (!["cek", "bayar"].includes(o.status) || await paidOf(db, orderId) < o.total) return false;
-  if (o.source === "Moka" && !o.file_ref && !o.file_key) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -33670,7 +33669,7 @@ orderRoutes.post("/:id/complete", async (c) => {
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (o.source !== "Moka" || o.file_ref || o.file_key) throw conflict("Order ini tidak menunggu dilengkapi");
-    if (o.status !== "bayar") throw conflict("Order sudah diproses");
+    if (!["bayar", "antrian"].includes(o.status)) throw conflict("Order sudah diproses");
     await checkArtwork(db, key, c.get("user").id);
     const settings = numericSettings(await loadSettings(db));
     const items = JSON.parse(o.items);
@@ -34265,7 +34264,7 @@ function mokaItems(lines) {
     if (qty <= 0) continue;
     if (/MAKLON/.test(key)) {
       maklon = true;
-      const m = r2(qty / 100);
+      const m = r2(qty);
       items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m });
       continue;
     }
@@ -34296,13 +34295,13 @@ async function mokaOrder(db, note) {
   if (await db.prepare("SELECT 1 FROM payments WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
   const built = mokaItems(JSON.parse(note.items || "[]"));
   if (!built.items.length) return null;
-  const s = numericSettings(await loadSettings(db)), t = now();
-  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0)), files = built.items.length;
+  const t = now();
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
   const cu = await mokaCustomer(db, note.customer);
   const track = newResi();
   const r = await db.prepare(
     `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, '', NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
+       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, ?, NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
   ).bind(
     "TMP-" + track,
     track,
@@ -34313,11 +34312,12 @@ async function mokaOrder(db, note) {
     JSON.stringify(built.items),
     meter,
     note.dtf_total,
+    String(note.customer || "Customer Moka").trim().slice(0, 300) || "Customer Moka",
     "Nota Moka " + note.payment_no + (note.outlet ? " \xB7 " + note.outlet : ""),
     t,
     "moka:" + note.payment_no,
-    files,
-    filmMeter("dtf", meter, files, s),
+    1,
+    meter,
     note.payment_no
   ).run();
   const id = r.meta.last_row_id;
@@ -34384,6 +34384,9 @@ async function mokaSync(db) {
   }
   await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
   await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
+  await db.prepare(
+    "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)"
+  ).bind(now()).run();
   return { ok: true, added, seen, orders, settled, at: t * 1e3 };
 }
 async function mokaState(db) {
@@ -34536,7 +34539,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 25,
+    api: 26,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,

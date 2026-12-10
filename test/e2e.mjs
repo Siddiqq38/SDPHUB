@@ -164,21 +164,15 @@ async function main() {
       const n1 = mk.notes.find((n) => n.no === 'INVUJI001');
       check('nota Moka hanya berisi baris DTF', mk.configured && mk.autoOrder && n1 && n1.dtf === 46000 && n1.items.length === 1 && n1.outlet === 'OUTLET UJI' && n1.paid && !mk.notes.some((n) => n.no === 'INVUJIKAOS') && !mk.notes.find((n) => n.no === 'INVUJI002').paid);
       const o1 = st.orders.find((o) => o.mokaRef === 'INVUJI001'), o2 = st.orders.find((o) => o.mokaRef === 'INVUJI002'), o3 = st.orders.find((o) => o.mokaRef === 'INVUJI003');
-      check('order maklon dari Moka: meter dari cm, total dari nota', o1 && o1.source === 'Moka' && o1.type === 'maklon' && o1.status === 'bayar' && o1.total === 46000 && o1.meter === 2 && !o1.file && /^SDP-\d{6}-\d{3,}$/.test(o1.id), o1);
+      check('order maklon dari Moka: qty dalam meter, isi otomatis nama file = customer nota, 1 file, area print = meter', o1 && o1.source === 'Moka' && o1.type === 'maklon' && o1.status === 'bayar' && o1.total === 46000 && o1.meter === 2 && o1.file === 'MK01 Uji' && o1.files === 1 && o1.filmM === 2 && /^SDP-\d{6}-\d{3,}$/.test(o1.id), o1);
       check('order retail dari Moka: ukuran DTF A, customer cocok lewat kode', o2 && o2.type === 'retail' && o2.items[0].name === 'DTF A' && o2.items[0].qty === 5 && o2.custCode === 'TK-0001' && o2.total === 50000, o2);
-      check('customer Moka yang tidak ada di database tetap tercatat', o3 && o3.customer === 'Pelanggan Baru Moka' && o3.custCode === null);
+      check('customer Moka yang tidak ada di database tetap tercatat', o3 && o3.customer === 'Pelanggan Baru Moka' && o3.custCode === null && o3.meter === 1.5 && o3.file === 'Pelanggan Baru Moka');
       r = await pay(C.CS, o1.dbId, o1.total, { moka_ref: 'invuji001' });
-      check('CS klik lunas: order Moka tanpa file belum masuk antrian', r.status === 201 && r.data.released === false && (await get(o1.dbId)).status === 'bayar', r);
+      check('CS klik lunas: order Moka langsung masuk antrian cetak', r.status === 201 && r.data.released === true && (await get(o1.dbId)).status === 'antrian', r);
       check('Operator tidak bisa melengkapi order Moka', (await post(C.OPR, o1.dbId, 'complete', { file_ref: 'x.pdf' })).status === 403);
       check('order biasa tidak bisa dilengkapi', (await post(C.CS, B, 'complete', { file_ref: 'x.pdf' })).status === 409);
-      r = await post(C.CS, o1.dbId, 'complete', { file_ref: 'desain-mk01.pdf', files: 3, print_m: 2.1, deadline: '2030-01-02 15:00' });
-      const done1 = await get(o1.dbId);
-      check('CS melengkapi file: order lunas masuk antrian, area print tersimpan', r.status === 200 && r.data.released === true && done1.status === 'antrian' && done1.filmM === 2.1 && done1.files === 3 && done1.file === 'desain-mk01.pdf', [r, done1]);
-      check('melengkapi dua kali ditolak', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf' })).status === 409);
-      r = await post(C.CS, o3.dbId, 'complete', { file_ref: 'baru.png', customer_code: 'TK-0001' });
-      const done3 = await get(o3.dbId);
-      check('lengkapi dulu, belum lunas: tetap menunggu pelunasan; customer bisa dipilih', r.status === 200 && r.data.released === false && done3.status === 'bayar' && done3.custCode === 'TK-0001', [r, done3]);
-      check('lalu CS klik lunas: masuk antrian', (await pay(C.CS, o3.dbId, o3.total)).data?.released === true && (await get(o3.dbId)).status === 'antrian');
+      check('order Moka yang sudah terisi otomatis tidak perlu dilengkapi', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf' })).status === 409);
+      check('order Moka lain: CS klik lunas, masuk antrian', (await pay(C.CS, o3.dbId, o3.total)).data?.released === true && (await get(o3.dbId)).status === 'antrian');
       mk = (await state(C.FAT)).moka;
       check('nota Moka tercocokkan', mk.notes.find((n) => n.no === 'INVUJI001').matched === true && mk.notes.find((n) => n.no === 'INVUJI002').matched === false);
       r = await call(C.FAT, 'POST', '/api/moka/sync', {});
@@ -191,7 +185,7 @@ async function main() {
   {
     const sk = (await state(master)).skus;
     const mk = sk.find((k) => k.code === 'SDP-DTF-MKL-CM'), fa = sk.find((k) => k.code === 'SDP-DTF-FG-A'), pr = sk.find((k) => k.code === 'SDP-SUB-FG-PRS');
-    check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'cm' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
+    check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'meter' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
     check('tambah SKU barang jadi satuan cm', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-FG', name: 'DTF UJI', kind: 'fg', machine: 'dtf', unit: 'cm', min: 0 })).status === 201);
     check('jenis SKU bisa diubah di Master SKU', (await call(master, 'PUT', '/api/stock/sku/SDP-UJI-FG', { min: 5, kind: 'svc' })).status === 200 && (await state(master)).skus.find((k) => k.code === 'SDP-UJI-FG').kind === 'svc');
     check('jenis SKU tidak dikenal ditolak', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-X', name: 'X', kind: 'lain', machine: 'dtf', unit: 'pcs', min: 0 })).status === 400);
@@ -356,7 +350,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 25);
+  check('versi server dikirim', (await state(C.CS)).api === 26);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;

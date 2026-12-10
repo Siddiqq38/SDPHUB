@@ -25,7 +25,7 @@ stateRoutes.get('/', async (c) => {
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
     features: ['putawayMany'],
-    api: 25, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 26, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
