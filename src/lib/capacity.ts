@@ -15,7 +15,7 @@ export interface PlanConfig {
   pct: number;      // persen kapasitas yang boleh dijual
   holdMin: number;  // lama slot ditahan untuk order belum lunas
   finDtf: number;   // menit finishing setelah curing (QC, kemas)
-  cureDtf?: number; // menit curing setelah cetak DTF; mesin DTF masih terpakai
+  cureDtf?: number; // menit curing setelah cetak DTF; mesin DTF sudah bebas
   finSub: number;
 }
 export interface Slot { id: number; order_no: string; machine: Machine; start: number; end: number; meter: number; hold: boolean }
@@ -27,10 +27,12 @@ const chainOf = (service: 'dtf' | 'sub', stage: Machine): Machine[] => (service 
 
 /** Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at). */
 export const slotKey = (j: Job) => j.slot_at ?? j.created_at;
-const isRunning = (j: Job) => j.status === 'produksi' || j.status === 'curing';
+/** Curing setelah selesai cetak (finished_at terisi) tidak memakai mesin: operator boleh mencetak order berikutnya. */
+export const curingAfterPrint = (j: { status: string; finished_at?: number | null }) => j.status === 'curing' && !!j.finished_at;
+const isRunning = (j: Job) => j.status === 'produksi' || (j.status === 'curing' && !j.finished_at);
 /** Urutan jadwal: yang sedang berjalan lebih dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot. */
 export function queueOrder(jobs: Job[]): Job[] {
-  return jobs.filter((j) => CONFIRMED.includes(j.status) || PENDING.includes(j.status)).sort((a, b) =>
+  return jobs.filter((j) => (CONFIRMED.includes(j.status) && !curingAfterPrint(j)) || PENDING.includes(j.status)).sort((a, b) =>
     Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
 }
 
@@ -47,11 +49,9 @@ export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
     for (const m of chainOf(j.service, j.stage)) {
       const norm = cfg.norms[m];
       if (!norm) continue;
-      const running = (j.status === 'produksi' || j.status === 'curing') && m === j.stage;
-      const cure = m === 'dtf' ? (cfg.cureDtf ?? 0) * 60 : 0;
+      const running = isRunning(j) && m === j.stage;
       const start = running ? j.started_at! : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running && j.status === 'curing' && j.finished_at ? Math.max(now, addWorkSeconds(j.finished_at, cure, cfg.cal))
-        : running ? Math.max(now, addWorkSeconds(start, meter * norm + cure, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct + cure, cfg.cal);
+      const end = running ? Math.max(now, addWorkSeconds(start, meter * norm, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -67,7 +67,7 @@ export function readyFor(jobs: Job[], now: number, cfg: PlanConfig, service: 'dt
   if (!stages.length) return null;
   const probe: Job = { id: -1, order_no: '', service, status: 'cek', stage: service === 'dtf' ? 'dtf' : 'subp', meter, rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: now, finished_at: null, paid: true };
   const printed = plan([...jobs, probe], now, cfg).last.get(-1)!;
-  return addWorkSeconds(printed, (service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+  return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
 }
 
 const dayStart = (day: string, cal: CalendarConfig) => Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000;
@@ -125,9 +125,11 @@ export const showTime = (ms: number, cal: CalendarConfig) => {
 };
 
 const RUNNING = ['produksi', 'curing'];
+/** Menit setelah cetak sampai siap: curing DTF (tidak memakai mesin) + QC dan kemas. */
+export const finMin = (service: 'dtf' | 'sub', cfg: PlanConfig) => (service === 'dtf' ? cfg.finDtf + (cfg.cureDtf ?? 0) : cfg.finSub);
 /** Batas selesai order: deadline, atau SLA standar dari saat nota dibuat. */
 export const dueOf = (j: Job, cal: CalendarConfig) => (j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal));
-const finishOf = (j: Job, last: Map<number, number>, cfg: PlanConfig) => addWorkSeconds(last.get(j.id)!, (j.service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+const finishOf = (j: Job, last: Map<number, number>, cfg: PlanConfig) => addWorkSeconds(last.get(j.id)!, finMin(j.service, cfg) * 60, cfg.cal);
 
 export interface Suggestion {
   id: number; order_no: string; meter: number; due: number; before: number; before_no: string; finish_now: number; finish_after: number;

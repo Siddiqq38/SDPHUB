@@ -10,7 +10,7 @@ export const isMaterial = (k: { kind?: string | null }) => !k.kind || k.kind ===
 export interface Lot { lot_code: string; sku_code: string; bin: string | null; status: string; qty_left: number; qty_initial: number; received_at: number }
 export interface MaterialJob {
   id: number; service: 'dtf' | 'sub'; status: string; stage: Stage; meter: number; rework_m: number | null; fabric_sku?: string | null;
-  priority: number; approved_at: number | null; created_at: number; paid: boolean;
+  priority: number; approved_at: number | null; created_at: number; paid: boolean; finished_at?: number | null;
 }
 export interface Pick { lot: string; sku: string; bin: string | null; take: number }
 export interface Need { id: number; stage: Stage; need: number; short: number; picks: Pick[] }
@@ -33,7 +33,8 @@ export const stagesOf = (service: 'dtf' | 'sub', stage: Stage): Stage[] => (serv
 export function allocate(jobs: MaterialJob[], lots: Lot[], skus: Sku[], now: number, holdMin: number) {
   const left = new Map(lots.filter((l) => l.status === 'tersedia' && l.qty_left > 0).map((l) => [l.lot_code, l.qty_left]));
   const usable = lots.filter((l) => left.has(l.lot_code)).sort((a, b) => a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1));
-  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status)).sort((a, b) =>
+  // Curing setelah selesai cetak (finished_at terisi): film sudah dipotong, tidak perlu booking roll.
+  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status) && !(j.status === 'curing' && j.finished_at)).sort((a, b) =>
     Number(b.status !== 'antrian') - Number(a.status !== 'antrian') || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
   const pending = jobs.filter((j) => PENDING.includes(j.status) && (j.paid || now - j.created_at < holdMin * 60000)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
   const needs: Need[] = [];
