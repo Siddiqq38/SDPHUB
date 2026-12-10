@@ -31,11 +31,11 @@ async function withOrder<T>(c: Ctx, id: number, fn: (db: Db, o: any) => Promise<
 const paidOf = async (db: Db, orderId: number) =>
   (await db.prepare('SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?').bind(orderId).first<{ s: number }>())!.s;
 
-/** Order masuk antrian cetak hanya bila file sudah layak (status bayar) dan lunas. */
+/** Order masuk antrian cetak bila sudah lunas (status bayar; 'cek' untuk order lama). File desain tidak lagi syarat. */
 async function release(db: Db, orderId: number): Promise<boolean> {
   const o = await db.prepare('SELECT status, total, file_ref, file_key, source FROM orders WHERE id = ?').bind(orderId).first<any>();
   if (!['cek', 'bayar'].includes(o.status) || (await paidOf(db, orderId)) < o.total) return false; // 'cek' hanya untuk order lama
-  if (o.source === 'Moka' && !o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi data order
+  // Order dari Moka tanpa file desain tetap masuk antrian (sama dengan Input Order tanpa berkas); CS boleh melengkapi file kapan saja sebelum cetak.
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -162,7 +162,7 @@ orderRoutes.post('/:id/complete', async (c) => {
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad('Format deadline tidak valid');
   return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
     if (o.source !== 'Moka' || o.file_ref || o.file_key) throw conflict('Order ini tidak menunggu dilengkapi');
-    if (o.status !== 'bayar') throw conflict('Order sudah diproses');
+    if (!['bayar', 'antrian'].includes(o.status)) throw conflict('Order sudah diproses');
     await checkArtwork(db, key, c.get('user').id);
     const settings = numericSettings(await loadSettings(db));
     const items = JSON.parse(o.items);

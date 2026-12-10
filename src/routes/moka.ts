@@ -138,6 +138,10 @@ export async function mokaSync(db: Db) {
   }
   await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
   await db.prepare('UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL').run();
+  // Order Moka yang sudah lunas tapi masih tertahan (aturan lama: menunggu file desain) dimasukkan ke antrian.
+  await db.prepare(
+    "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)",
+  ).bind(now()).run();
   return { ok: true, added, seen, orders, settled, at: t * 1000 };
 }
 

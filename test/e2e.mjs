@@ -168,12 +168,12 @@ async function main() {
       check('order retail dari Moka: ukuran DTF A, customer cocok lewat kode', o2 && o2.type === 'retail' && o2.items[0].name === 'DTF A' && o2.items[0].qty === 5 && o2.custCode === 'TK-0001' && o2.total === 50000, o2);
       check('customer Moka yang tidak ada di database tetap tercatat', o3 && o3.customer === 'Pelanggan Baru Moka' && o3.custCode === null);
       r = await pay(C.CS, o1.dbId, o1.total, { moka_ref: 'invuji001' });
-      check('CS klik lunas: order Moka tanpa file belum masuk antrian', r.status === 201 && r.data.released === false && (await get(o1.dbId)).status === 'bayar', r);
+      check('CS klik lunas: order Moka tanpa file langsung masuk antrian', r.status === 201 && r.data.released === true && (await get(o1.dbId)).status === 'antrian', r);
       check('Operator tidak bisa melengkapi order Moka', (await post(C.OPR, o1.dbId, 'complete', { file_ref: 'x.pdf' })).status === 403);
       check('order biasa tidak bisa dilengkapi', (await post(C.CS, B, 'complete', { file_ref: 'x.pdf' })).status === 409);
       r = await post(C.CS, o1.dbId, 'complete', { file_ref: 'desain-mk01.pdf', files: 3, print_m: 2.1, deadline: '2030-01-02 15:00' });
       const done1 = await get(o1.dbId);
-      check('CS melengkapi file: order lunas masuk antrian, area print tersimpan', r.status === 200 && r.data.released === true && done1.status === 'antrian' && done1.filmM === 2.1 && done1.files === 3 && done1.file === 'desain-mk01.pdf', [r, done1]);
+      check('CS melengkapi file setelah masuk antrian: area print tersimpan', r.status === 200 && r.data.released === false && done1.status === 'antrian' && done1.filmM === 2.1 && done1.files === 3 && done1.file === 'desain-mk01.pdf', [r, done1]);
       check('melengkapi dua kali ditolak', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf' })).status === 409);
       r = await post(C.CS, o3.dbId, 'complete', { file_ref: 'baru.png', customer_code: 'TK-0001' });
       const done3 = await get(o3.dbId);
@@ -356,7 +356,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 25);
+  check('versi server dikirim', (await state(C.CS)).api === 26);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;

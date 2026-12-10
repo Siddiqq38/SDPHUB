@@ -33531,7 +33531,6 @@ var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amoun
 async function release2(db, orderId) {
   const o = await db.prepare("SELECT status, total, file_ref, file_key, source FROM orders WHERE id = ?").bind(orderId).first();
   if (!["cek", "bayar"].includes(o.status) || await paidOf(db, orderId) < o.total) return false;
-  if (o.source === "Moka" && !o.file_ref && !o.file_key) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -33670,7 +33669,7 @@ orderRoutes.post("/:id/complete", async (c) => {
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
     if (o.source !== "Moka" || o.file_ref || o.file_key) throw conflict("Order ini tidak menunggu dilengkapi");
-    if (o.status !== "bayar") throw conflict("Order sudah diproses");
+    if (!["bayar", "antrian"].includes(o.status)) throw conflict("Order sudah diproses");
     await checkArtwork(db, key, c.get("user").id);
     const settings = numericSettings(await loadSettings(db));
     const items = JSON.parse(o.items);
@@ -34384,6 +34383,9 @@ async function mokaSync(db) {
   }
   await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
   await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
+  await db.prepare(
+    "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)"
+  ).bind(now()).run();
   return { ok: true, added, seen, orders, settled, at: t * 1e3 };
 }
 async function mokaState(db) {
@@ -34536,7 +34538,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 25,
+    api: 26,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
