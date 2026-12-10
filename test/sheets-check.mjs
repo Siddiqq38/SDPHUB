@@ -11,12 +11,13 @@ import { board, days, plan, readyFor, slaDue, suggestShifts } from '../src/lib/c
 import { allocate } from '../src/lib/materials.ts';
 import { report } from '../src/lib/analytics.ts';
 import { qtyFromWeight, needsNote, CC_TOLERANCE_PCT } from '../src/lib/cycle.ts';
+import { REORDER_SEED, reorderStatus, supplyRank, PER_M_HINT, AUTO_USE, NO_INK, actualPerM } from '../src/lib/supply.ts';
 import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHECKS } from '../src/domain.ts';
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql', '0018_supply_loads.sql', '0019_gr_pack.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
 for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
@@ -38,6 +39,15 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 assert.deepEqual(plain(g.ROLES), [...ROLES]);
 assert.deepEqual(plain(g.GRANTABLE), [...GRANTABLE]);
 assert.deepEqual(plain(g.ACCESS_DEFAULT), ACCESS_DEFAULT);
+assert.deepEqual(plain(g.REORDER_SEED_), REORDER_SEED);
+assert.deepEqual(plain(g.PER_M_HINT_), PER_M_HINT);
+assert.equal(g.AUTO_USE_, AUTO_USE);
+assert.equal(g.NO_INK_, NO_INK);
+for (const [a, b] of [[1000, 100.45], [1000, 0], [500, 37]]) assert.equal(g.actualPerM_(a, b), actualPerM(a, b));
+for (const [p, r] of [[0, 3], [1, 3], [3, 3], [4, 3], [2, 1], [1, 1], [0, 1], [5, null], [5, 0]]) assert.equal(g.reorderStatus_(p, r), reorderStatus(p, r), JSON.stringify([p, r]));
+for (const [c, u, m] of [['SDP-DTF-INK-WH', 'ml', 'dtf'], ['SDP-DTF-INK-CY', 'ml', 'dtf'], ['SDP-DTF-CLN-01', 'ml', 'dtf'], ['SDP-DTF-PWD-01', 'gram', 'dtf'], ['SDP-SUB-INK-BK', 'ml', 'subp'], ['SDP-SUB-PPR-01', 'meter', 'subp'], ['SDP-SUB-TSU-01', 'meter', 'cal']]) assert.equal(g.supplyRank_(c, u, m), supplyRank(c, u, m), c);
+const { isSupply } = await import('../src/lib/supply.ts');
+for (const k of [{ code: 'SDP-DTF-FLM-60', unit: 'meter', machine: 'dtf', kind: 'rm' }, { code: 'SDP-SUB-PPR-01', unit: 'meter', machine: 'subp', kind: 'rm' }, { code: 'SDP-SUB-TSU-01', unit: 'meter', machine: 'cal', kind: 'rm' }, { code: 'KIM001', unit: 'meter', machine: 'cal', kind: 'rm' }, { code: 'SDP-SUB-INK-CY', unit: 'ml', machine: 'subp', kind: 'rm' }, { code: 'X-FG', unit: 'pcs', machine: 'dtf', kind: 'fg' }]) assert.equal(g.isSupply_(k), isSupply(k), k.code);
 for (const [k, d] of Object.entries(RETAIL)) assert.deepEqual(plain(g.RETAIL[k]), { w: d.w, l: d.l, p: d.p });
 assert.equal(g.FILE_CHECK_COUNT, FILE_CHECKS.length);
 assert.deepEqual(plain(g.QC_CHECK_COUNT), { dtf: QC_CHECKS.dtf.length, sub: QC_CHECKS.sub.length });

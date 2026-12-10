@@ -18,7 +18,7 @@ const REPORT_PAGES = ['stok', 'produksi', 'laporan', 'analysis'];
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** cm aktual dari operator: lebih dari 0, maksimal 1 angka desimal. */
-function cmOf(v: unknown, label: string) {
+export function cmOf(v: unknown, label: string) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 100000 || Math.abs(Math.round(v * 10) - v * 10) > 1e-6) throw bad(`${label} diisi cm lebih dari 0, maksimal 1 angka desimal`);
   return v;
 }
@@ -155,6 +155,16 @@ filmRoutes.post('/activity', async (c) => {
       if (!o || o.service !== 'dtf') throw bad('Nomor order DTF tidak ditemukan');
       ref = orderNo;
     }
+    // Reject wajib menyebut penyebab dan customer: dari order bila dipilih, selain itu diisi (atau "Internal").
+    let rejectLog: string | null = null;
+    if (kind === 'reject') {
+      const who = orderNo
+        ? (await db.prepare('SELECT customer_name FROM orders WHERE order_no = ?').bind(orderNo).first<any>())!.customer_name
+        : optStr(b, 'customer', 150);
+      if (!who) throw bad('Isi customer yang terkena reject, atau pilih order (tulis Internal bila bukan untuk customer)');
+      note = `${note} · Customer: ${who}`;
+      rejectLog = `PET film reject ${cm} cm: ${note}`;
+    }
     if (label === 'Produksi') {
       if (!orderNo) throw bad('Test print yang menjadi yield wajib dipilih ordernya');
       const o = await db.prepare('SELECT status FROM orders WHERE order_no = ?').bind(orderNo).first<any>();
@@ -163,6 +173,7 @@ filmRoutes.post('/activity', async (c) => {
     const r = await loadedRoll(db, true);
     if (!r) throw conflict('Belum ada roll PET film terpasang di mesin DTF. Lakukan loading dulu.');
     const left = await consume(db, r.lot, [{ label, qty: round3(cm / 100) }], ref, note, u.code, requestKey);
+    if (rejectLog) await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(orderNo ?? '-', rejectLog.slice(0, 500), u.code, now()).run();
     return { ok: true, lot: r.lot.lot_code, type: label, cm, left };
   });
   return c.json(out, 201);
@@ -202,14 +213,37 @@ filmRoutes.post('/unload', async (c) => {
   return c.json(out);
 });
 
-// Laporan PET film per batch dan per roll: yield, internal usage, reject, selisih, sisa.
-filmRoutes.post('/report', async (c) => {
+async function reportAllowed(c: any) {
   const u = c.get('user');
   if (u.role !== 'master') {
     if (!REPORT_ROLES.includes(u.role)) throw forbidden();
     const pages = await pagesOf(c.env.DB, u.role);
     if (!REPORT_PAGES.some((p) => (pages as string[]).includes(p))) throw forbidden('Menu ini tidak diizinkan untuk peran Anda');
   }
+}
+
+// Rincian PET film terpakai satu hari (00.00 sampai 24.00 WITA): per jenis pemakaian dan per potongan, dengan order dan customer.
+filmRoutes.post('/day', async (c) => {
+  await reportAllowed(c);
+  const b = await readJson(c);
+  const db = c.env.DB;
+  const cal = calendarOf(await loadSettings(db));
+  const day = b.day == null ? localDay(now(), cal) : reqStr(b, 'day', 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + 'T00:00:00Z'))) throw bad('Tanggal tidak valid');
+  const start = Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000;
+  const codes = await filmSkus(db);
+  c.header('Cache-Control', 'private, no-store');
+  if (!codes.length) return c.json({ day, entries: [], groups: FILM_GROUPS });
+  const rows = (await db.prepare(
+    `SELECT l.at, l.lot_code, l.type, l.qty, l.ref, l.note, l.by_user, o.customer_name FROM stock_ledger l LEFT JOIN orders o ON o.order_no = l.ref
+     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type <> 'Cycle Count' AND l.type <> 'Opname' AND l.sku_code IN (${codes.map(() => '?').join(',')}) ORDER BY l.id`,
+  ).bind(start, start + 86400000, ...codes).all<any>()).results;
+  return c.json({ day, groups: FILM_GROUPS, entries: rows.map((r) => ({ at: r.at, lot: r.lot_code, type: r.type, m: round3(-Number(r.qty)), ref: r.ref, customer: r.customer_name ?? null, note: r.note, by: r.by_user })) });
+});
+
+// Laporan PET film per batch dan per roll: yield, internal usage, reject, selisih, sisa.
+filmRoutes.post('/report', async (c) => {
+  await reportAllowed(c);
   const db = c.env.DB;
   const codes = await filmSkus(db);
   if (!codes.length) return c.json({ batches: [], rolls: [], groups: FILM_GROUPS });

@@ -122,3 +122,13 @@ test('PET film: laporan per batch seimbang (GR = yield + internal + reject + sel
   assert.deepEqual([b.yield, b.internal, b.reject, b.selisih], [1.75, 0.75, 0.25, 0]);
   assert.equal(Math.round((b.used + b.left) * 1000) / 1000, 99.75); // 0,25 m belum tercatat: tampil sebagai selisih saat roll habis
 });
+
+test('titik pengajuan tinta / powder: aman, perlu pengajuan, habis', async () => {
+  const { reorderStatus } = await import('../src/lib/supply.ts');
+  assert.equal(reorderStatus(4, 3), 'aman');
+  assert.equal(reorderStatus(3, 3), 'ajukan');
+  assert.equal(reorderStatus(1, 1), 'ajukan');
+  assert.equal(reorderStatus(0, 1), 'kosong');
+  assert.equal(reorderStatus(0, 0), null);
+  assert.equal(reorderStatus(2, null), null);
+});

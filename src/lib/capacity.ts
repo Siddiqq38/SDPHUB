@@ -14,7 +14,8 @@ export interface PlanConfig {
   norms: Record<Machine, number | null>; // detik per meter
   pct: number;      // persen kapasitas yang boleh dijual
   holdMin: number;  // lama slot ditahan untuk order belum lunas
-  finDtf: number;   // menit finishing (curing, QC, kemas)
+  finDtf: number;   // menit finishing setelah curing (QC, kemas)
+  cureDtf?: number; // menit curing setelah cetak DTF; mesin DTF masih terpakai
   finSub: number;
 }
 export interface Slot { id: number; order_no: string; machine: Machine; start: number; end: number; meter: number; hold: boolean }
@@ -47,8 +48,10 @@ export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
       const norm = cfg.norms[m];
       if (!norm) continue;
       const running = (j.status === 'produksi' || j.status === 'curing') && m === j.stage;
+      const cure = m === 'dtf' ? (cfg.cureDtf ?? 0) * 60 : 0;
       const start = running ? j.started_at! : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now, addWorkSeconds(start, meter * norm, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
+      const end = running && j.status === 'curing' && j.finished_at ? Math.max(now, addWorkSeconds(j.finished_at, cure, cfg.cal))
+        : running ? Math.max(now, addWorkSeconds(start, meter * norm + cure, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct + cure, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
