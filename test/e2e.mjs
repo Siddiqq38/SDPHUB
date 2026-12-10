@@ -354,7 +354,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 27);
+  check('versi server dikirim', (await state(C.CS)).api === 28);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -856,6 +856,37 @@ async function main() {
     check('input order tanpa berkas diterima', r.status === 201, r);
     await pay(C.FAT, r.data.id, r.data.total);
     check('order tanpa berkas langsung antrian setelah lunas', (await get(r.data.id)).status === 'antrian', await get(r.data.id));
+    // Sublim: kertas terpotong otomatis dari roll terpasang, tinta sublim per m kertas, kertas pelindung per m press.
+    const TSU = 'SDP-SUB-TSU-01';
+    await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: SCY, batch: 'SINK1', rolls: 1, qty: 1000, supplier: 'PT Tinta' });
+    await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'SINK1-01', bin: 'A1.2' });
+    await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: TSU, batch: 'TSU1', rolls: 1, qty: 100, supplier: 'PT Kertas' });
+    await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'TSU1-01', bin: 'A1.2' });
+    check('atur tinta sublim 4 ml per m kertas dan kertas pelindung 1 m per m press', (await call(C.GDG, 'PUT', '/api/stock/sku/' + SCY, { min: 0, per_m: 4 })).status === 200 && (await call(C.GDG, 'PUT', '/api/stock/sku/' + TSU, { min: 0, per_m: 1 })).status === 200);
+    await sup(C.SPV, 'load', { lot: 'SINK1-01' });
+    await sup(C.SPV, 'load', { lot: 'TSU1-01' });
+    st = await state(master);
+    check('state: kertas sublim ditandai bahan utama, media per mesin', slotOf(st, PPR).main === true && slotOf(st, SCY).main === false && slotOf(st, SCY).media === 'kertas sublim' && slotOf(st, TSU).media === 'press', [slotOf(st, PPR), slotOf(st, SCY)]);
+    const paperBefore = slotOf(st, PPR).loaded.left;
+    r = await call(C.CS, 'POST', '/api/orders', order({ service: 'sub', width: 'priceSub160', meter: 5, customer_code: 'TK-0002', fabric_sku: 'KIM001' }));
+    const S2 = r.data.id;
+    await pay(C.FAT, S2, r.data.total);
+    check('order sublim mulai print', (await post(C.SPV, S2, 'start')).status === 200);
+    r = await post(C.SPV, S2, 'finish', {});
+    st = await state(master);
+    check('selesai print tanpa isian roll: kertas sublim terpotong 5 m dari roll terpasang', r.status === 200 && r.data.next === 'press' && r.data.film?.lot === 'PPRS1-02' && slotOf(st, PPR).loaded.left === Math.round((paperBefore - 5) * 1000) / 1000, [r.data, slotOf(st, PPR).loaded]);
+    check('tinta sublim cyan berkurang 20 ml (5 m kertas x 4 ml)', slotOf(st, SCY).loaded.left === 980 && st.ledger.some((l) => l.lot === 'SINK1-01' && l.type === 'Pakai per m kertas' && l.qty === -20), slotOf(st, SCY).loaded);
+    check('tinta sublim tanpa baseline tidak dipotong', st.ledger.every((l) => l.code !== 'SDP-SUB-INK-MG' || l.type !== 'Pakai per m kertas'));
+    await post(C.SPV, S2, 'start');
+    r = await post(C.SPV, S2, 'finish', { temp: 200, seconds: 40, materials: [{ lot: 'RCVKN001-01', produksi: 5 }] });
+    st = await state(master);
+    check('press selesai: kertas pelindung berkurang 5 m', r.status === 200 && slotOf(st, TSU).loaded.left === 95 && st.ledger.some((l) => l.lot === 'TSU1-01' && l.type === 'Pakai per m press' && l.qty === -5), slotOf(st, TSU).loaded);
+    check('tinta sublim tidak ikut berkurang saat press', slotOf(st, SCY).loaded.left === 980);
+    check('tinta sublim ditandai habis', (await sup(C.SPV, 'unload', { sku: SCY, finish: true })).status === 200);
+    st = await state(master);
+    check('kalibrasi tinta sublim: 1000 ml untuk 5 m kertas = 200 ml/m', slotOf(st, SCY).last?.meters === 5 && slotOf(st, SCY).last.perM === 200, slotOf(st, SCY).last);
+    await call(C.GDG, 'PUT', '/api/stock/sku/' + SCY, { min: 0, per_m: null });
+    await call(C.GDG, 'PUT', '/api/stock/sku/' + TSU, { min: 0, per_m: null });
   }
 
   console.log('# Kelola Data (khusus master)');

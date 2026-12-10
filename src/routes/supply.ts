@@ -4,9 +4,9 @@ import { Hono } from 'hono';
 import { allow, audit, authn, bad, conflict, now, oneOf, optStr, readJson, reqStr, type AppEnv } from '../core.ts';
 import type { Db } from '../db.ts';
 import type { Role } from '../domain.ts';
-import { AUTO_USE, MACHINE_PLACE, NO_INK, actualPerM, isSupply, supplyRank } from '../lib/supply.ts';
+import { AUTO_USE_BY, MACHINE_PLACE, MEDIA, NO_INK, actualPerM, isSupply, supplyRank } from '../lib/supply.ts';
 import { candidates } from '../lib/materials.ts';
-import { entry, lotOf, recount } from './inventory.ts';
+import { consume, entry, lotOf, recount } from './inventory.ts';
 
 const OPERATORS: Role[] = ['op', 'spv'];
 
@@ -35,18 +35,19 @@ export async function supplyState(db: Db, dayStart = 0) {
   const skus = await supplySkus(db);
   if (!skus.length) return { slots: [] };
   const loaded = await loadedSupplies(db);
+  const mains = new Set([...(await mainCodes(db, 'subp'))]);
   const marks = skus.map(() => '?').join(',');
   const lots = (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...skus.map((k) => k.code)).all<any>()).results;
-  // Kalibrasi: botol / pack terakhir yang habis di mesin DTF (dipasang dalam keadaan utuh), isi awal dibagi meter PET film selama terpasang.
+  // Kalibrasi: botol / pack terakhir yang habis (dipasang dalam keadaan utuh), isi awal dibagi meter media (PET film / kertas sublim) selama terpasang.
   const lasts = new Map<string, { lot: string; initial: number; meters: number; perM: number | null; at: number }>();
   const done = (await db.prepare(`SELECT s.sku_code, s.lot_code, s.loaded_at, s.unloaded_at, l.qty_initial FROM supply_loads s JOIN lots l ON l.lot_code = s.lot_code
     WHERE s.result = 'habis' AND s.unloaded_by <> 'sistem' ORDER BY s.id DESC LIMIT 100`).all<any>()).results;
   for (const d of done) {
     const k = skus.find((x) => x.code === d.sku_code);
-    if (!k || k.machine !== 'dtf' || lasts.has(d.sku_code)) continue;
+    if (!k || !['dtf', 'subp'].includes(k.machine) || lasts.has(d.sku_code) || (await mainCodes(db, k.machine)).includes(k.code)) continue;
     const loadedLeft = await db.prepare("SELECT COALESCE(SUM(qty), 0) AS q FROM stock_ledger WHERE lot_code = ? AND at < ? AND type NOT IN ('GR', 'Koreksi GR')").bind(d.lot_code, d.loaded_at).first<any>();
     if (Math.abs(Number(loadedLeft!.q)) > 1e-9) continue; // sudah terpakai sebelum dipasang: tidak dipakai untuk kalibrasi
-    const meters = await filmMeters(db, d.loaded_at, d.unloaded_at);
+    const meters = await mediaMeters(db, k.machine, d.loaded_at, d.unloaded_at);
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
   // Terpakai hari ini per SKU (pemakaian otomatis, habis; tanpa cycle count / opname).
@@ -57,6 +58,7 @@ export async function supplyState(db: Db, dayStart = 0) {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
       const rack = mine.filter((l) => l.status === 'tersedia' && l.lot_code !== L?.lot.lot_code);
       return {
+        main: mains.has(k.code), media: MEDIA[k.machine],
         perM: k.use_per_m ?? null, last: lasts.get(k.code) ?? null, today: used.get(k.code) ?? 0,
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs ?? null, packs: mine.length,
         waiting: mine.filter((l) => l.status === 'menunggu').length,
@@ -85,12 +87,20 @@ async function release(db: Db, cur: { load: any; lot: any }, place: string, fini
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
+/** Bahan utama mesin (PET film DTF, kertas sublim): dipotong per meter order, bukan per baseline. */
+async function mainCodes(db: Db, machine: string) {
+  const skus = (await db.prepare('SELECT code, machine, unit, kind FROM skus').all<any>()).results;
+  return candidates(skus, machine as any, null);
+}
+
 /**
- * PET film terpotong sekian meter: tinta / powder DTF yang terpasang dan punya baseline (use_per_m) ikut dipotong.
- * Bila sisa catatan botol tidak cukup, dipotong sampai 0 (estimasi habis) tanpa menutup botol; operator yang menandai habis.
+ * Media mesin terpotong sekian meter (PET film di DTF, kertas di printer sublim, meter press di press):
+ * tinta / powder / kertas pelindung yang terpasang di mesin itu dan punya baseline (use_per_m) ikut dipotong.
+ * Bila sisa catatan tidak cukup, dipotong sampai 0 (estimasi habis) tanpa menutup kemasan; operator yang menandai habis.
  */
-export async function followFilm(db: Db, meters: number, ref: string, by: string) {
-  const skus = (await supplySkus(db)).filter((k) => k.machine === 'dtf' && Number(k.use_per_m) > 0);
+export async function followMachine(db: Db, machine: string, meters: number, ref: string, by: string) {
+  const main = await mainCodes(db, machine);
+  const skus = (await supplySkus(db)).filter((k) => k.machine === machine && Number(k.use_per_m) > 0 && !main.includes(k.code));
   if (!skus.length) return;
   const loaded = await loadedSupplies(db, true);
   for (const k of skus) {
@@ -98,16 +108,28 @@ export async function followFilm(db: Db, meters: number, ref: string, by: string
     if (!L) continue;
     const rate = Number(k.use_per_m), want = round3(meters * rate), take = round3(Math.min(want, L.lot.qty_left));
     if (take <= 0) continue;
-    await entry(db, k.code, L.lot.lot_code, AUTO_USE, -take, ref, `${meters} m PET film x ${rate} ${k.unit}/m` + (take < want ? `, estimasi habis (kurang ${round3(want - take)} ${k.unit})` : ''), by);
+    await entry(db, k.code, L.lot.lot_code, AUTO_USE_BY[machine], -take, ref, `${meters} m ${MEDIA[machine]} x ${rate} ${k.unit}/m` + (take < want ? `, estimasi habis (kurang ${round3(want - take)} ${k.unit})` : ''), by);
     await db.prepare('UPDATE lots SET qty_left = ? WHERE id = ?').bind(round3(L.lot.qty_left - take), L.lot.id).run();
     await recount(db, k.code);
   }
 }
+export const followFilm = (db: Db, meters: number, ref: string, by: string) => followMachine(db, 'dtf', meters, ref, by);
 
-/** Meter PET film tercetak (tanpa margin akhir roll, habis, opname, cycle count) dalam rentang waktu. */
-async function filmMeters(db: Db, from: number, to: number) {
-  const skus = (await db.prepare('SELECT code, machine, unit, kind FROM skus').all<any>()).results;
-  const codes = candidates(skus, 'dtf', null);
+/** Selesai print sublim tanpa isian roll: potong kertas sublim dari roll terpasang sepanjang meter order (cetak ulang: meter reject). */
+export async function consumeLoadedPaper(db: Db, o: any, by: string) {
+  const main = await mainCodes(db, 'subp');
+  const L = [...(await loadedSupplies(db, true)).values()].find((x) => main.includes(x.lot.sku_code));
+  if (!L) return null;
+  const meter = round3(o.rework_m ?? o.meter);
+  if (meter > L.lot.qty_left + 1e-9) throw conflict(`Sisa kertas terpasang ${L.lot.lot_code} ${L.lot.qty_left} m, order ini butuh ${meter} m. Isi pemakaian per roll (ganti roll di tengah order).`);
+  const parts = [{ label: 'Produksi', qty: meter }];
+  await consume(db, L.lot, parts, o.order_no, null, by, null);
+  return { lot: L.lot.lot_code, parts };
+}
+
+/** Meter media tercetak (tanpa margin akhir roll, habis, opname, cycle count) dalam rentang waktu: PET film (DTF) atau kertas sublim. */
+async function mediaMeters(db: Db, machine: string, from: number, to: number) {
+  const codes = await mainCodes(db, machine);
   if (!codes.length) return 0;
   const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count') AND sku_code IN (${codes.map(() => '?').join(',')})`)
     .bind(from, to, NO_INK, ...codes).first<any>();

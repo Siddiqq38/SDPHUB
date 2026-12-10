@@ -32445,6 +32445,8 @@ function supplyRank(code, unit, machine) {
   return Math.max(0, MACHINES2.indexOf(machine)) * 100 + (unit === "ml" ? i < 0 ? COLORS.length : i : 10);
 }
 var AUTO_USE = "Pakai per m film";
+var AUTO_USE_BY = { dtf: AUTO_USE, subp: "Pakai per m kertas", cal: "Pakai per m press" };
+var MEDIA = { dtf: "PET film", subp: "kertas sublim", cal: "press" };
 var NO_INK = "Margin akhir roll";
 var actualPerM = (initial, meters) => meters > 0 ? Math.round(initial / meters * 100) / 100 : null;
 
@@ -32470,6 +32472,7 @@ async function supplyState(db, dayStart3 = 0) {
   const skus = await supplySkus(db);
   if (!skus.length) return { slots: [] };
   const loaded = await loadedSupplies(db);
+  const mains = /* @__PURE__ */ new Set([...await mainCodes(db, "subp")]);
   const marks = skus.map(() => "?").join(",");
   const lots = (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...skus.map((k) => k.code)).all()).results;
   const lasts = /* @__PURE__ */ new Map();
@@ -32477,10 +32480,10 @@ async function supplyState(db, dayStart3 = 0) {
     WHERE s.result = 'habis' AND s.unloaded_by <> 'sistem' ORDER BY s.id DESC LIMIT 100`).all()).results;
   for (const d of done) {
     const k = skus.find((x) => x.code === d.sku_code);
-    if (!k || k.machine !== "dtf" || lasts.has(d.sku_code)) continue;
+    if (!k || !["dtf", "subp"].includes(k.machine) || lasts.has(d.sku_code) || (await mainCodes(db, k.machine)).includes(k.code)) continue;
     const loadedLeft = await db.prepare("SELECT COALESCE(SUM(qty), 0) AS q FROM stock_ledger WHERE lot_code = ? AND at < ? AND type NOT IN ('GR', 'Koreksi GR')").bind(d.lot_code, d.loaded_at).first();
     if (Math.abs(Number(loadedLeft.q)) > 1e-9) continue;
-    const meters = await filmMeters(db, d.loaded_at, d.unloaded_at);
+    const meters = await mediaMeters(db, k.machine, d.loaded_at, d.unloaded_at);
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
   const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname') AND sku_code IN (${marks}) GROUP BY sku_code`).bind(dayStart3, ...skus.map((k) => k.code)).all()).results.map((r) => [r.sku_code, round32(Number(r.q))]));
@@ -32489,6 +32492,8 @@ async function supplyState(db, dayStart3 = 0) {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
       const rack = mine.filter((l) => l.status === "tersedia" && l.lot_code !== L?.lot.lot_code);
       return {
+        main: mains.has(k.code),
+        media: MEDIA[k.machine],
         perM: k.use_per_m ?? null,
         last: lasts.get(k.code) ?? null,
         today: used.get(k.code) ?? 0,
@@ -32520,8 +32525,13 @@ async function release(db, cur, place, finish, bin, note, by) {
   await db.prepare("UPDATE supply_loads SET unloaded_at = ?, unloaded_by = ?, result = ? WHERE id = ?").bind(now(), by, finish ? "habis" : "rak", load.id).run();
 }
 var round32 = (n) => Math.round(n * 1e3) / 1e3;
-async function followFilm(db, meters, ref, by) {
-  const skus = (await supplySkus(db)).filter((k) => k.machine === "dtf" && Number(k.use_per_m) > 0);
+async function mainCodes(db, machine) {
+  const skus = (await db.prepare("SELECT code, machine, unit, kind FROM skus").all()).results;
+  return candidates(skus, machine, null);
+}
+async function followMachine(db, machine, meters, ref, by) {
+  const main = await mainCodes(db, machine);
+  const skus = (await supplySkus(db)).filter((k) => k.machine === machine && Number(k.use_per_m) > 0 && !main.includes(k.code));
   if (!skus.length) return;
   const loaded = await loadedSupplies(db, true);
   for (const k of skus) {
@@ -32529,14 +32539,23 @@ async function followFilm(db, meters, ref, by) {
     if (!L) continue;
     const rate = Number(k.use_per_m), want = round32(meters * rate), take = round32(Math.min(want, L.lot.qty_left));
     if (take <= 0) continue;
-    await entry(db, k.code, L.lot.lot_code, AUTO_USE, -take, ref, `${meters} m PET film x ${rate} ${k.unit}/m` + (take < want ? `, estimasi habis (kurang ${round32(want - take)} ${k.unit})` : ""), by);
+    await entry(db, k.code, L.lot.lot_code, AUTO_USE_BY[machine], -take, ref, `${meters} m ${MEDIA[machine]} x ${rate} ${k.unit}/m` + (take < want ? `, estimasi habis (kurang ${round32(want - take)} ${k.unit})` : ""), by);
     await db.prepare("UPDATE lots SET qty_left = ? WHERE id = ?").bind(round32(L.lot.qty_left - take), L.lot.id).run();
     await recount(db, k.code);
   }
 }
-async function filmMeters(db, from, to) {
-  const skus = (await db.prepare("SELECT code, machine, unit, kind FROM skus").all()).results;
-  const codes = candidates(skus, "dtf", null);
+async function consumeLoadedPaper(db, o, by) {
+  const main = await mainCodes(db, "subp");
+  const L = [...(await loadedSupplies(db, true)).values()].find((x) => main.includes(x.lot.sku_code));
+  if (!L) return null;
+  const meter = round32(o.rework_m ?? o.meter);
+  if (meter > L.lot.qty_left + 1e-9) throw conflict(`Sisa kertas terpasang ${L.lot.lot_code} ${L.lot.qty_left} m, order ini butuh ${meter} m. Isi pemakaian per roll (ganti roll di tengah order).`);
+  const parts = [{ label: "Produksi", qty: meter }];
+  await consume(db, L.lot, parts, o.order_no, null, by, null);
+  return { lot: L.lot.lot_code, parts };
+}
+async function mediaMeters(db, machine, from, to) {
+  const codes = await mainCodes(db, machine);
   if (!codes.length) return 0;
   const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count') AND sku_code IN (${codes.map(() => "?").join(",")})`).bind(from, to, NO_INK, ...codes).first();
   return round32(Number(r.m));
@@ -32615,7 +32634,7 @@ var amount = (v, label) => {
 var perMOf = (b) => {
   if (b.per_m === void 0) return void 0;
   if (b.per_m === null || b.per_m === "") return null;
-  if (typeof b.per_m !== "number" || !Number.isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 1e4 || Math.abs(round33(b.per_m) - b.per_m) > 1e-9) throw bad("Pakai per m PET film diisi angka lebih dari 0, maksimal 3 angka desimal");
+  if (typeof b.per_m !== "number" || !Number.isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 1e4 || Math.abs(round33(b.per_m) - b.per_m) > 1e-9) throw bad("Pakai per meter diisi angka lebih dari 0, maksimal 3 angka desimal");
   return b.per_m;
 };
 var reorderOf = (b) => {
@@ -32653,7 +32672,7 @@ async function consume(db, lot, parts, ref, note, by, key) {
   const meters = round33(parts.filter((p) => p.label !== NO_INK).reduce((a, p) => a + p.qty, 0));
   if (meters > 0) {
     const k = await db.prepare("SELECT code, machine, unit, kind FROM skus WHERE code = ?").bind(lot.sku_code).first();
-    if (k && candidates([k], "dtf", null).length) await followFilm(db, meters, ref, by);
+    for (const m of ["dtf", "subp"]) if (k && candidates([k], m, null).length) await followMachine(db, m, meters, ref, by);
   }
   return left;
 }
@@ -33772,8 +33791,9 @@ orderRoutes.post("/:id/finish", async (c) => {
       if (result === "partial" && rejectM >= meter - 1e-9) throw bad(`Area reject sebagian harus kurang dari ${round36(meter * 100)} cm. Pilih Reject total bila semua reject.`);
     }
     const manual = Array.isArray(b.materials) && b.materials.length > 0;
-    const auto = o.stage === "dtf" && !manual ? await consumeLoaded(db, o, c.get("user").code) : null;
+    const auto = manual ? null : o.stage === "dtf" ? await consumeLoaded(db, o, c.get("user").code) : o.stage === "subp" ? await consumeLoadedPaper(db, o, c.get("user").code) : null;
     const rolls = auto ? 1 : await consumeForOrder(db, o, b.materials, c.get("user").code);
+    if (o.stage === "cal") await followMachine(db, "cal", meter, o.order_no, c.get("user").code);
     const u = c.get("user");
     if (result !== "fg") {
       const label = result === "total" ? "Reject total" : "Reject sebagian";
@@ -34566,7 +34586,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 27,
+    api: 28,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,

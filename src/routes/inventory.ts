@@ -6,7 +6,7 @@ import type { Db } from '../db.ts';
 import type { Role } from '../domain.ts';
 import { allocate, candidates, type Lot, type Sku, type Stage } from '../lib/materials.ts';
 import { NO_INK } from '../lib/supply.ts';
-import { followFilm } from './supply.ts';
+import { followMachine } from './supply.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { calendarOf, forbidden, loadSettings } from '../core.ts';
 import { localDay } from '../lib/calendar.ts';
@@ -42,7 +42,7 @@ const amount = (v: unknown, label: string) => {
 const perMOf = (b: Record<string, any>) => {
   if (b.per_m === undefined) return undefined;
   if (b.per_m === null || b.per_m === '') return null;
-  if (typeof b.per_m !== 'number' || !Number.isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 10000 || Math.abs(round3(b.per_m) - b.per_m) > 1e-9) throw bad('Pakai per m PET film diisi angka lebih dari 0, maksimal 3 angka desimal');
+  if (typeof b.per_m !== 'number' || !Number.isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 10000 || Math.abs(round3(b.per_m) - b.per_m) > 1e-9) throw bad('Pakai per meter diisi angka lebih dari 0, maksimal 3 angka desimal');
   return b.per_m;
 };
 /** Titik pengajuan (jumlah botol / pack). undefined = tidak diubah, null = tanpa titik pengajuan. */
@@ -84,11 +84,11 @@ export async function consume(db: Db, lot: any, parts: { label: string; qty: num
   for (const p of parts) await entry(db, lot.sku_code, lot.lot_code, p.label, -p.qty, ref, note, by, key);
   await db.prepare('UPDATE lots SET qty_left = ?, status = ? WHERE id = ?').bind(left, left > 0 ? 'tersedia' : 'habis', lot.id).run();
   await recount(db, lot.sku_code);
-  // PET film terpotong: tinta dan powder yang terpasang ikut berkurang sesuai baseline per meter.
+  // PET film / kertas sublim terpotong: tinta dan powder yang terpasang di mesin itu ikut berkurang sesuai baseline per meter.
   const meters = round3(parts.filter((p) => p.label !== NO_INK).reduce((a, p) => a + p.qty, 0));
   if (meters > 0) {
     const k = await db.prepare('SELECT code, machine, unit, kind FROM skus WHERE code = ?').bind(lot.sku_code).first<any>();
-    if (k && candidates([k], 'dtf', null).length) await followFilm(db, meters, ref, by);
+    for (const m of ['dtf', 'subp'] as const) if (k && candidates([k], m, null).length) await followMachine(db, m, meters, ref, by);
   }
   return left;
 }
