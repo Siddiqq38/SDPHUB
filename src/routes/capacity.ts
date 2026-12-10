@@ -15,7 +15,7 @@ export function planConfig(raw: Record<string, string>): PlanConfig {
   return {
     cal: calendarOf(raw),
     norms: { dtf: s.normDtf ?? null, subp: s.normSubPrint ?? null, cal: s.normPress ?? null },
-    pct: s.capPct!, holdMin: s.holdMin!, finDtf: s.finDtf!, finSub: s.finSub!,
+    pct: s.capPct!, holdMin: s.holdMin!, finDtf: s.finDtf!, cureDtf: s.cureDtf ?? 0, finSub: s.finSub!,
   };
 }
 

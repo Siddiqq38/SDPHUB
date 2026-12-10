@@ -32233,7 +32233,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -32942,8 +32942,9 @@ function plan(jobs, now2, cfg) {
       const norm3 = cfg.norms[m];
       if (!norm3) continue;
       const running = (j.status === "produksi" || j.status === "curing") && m === j.stage;
+      const cure = m === "dtf" ? (cfg.cureDtf ?? 0) * 60 : 0;
       const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm3, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
+      const end = running && j.status === "curing" && j.finished_at ? Math.max(now2, addWorkSeconds(j.finished_at, cure, cfg.cal)) : running ? Math.max(now2, addWorkSeconds(start, meter * norm3 + cure, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct + cure, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -33101,6 +33102,7 @@ function planConfig(raw2) {
     pct: s.capPct,
     holdMin: s.holdMin,
     finDtf: s.finDtf,
+    cureDtf: s.cureDtf ?? 0,
     finSub: s.finSub
   };
 }
@@ -33513,6 +33515,8 @@ filmRoutes.post("/report", async (c) => {
 var orderRoutes = new Hono3();
 orderRoutes.use("*", authn);
 var METHODS2 = ["Transfer", "QRIS", "Tunai"];
+var FINISH_RESULTS = ["fg", "partial", "total"];
+var round36 = (n) => Math.round(n * 1e3) / 1e3;
 async function withOrder(c, id, fn) {
   return c.env.DB.tx(async (db) => {
     const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(id).first();
@@ -33749,6 +33753,7 @@ orderRoutes.post("/:id/finish", async (c) => {
     if (o.stage === "subp") {
       if (o.status !== "produksi") throw conflict("Order tidak sedang dicetak");
     } else if (o.stage === "dtf") {
+      if (o.status === "curing" && o.finished_at) throw conflict("Order sedang curing. Tekan Selesai curing.");
       if (!["produksi", "curing"].includes(o.status)) throw conflict("Order tidak sedang dicetak di mesin DTF");
     } else {
       if (o.status !== "produksi") throw conflict("Order tidak sedang dipress");
@@ -33757,16 +33762,49 @@ orderRoutes.post("/:id/finish", async (c) => {
       process2 = `${temp} \xB0C, ${sec} detik`;
     }
     const meter = o.rework_m ?? o.meter;
+    const result = b.result == null ? "fg" : oneOf(b, "result", FINISH_RESULTS);
+    if (result !== "fg" && o.stage !== "dtf") throw bad("Pilihan hasil reject saat selesai cetak hanya untuk DTF");
+    let rejectM = 0, reason = null;
+    if (result !== "fg") {
+      reason = reqStr(b, "reason", 200);
+      rejectM = result === "total" ? meter : round36(cmOf(b.reject_cm, "Area reject") / 100);
+      if (!(rejectM > 0)) throw bad("Isi area reject (cm)");
+      if (result === "partial" && rejectM >= meter - 1e-9) throw bad(`Area reject sebagian harus kurang dari ${round36(meter * 100)} cm. Pilih Reject total bila semua reject.`);
+    }
     const manual = Array.isArray(b.materials) && b.materials.length > 0;
     const auto = o.stage === "dtf" && !manual ? await consumeLoaded(db, o, c.get("user").code) : null;
     const rolls = auto ? 1 : await consumeForOrder(db, o, b.materials, c.get("user").code);
+    const u = c.get("user");
+    if (result !== "fg") {
+      const label = result === "total" ? "Reject total" : "Reject sebagian";
+      const note = `${label} saat selesai cetak: ${reason} \xB7 Customer: ${o.customer_name}`;
+      const moved = await reclassify(db, o.order_no, "Reject", rejectM, note, u.code);
+      await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(o.order_no, `${label} ${round36(rejectM * 100)} cm dari ${round36(meter * 100)} cm, dicetak ulang: ${reason} \xB7 Customer: ${o.customer_name}`.slice(0, 500), u.code, now()).run();
+      await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ?, rework_m = ?, finished_at = ? WHERE id = ?").bind(now(), rejectM, now(), o.id).run();
+      await audit(db, u.id, "production_finish", "order", o.id, { stage: o.stage, meter, rolls, result, reject_m: rejectM, moved });
+      return { ok: true, next: "cetak_ulang", result, reject_m: rejectM, rolls, film: auto };
+    }
+    if (o.stage === "dtf" && o.status === "produksi") {
+      await db.prepare("UPDATE orders SET status = 'curing', finished_at = ? WHERE id = ?").bind(now(), o.id).run();
+      await audit(db, u.id, "production_finish", "order", o.id, { stage: o.stage, meter, rolls });
+      return { ok: true, next: "curing", rolls, film: auto };
+    }
     if (o.stage === "subp") {
       await db.prepare("UPDATE orders SET status = 'antrian', stage = 'cal' WHERE id = ?").bind(o.id).run();
     } else {
       await db.prepare("UPDATE orders SET status = 'qc', process = ?, finished_at = ? WHERE id = ?").bind(process2, now(), o.id).run();
     }
-    await audit(db, c.get("user").id, "production_finish", "order", o.id, { stage: o.stage, meter, rolls });
+    await audit(db, u.id, "production_finish", "order", o.id, { stage: o.stage, meter, rolls });
     return { ok: true, next: o.stage === "subp" ? "press" : "qc", rolls, film: auto };
+  }));
+});
+orderRoutes.post("/:id/cure", async (c) => {
+  await allow(c, ["op", "spv"], "produksi");
+  return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
+    if (o.status !== "curing" || !o.finished_at) throw conflict("Order tidak sedang curing");
+    await db.prepare("UPDATE orders SET status = 'qc' WHERE id = ?").bind(o.id).run();
+    await audit(db, c.get("user").id, "curing_done", "order", o.id);
+    return { ok: true, next: "qc" };
   }));
 });
 orderRoutes.post("/:id/qc", async (c) => {
@@ -33978,7 +34016,7 @@ var validBlocks = (v) => {
   });
 };
 var FILM_CUT_KEYS = ["filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm"];
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -34007,12 +34045,12 @@ opsRoutes.put("/admin/settings", async (c) => {
 
 // src/lib/cycle.ts
 var CC_TOLERANCE_PCT = 2;
-var round36 = (n) => Math.round(n * 1e3) / 1e3;
+var round37 = (n) => Math.round(n * 1e3) / 1e3;
 function qtyFromWeight(b, grossG) {
   if (!b.ref_g || !b.ref_qty) return null;
   const net = grossG - (b.tare_g ?? 0);
   if (net < -1e-9) return null;
-  return Math.max(0, round36(net / b.ref_g * b.ref_qty));
+  return Math.max(0, round37(net / b.ref_g * b.ref_qty));
 }
 function needsNote(system, counted) {
   const diff = Math.abs(counted - system);
@@ -34024,10 +34062,10 @@ function needsNote(system, counted) {
 // src/routes/cycle.ts
 var CC_COUNTERS = ["gudang", "op", "spv", "fat", "manager"];
 var CC_APPROVERS = ["fat", "spv", "manager"];
-var round37 = (n) => Math.round(n * 1e3) / 1e3;
+var round38 = (n) => Math.round(n * 1e3) / 1e3;
 var grams = (v, label, allowNull = false) => {
   if ((v === void 0 || v === null || v === "") && allowNull) return null;
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e7 || Math.abs(round37(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e7 || Math.abs(round38(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
   return v;
 };
 async function sessionOf(db, no) {
@@ -34132,8 +34170,8 @@ cycleRoutes.post("/count", async (c) => {
       if (q === null) throw bad(`Berat ${gross} g di bawah berat wadah / selongsong (${base.tare_g} g). Periksa timbangan atau baseline`);
       counted = q;
     }
-    const system = round37(Number(lot.qty_left));
-    const variance = round37(counted - system);
+    const system = round38(Number(lot.qty_left));
+    const variance = round38(counted - system);
     if (needsNote(system, counted) && !note) throw bad("Selisih lebih dari toleransi. Isi keterangan");
     await db.prepare("UPDATE cycle_lines SET system_qty = ?, gross_g = ?, counted_qty = ?, variance = ?, note = ?, counted_by = ?, counted_at = ? WHERE id = ?").bind(system, gross, counted, variance, note, u.code, now(), line.id).run();
     return { ok: true, counted, ...CC_APPROVERS.includes(u.role) || u.role === "master" ? { system, variance } : {} };
@@ -34156,8 +34194,8 @@ cycleRoutes.post("/post", async (c) => {
       if (!l.variance) continue;
       const lot = await db.prepare("SELECT * FROM lots WHERE lot_code = ? FOR UPDATE").bind(l.lot_code).first();
       if (!lot) continue;
-      const next = Math.max(0, round37(lot.qty_left + l.variance));
-      const delta = round37(next - lot.qty_left);
+      const next = Math.max(0, round38(lot.qty_left + l.variance));
+      const delta = round38(next - lot.qty_left);
       if (!delta) continue;
       await db.prepare("INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at) VALUES (?,?,?,?,?,?,?,?)").bind(lot.sku_code, lot.lot_code, "Cycle Count", delta, no, l.note ?? `Hitung ${l.counted_qty}, sistem ${l.system_qty}`, u.code, now()).run();
       await db.prepare("UPDATE lots SET qty_left = ?, status = ? WHERE id = ?").bind(next, lot.bin ? next > 0 ? "tersedia" : "habis" : lot.status, lot.id).run();
@@ -34497,7 +34535,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 23,
+    api: 24,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34561,6 +34599,7 @@ stateRoutes.get("/", async (c) => {
       created: o.created_at,
       approved: o.approved_at,
       started: o.started_at,
+      finished: o.finished_at ?? null,
       pay: byOrder.get(o.id) ?? []
     }));
   }

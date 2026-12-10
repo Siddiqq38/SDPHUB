@@ -168,7 +168,7 @@ const validBlocks = (v: string) => {
   });
 };
 const FILM_CUT_KEYS = ['filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm'];
-const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start'];
+const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start'];
 opsRoutes.put('/admin/settings', async (c) => {
   await allow(c, []);
   const b = await readJson(c);

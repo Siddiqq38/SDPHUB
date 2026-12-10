@@ -7,7 +7,7 @@ import {
 } from '../core.ts';
 import { evaluate } from './capacity.ts';
 import { consumeForOrder, materialData, reclassify } from './inventory.ts';
-import { consumeLoaded } from './film.ts';
+import { cmOf, consumeLoaded } from './film.ts';
 import { candidates } from '../lib/materials.ts';
 import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, printMeter, totalOf, type Item } from '../domain.ts';
 
@@ -15,6 +15,8 @@ export const orderRoutes = new Hono<AppEnv>();
 orderRoutes.use('*', authn);
 
 const METHODS = ['Transfer', 'QRIS', 'Tunai'] as const;
+const FINISH_RESULTS = ['fg', 'partial', 'total'] as const;
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** Jalankan perubahan order dalam satu transaksi dengan baris order terkunci. */
 async function withOrder<T>(c: Ctx, id: number, fn: (db: Db, o: any) => Promise<T>): Promise<T> {
@@ -252,7 +254,8 @@ orderRoutes.post('/:id/finish', async (c) => {
     if (o.stage === 'subp') {
       if (o.status !== 'produksi') throw conflict('Order tidak sedang dicetak');
     } else if (o.stage === 'dtf') {
-      // Satu langkah: selesai cetak langsung ke QC dan kemas. Status 'curing' hanya untuk order lama.
+      // Selesai cetak lalu curing (finished_at terisi). Status 'curing' tanpa finished_at = order lama yang belum dipotong filmnya.
+      if (o.status === 'curing' && o.finished_at) throw conflict('Order sedang curing. Tekan Selesai curing.');
       if (!['produksi', 'curing'].includes(o.status)) throw conflict('Order tidak sedang dicetak di mesin DTF');
     } else {
       if (o.status !== 'produksi') throw conflict('Order tidak sedang dipress');
@@ -261,17 +264,57 @@ orderRoutes.post('/:id/finish', async (c) => {
       process = `${temp} °C, ${sec} detik`;
     }
     const meter = o.rework_m ?? o.meter;
+    // Hasil cetak DTF: FG (semua bagus), reject sebagian (cm area reject), atau reject total.
+    // Bagian reject dipindah dari yield ke Reject dan order yang sama kembali ke antrian cetak ulang, tanpa tagihan baru.
+    const result = b.result == null ? 'fg' : oneOf(b, 'result', FINISH_RESULTS);
+    if (result !== 'fg' && o.stage !== 'dtf') throw bad('Pilihan hasil reject saat selesai cetak hanya untuk DTF');
+    let rejectM = 0, reason: string | null = null;
+    if (result !== 'fg') {
+      reason = reqStr(b, 'reason', 200);
+      rejectM = result === 'total' ? meter : round3(cmOf(b.reject_cm, 'Area reject') / 100);
+      if (!(rejectM > 0)) throw bad('Isi area reject (cm)');
+      if (result === 'partial' && rejectM >= meter - 1e-9) throw bad(`Area reject sebagian harus kurang dari ${round3(meter * 100)} cm. Pilih Reject total bila semua reject.`);
+    }
     // DTF tanpa daftar roll: potong otomatis dari roll PET film yang terpasang (yield = area desain, margin cetak = sisanya).
     const manual = Array.isArray(b.materials) && b.materials.length > 0;
     const auto = o.stage === 'dtf' && !manual ? await consumeLoaded(db, o, c.get('user').code) : null;
     const rolls = auto ? 1 : await consumeForOrder(db, o, b.materials, c.get('user').code);
+    const u = c.get('user');
+    if (result !== 'fg') {
+      const label = result === 'total' ? 'Reject total' : 'Reject sebagian';
+      const note = `${label} saat selesai cetak: ${reason} · Customer: ${o.customer_name}`;
+      const moved = await reclassify(db, o.order_no, 'Reject', rejectM, note, u.code);
+      await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)")
+        .bind(o.order_no, `${label} ${round3(rejectM * 100)} cm dari ${round3(meter * 100)} cm, dicetak ulang: ${reason} · Customer: ${o.customer_name}`.slice(0, 500), u.code, now()).run();
+      // Order yang sama kembali ke antrian, hanya area reject yang dicetak ulang. Pembayaran tidak berubah.
+      await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ?, rework_m = ?, finished_at = ? WHERE id = ?").bind(now(), rejectM, now(), o.id).run();
+      await audit(db, u.id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls, result, reject_m: rejectM, moved });
+      return { ok: true, next: 'cetak_ulang', result, reject_m: rejectM, rolls, film: auto };
+    }
+    if (o.stage === 'dtf' && o.status === 'produksi') {
+      // Hasil aman: lanjut curing di mesin DTF. Selesai curing baru masuk QC.
+      await db.prepare("UPDATE orders SET status = 'curing', finished_at = ? WHERE id = ?").bind(now(), o.id).run();
+      await audit(db, u.id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls });
+      return { ok: true, next: 'curing', rolls, film: auto };
+    }
     if (o.stage === 'subp') {
       await db.prepare("UPDATE orders SET status = 'antrian', stage = 'cal' WHERE id = ?").bind(o.id).run();
     } else {
       await db.prepare("UPDATE orders SET status = 'qc', process = ?, finished_at = ? WHERE id = ?").bind(process, now(), o.id).run();
     }
-    await audit(db, c.get('user').id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls });
+    await audit(db, u.id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls });
     return { ok: true, next: o.stage === 'subp' ? 'press' : 'qc', rolls, film: auto };
+  }));
+});
+
+// Curing DTF selesai: order lanjut ke QC dan kemas.
+orderRoutes.post('/:id/cure', async (c) => {
+  await allow(c, ['op', 'spv'], 'produksi');
+  return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
+    if (o.status !== 'curing' || !o.finished_at) throw conflict('Order tidak sedang curing');
+    await db.prepare("UPDATE orders SET status = 'qc' WHERE id = ?").bind(o.id).run();
+    await audit(db, c.get('user').id, 'curing_done', 'order', o.id);
+    return { ok: true, next: 'qc' };
   }));
 });
 

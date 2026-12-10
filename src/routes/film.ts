@@ -18,7 +18,7 @@ const REPORT_PAGES = ['stok', 'produksi', 'laporan', 'analysis'];
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** cm aktual dari operator: lebih dari 0, maksimal 1 angka desimal. */
-function cmOf(v: unknown, label: string) {
+export function cmOf(v: unknown, label: string) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 100000 || Math.abs(Math.round(v * 10) - v * 10) > 1e-6) throw bad(`${label} diisi cm lebih dari 0, maksimal 1 angka desimal`);
   return v;
 }

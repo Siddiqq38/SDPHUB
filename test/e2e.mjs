@@ -99,7 +99,16 @@ async function main() {
   check('FAT tidak bisa input order', (await call(C.FAT, 'POST', '/api/orders', order({ customer_code: 'TK-0001' }))).status === 403);
   const get = async (id, cl = master) => (await state(cl)).orders.find((o) => o.dbId === id);
   const pay = (cl, id, amount, extra = {}) => call(cl, 'POST', `/api/orders/${id}/payments`, { amount, method: 'Transfer', request_key: key(), ...extra });
-  const post = (cl, id, path, b = {}) => call(cl, 'POST', `/api/orders/${id}/${path}`, b);
+  // Selesai cetak DTF masuk curing dulu; uji lama langsung menekan Selesai curing agar order menunggu QC. postRaw untuk menguji curing sendiri.
+  const postRaw = (cl, id, path, b = {}) => call(cl, 'POST', `/api/orders/${id}/${path}`, b);
+  const post = async (cl, id, path, b = {}) => {
+    const r = await postRaw(cl, id, path, b);
+    if (path === 'finish' && r.status === 200 && r.data.next === 'curing') {
+      const c = await postRaw(cl, id, 'cure');
+      if (c.status !== 200) throw new Error('Selesai curing gagal: ' + JSON.stringify(c.data));
+    }
+    return r;
+  };
   check('status awal menunggu pelunasan (tanpa cek file)', (await get(A)).status === 'bayar');
   check('mulai sebelum lunas ditolak', (await post(C.OPR, A, 'start')).status === 409);
   r = await pay(C.FAT, A, 100000);
@@ -279,7 +288,7 @@ async function main() {
   check('pemakaian melebihi sisa ditolak saat selesai', (await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'FLM001-01', produksi: 900 }] })).status === 409);
   check('order tetap berjalan setelah ditolak', (await get(A)).status === 'produksi' && (await skuStock()) === 100);
   r = await post(C.OPR, A, 'finish', { temp: 140, seconds: 70, materials: [{ lot: 'FLM001-01', produksi: 10, test: 0.5 }] });
-  check('selesai cetak satu langkah, roll terpotong, langsung QC', r.status === 200 && r.data.next === 'qc' && r.data.rolls === 1 && (await skuStock()) === 89.5, r);
+  check('selesai cetak, roll terpotong, lalu curing (uji menekan Selesai curing) dan QC', r.status === 200 && r.data.next === 'curing' && r.data.rolls === 1 && (await skuStock()) === 89.5 && (await get(A)).status === 'qc', r);
   const orderA = (await get(A)).id;
   check('kartu stok mencatat nomor order', (await state(C.OPR)).ledger.filter((l) => l.ref === orderA).length === 2);
   check('order tidak dikenal ditolak', (await call(C.OPR, 'POST', '/api/stock/use', { request_key: key(), lot: 'FLM001-01', produksi: 1, order_no: 'SDP-X' })).status === 400);
@@ -347,7 +356,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 23);
+  check('versi server dikirim', (await state(C.CS)).api === 24);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -707,6 +716,62 @@ async function main() {
     check('potongan harian bisa diubah di Pengaturan', (await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: 25 })).status === 200 && (await state(C.SPV)).film.defaults.nozzle === 25);
     check('potongan negatif ditolak', (await call(master, 'PUT', '/api/admin/settings', { filmEndCm: -1 })).status === 400);
     await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: null });
+  }
+
+  console.log('# Selesai cetak DTF: hasil aman (curing), reject sebagian, reject total; cetak ulang order yang sama tanpa tagihan baru');
+  {
+    const round = (x) => Math.round(x * 1000) / 1000;
+    const film = async (cl, path, b) => call(cl, 'POST', '/api/film/' + path, b);
+    await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: 'SDP-DTF-FLM-60', batch: 'PET2', rolls: 1, qty: 100, supplier: 'PT Film' });
+    await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'PET2-01', bin: 'A1.2' });
+    check('roll PET2 dipasang', (await film(C.SPV, 'load', { lot: 'PET2-01' })).status === 201);
+    const lastQc = (await state(C.SPV)).qcReports.filter((x) => x.machine === 'dtf').at(-1);
+    if (lastQc.status !== 'siap') await call(C.SPV, 'POST', `/api/qc/morning/${lastQc.id}/decide`, { decision: 'siap' });
+    let r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1 }));
+    const G = r.data.id, noG = r.data.order_no, totalG = r.data.total;
+    await pay(C.FAT, G, totalG);
+    const ledger = async () => (await state(master)).ledger.filter((e) => e.ref === noG);
+    const sum = (rows, type) => round(rows.filter((e) => e.type === type).reduce((a, e) => a - e.qty, 0));
+    check('order G mulai cetak', (await postRaw(C.SPV, G, 'start')).status === 200);
+    check('reject sebagian wajib penyebab', (await postRaw(C.SPV, G, 'finish', { result: 'partial', reject_cm: 30 })).status === 400);
+    check('reject sebagian wajib cm', (await postRaw(C.SPV, G, 'finish', { result: 'partial', reason: 'Tinta meleleh' })).status === 400);
+    check('reject sebagian tidak boleh seluruh area', (await postRaw(C.SPV, G, 'finish', { result: 'partial', reject_cm: 100, reason: 'Tinta meleleh' })).status === 400);
+    check('hasil tidak dikenal ditolak', (await postRaw(C.SPV, G, 'finish', { result: 'x' })).status === 400);
+    check('order masih dicetak setelah isian ditolak (film belum dipotong)', (await get(G)).status === 'produksi' && (await ledger()).length === 0);
+    r = await postRaw(C.SPV, G, 'finish', { result: 'partial', reject_cm: 30, reason: 'Tinta meleleh' });
+    let o = await get(G);
+    check('reject sebagian 30 cm: order yang sama kembali ke antrian cetak ulang 0,3 m', r.status === 200 && r.data.next === 'cetak_ulang' && r.data.reject_m === 0.3 && o.status === 'antrian' && o.reworkM === 0.3 && o.id === noG, [r.data, o]);
+    let L = await ledger();
+    check('area reject masuk Reject, sisanya yield', sum(L, 'Produksi') === 0.7 && sum(L, 'Reject') === 0.3, L);
+    check('Reject tercatat dengan penyebab dan customer', L.some((e) => e.type === 'Reject' && /Reject sebagian.*Tinta meleleh.*Customer:/.test(e.note)), L);
+    check('Log reject dengan cm dan penyebab', (await state(master)).loss.some((x) => x.id === noG && x.type === 'Reject' && /30 cm dari 100 cm.*Tinta meleleh/.test(x.reason)));
+    check('tidak ada tagihan baru: total sama, tetap lunas', o.total === totalG && o.pay.reduce((a, p) => a + p.amount, 0) === totalG && (await state(master)).orders.filter((x) => x.id === noG).length === 1, o);
+    check('cetak ulang bisa langsung dimulai (sudah lunas)', (await postRaw(C.SPV, G, 'start')).status === 200);
+    r = await postRaw(C.SPV, G, 'finish', {});
+    o = await get(G);
+    check('cetak ulang aman: yield 0,3 m + margin satu file, lalu curing', r.status === 200 && r.data.next === 'curing' && r.data.film.parts.map((p) => p.label + ' ' + p.qty).join() === 'Produksi 0.3,Margin cetak 0.04' && o.status === 'curing' && o.finished > 0, [r.data, o]);
+    L = await ledger();
+    check('total yield = area desain 1 m, reject 0,3 m', sum(L, 'Produksi') === 1 && sum(L, 'Reject') === 0.3, L);
+    check('mesin masih terpakai selama curing', (await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1 }))).status === 201);
+    const H = (await state(master)).orders.filter((x) => x.status === 'bayar').at(-1);
+    await pay(C.FAT, H.dbId, H.total);
+    check('order lain tidak bisa mulai saat curing', (await postRaw(C.SPV, H.dbId, 'start')).status === 409);
+    check('selesai cetak lagi saat curing ditolak', (await postRaw(C.SPV, G, 'finish', {})).status === 409);
+    check('CS tidak menekan Selesai curing', (await postRaw(C.CS, G, 'cure')).status === 403);
+    r = await postRaw(C.SPV, G, 'cure');
+    check('selesai curing: order menunggu QC', r.status === 200 && (await get(G)).status === 'qc', r);
+    check('selesai curing dua kali ditolak', (await postRaw(C.SPV, G, 'cure')).status === 409);
+    check('order berikutnya mulai setelah curing', (await postRaw(C.SPV, H.dbId, 'start')).status === 200);
+    r = await postRaw(C.SPV, H.dbId, 'finish', { result: 'total', reason: 'Garis / banding nozzle' });
+    const Lh = (await state(master)).ledger.filter((e) => e.ref === H.id);
+    o = await get(H.dbId);
+    check('reject total: seluruh area desain masuk Reject dan dicetak ulang', r.status === 200 && r.data.reject_m === 1 && o.status === 'antrian' && o.reworkM === 1 && sum(Lh, 'Produksi') === 0 && sum(Lh, 'Reject') === 1, [r.data, Lh]);
+    await postRaw(C.SPV, H.dbId, 'start');
+    await post(C.SPV, H.dbId, 'finish', {});
+    check('cetak ulang reject total selesai dan masuk QC', (await get(H.dbId)).status === 'qc');
+    check('lama curing bisa diatur', (await call(master, 'PUT', '/api/admin/settings', { cureDtf: 15 })).status === 200 && (await state(C.SPV)).settings.cureDtf === 15);
+    await call(master, 'PUT', '/api/admin/settings', { cureDtf: null });
+    await film(C.SPV, 'unload', { finish: true });
   }
 
   console.log('# Tinta dan powder DTF: nomor botol, pasang di mesin, titik pengajuan');
