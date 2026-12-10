@@ -411,10 +411,12 @@ function effective_(start, end, c) {
 function chainOf_(service, stage) { return service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']; }
 // Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at).
 function slotKey_(j) { return j.slot_at == null ? j.created_at : j.slot_at; }
-function isRunning_(j) { return j.status === 'produksi' || j.status === 'curing'; }
+// Curing setelah selesai cetak (finished_at terisi) tidak memakai mesin: operator boleh mencetak order berikutnya.
+function curingAfterPrint_(j) { return j.status === 'curing' && !!j.finished_at; }
+function isRunning_(j) { return j.status === 'produksi' || (j.status === 'curing' && !j.finished_at); }
 // Urutan jadwal: yang berjalan dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot.
 function queueOrder_(jobs) {
-  return jobs.filter(function (j) { return CONFIRMED_.indexOf(j.status) >= 0 || PENDING_.indexOf(j.status) >= 0; }).sort(function (a, b) {
+  return jobs.filter(function (j) { return (CONFIRMED_.indexOf(j.status) >= 0 && !curingAfterPrint_(j)) || PENDING_.indexOf(j.status) >= 0; }).sort(function (a, b) {
     return (isRunning_(b) - isRunning_(a)) || b.priority - a.priority || slotKey_(a) - slotKey_(b) || a.id - b.id;
   });
 }
@@ -426,11 +428,9 @@ function plan_(jobs, now, cfg) {
     chainOf_(j.service, j.stage).forEach(function (m) {
       var norm = cfg.norms[m];
       if (!norm) return;
-      var running = (j.status === 'produksi' || j.status === 'curing') && m === j.stage;
-      var cure = m === 'dtf' ? (cfg.cureDtf || 0) * 60 : 0;
+      var running = isRunning_(j) && m === j.stage;
       var start = running ? j.started_at : addWork_(Math.max(cursor[m], previous), 0, cfg.cal);
-      var end = running && j.status === 'curing' && j.finished_at ? Math.max(now, addWork_(j.finished_at, cure, cfg.cal))
-        : running ? Math.max(now, addWork_(start, meter * norm + cure, cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct + cure, cfg.cal);
+      var end = running ? Math.max(now, addWork_(start, meter * norm, cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid });
@@ -444,7 +444,7 @@ function readyFor_(jobs, now, cfg, service, meter) {
   if (!chainOf_(service, stage).some(function (m) { return cfg.norms[m]; })) return null;
   var probe = { id: -1, order_no: '', service: service, status: 'cek', stage: stage, meter: meter, rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: now, finished_at: null, paid: true };
   var printed = plan_(jobs.concat([probe]), now, cfg).last[-1];
-  return addWork_(printed, (service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+  return addWork_(printed, finMin_(service, cfg) * 60, cfg.cal);
 }
 function dayStart_(day, cal) { return Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000; }
 // Batas SLA standar: lunas sebelum 12.00 selesai hari itu, selebihnya hari kerja berikutnya.
@@ -481,8 +481,10 @@ function days_(jobs, now, cfg) {
   return out;
 }
 var RUNNING_ = ['produksi', 'curing'];
+// Menit setelah cetak sampai siap: curing DTF (tidak memakai mesin) + QC dan kemas.
+function finMin_(service, cfg) { return service === 'dtf' ? cfg.finDtf + (cfg.cureDtf || 0) : cfg.finSub; }
 function dueOf_(j, cal) { return j.deadline ? deadlineTime_(j.deadline, cal) : slaDue_(j.created_at, cal); }
-function finishOf_(j, last, cfg) { return addWork_(last[j.id], (j.service === 'dtf' ? cfg.finDtf : cfg.finSub) * 60, cfg.cal); }
+function finishOf_(j, last, cfg) { return addWork_(last[j.id], finMin_(j.service, cfg) * 60, cfg.cal); }
 // Usulan memajukan order yang diperkirakan melewati batasnya di depan order belum mulai yang batasnya masih longgar.
 function suggestShifts_(jobs, now, cfg, limit) {
   limit = limit || 5;
@@ -652,7 +654,8 @@ function allocate_(jobs, lots, skus, now, holdMin) {
   var usable = lots.filter(function (l) { return l.status === 'tersedia' && l.qty_left > 0; });
   usable.forEach(function (l) { left[l.lot_code] = l.qty_left; });
   usable.sort(function (a, b) { return a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1); });
-  var confirmed = jobs.filter(function (j) { return CONFIRMED_.indexOf(j.status) >= 0; }).sort(function (a, b) {
+  // Curing setelah selesai cetak: film sudah dipotong, tidak perlu booking roll.
+  var confirmed = jobs.filter(function (j) { return CONFIRMED_.indexOf(j.status) >= 0 && !curingAfterPrint_(j); }).sort(function (a, b) {
     return (b.status !== 'antrian') - (a.status !== 'antrian') || b.priority - a.priority || (a.approved_at || 0) - (b.approved_at || 0) || a.id - b.id;
   });
   var pending = jobs.filter(function (j) { return PENDING_.indexOf(j.status) >= 0 && (j.paid || now - j.created_at < holdMin * 60000); }).sort(function (a, b) { return a.created_at - b.created_at || a.id - b.id; });
@@ -1610,7 +1613,7 @@ function orderAction_(ctx, id, action, b) {
     db.update('orders', o, { priority: b.on ? 1 : 0 });
     return done();
   }
-  var busy = function (x) { return x.status === 'produksi' || x.status === 'curing'; };
+  var busy = function (x) { return x.status === 'produksi' || (x.status === 'curing' && !x.finished_at); };
   if (action === 'start') {
     need(o.status === 'antrian', 'Order tidak berada di antrian');
     need(paidOf_(db, o.id) >= o.total, 'Order belum lunas');
@@ -1660,7 +1663,7 @@ function orderAction_(ctx, id, action, b) {
       return done({ ok: true, next: 'cetak_ulang', result: result, reject_m: rejectM, rolls: rolls, film: auto });
     }
     if (o.stage === 'dtf' && o.status === 'produksi') {
-      // Hasil aman: lanjut curing di mesin DTF. Selesai curing baru masuk QC.
+      // Hasil aman: lanjut curing. Mesin DTF bebas untuk order berikutnya; Selesai curing baru masuk QC.
       db.update('orders', o, { status: 'curing', finished_at: now });
       return done({ ok: true, next: 'curing', rolls: rolls, film: auto });
     }
@@ -2063,7 +2066,7 @@ function manage_(ctx, method, path, b) {
       if ((stage === 'dtf') !== (o.service === 'dtf')) throw err_(400, 'Tahap mesin tidak sesuai layanan order');
       if (status === 'curing' && stage !== 'dtf') throw err_(400, 'Curing hanya untuk DTF');
       var running = ['produksi', 'curing'];
-      if (running.indexOf(status) >= 0 && db.find('orders', function (x) { return x.stage === stage && x.id !== o.id && running.indexOf(x.status) >= 0; })) throw err_(409, 'Mesin masih mengerjakan order lain');
+      if (running.indexOf(status) >= 0 && db.find('orders', function (x) { return x.stage === stage && x.id !== o.id && running.indexOf(x.status) >= 0 && !curingAfterPrint_(x); })) throw err_(409, 'Mesin masih mengerjakan order lain');
       var t = Date.now();
       db.update('orders', o, {
         customer_name: b.customer_name === undefined ? o.customer_name : str_(b, 'customer_name', 150),
@@ -2146,7 +2149,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 24, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 25, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2233,7 +2236,7 @@ function route_(req, holder) {
       var raw = settings_(db), norm = numeric_(raw)[NORM_KEY[o.stage]];
       if (norm) {
         var cal = calendar_(raw), cursor = Date.now();
-        var q = db.filter('orders', function (x) { return x.stage === o.stage && ['antrian', 'produksi', 'curing'].indexOf(x.status) >= 0; })
+        var q = db.filter('orders', function (x) { return x.stage === o.stage && ['antrian', 'produksi', 'curing'].indexOf(x.status) >= 0 && !curingAfterPrint_(x); })
           .sort(function (a, c) { return (c.status !== 'antrian') - (a.status !== 'antrian') || c.priority - a.priority || a.approved_at - c.approved_at || a.id - c.id; });
         for (var i = 0; i < q.length; i++) {
           var end = addWork_(q[i].status === 'antrian' ? cursor : q[i].started_at, (q[i].rework_m == null ? q[i].meter : q[i].rework_m) * norm, cal);

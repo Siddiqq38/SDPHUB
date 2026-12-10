@@ -356,7 +356,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 24);
+  check('versi server dikirim', (await state(C.CS)).api === 25);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -751,17 +751,19 @@ async function main() {
     o = await get(G);
     check('cetak ulang aman: yield 0,3 m + margin satu file, lalu curing', r.status === 200 && r.data.next === 'curing' && r.data.film.parts.map((p) => p.label + ' ' + p.qty).join() === 'Produksi 0.3,Margin cetak 0.04' && o.status === 'curing' && o.finished > 0, [r.data, o]);
     L = await ledger();
+    check('order curing tidak memakai slot mesin di jadwal kapasitas', !((await state(master)).capacity?.slots || []).some((x) => x.id === G));
     check('total yield = area desain 1 m, reject 0,3 m', sum(L, 'Produksi') === 1 && sum(L, 'Reject') === 0.3, L);
-    check('mesin masih terpakai selama curing', (await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1 }))).status === 201);
+    check('order berikutnya dibuat', (await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1 }))).status === 201);
     const H = (await state(master)).orders.filter((x) => x.status === 'bayar').at(-1);
     await pay(C.FAT, H.dbId, H.total);
-    check('order lain tidak bisa mulai saat curing', (await postRaw(C.SPV, H.dbId, 'start')).status === 409);
+    r = await postRaw(C.SPV, H.dbId, 'start');
+    check('mesin bebas saat curing: order berikutnya langsung mulai cetak', r.status === 200, [r, H.status]);
+    check('order curing tidak booking roll lagi', !(await state(master)).materials.needs.some((n) => n.id === G));
     check('selesai cetak lagi saat curing ditolak', (await postRaw(C.SPV, G, 'finish', {})).status === 409);
     check('CS tidak menekan Selesai curing', (await postRaw(C.CS, G, 'cure')).status === 403);
     r = await postRaw(C.SPV, G, 'cure');
     check('selesai curing: order menunggu QC', r.status === 200 && (await get(G)).status === 'qc', r);
     check('selesai curing dua kali ditolak', (await postRaw(C.SPV, G, 'cure')).status === 409);
-    check('order berikutnya mulai setelah curing', (await postRaw(C.SPV, H.dbId, 'start')).status === 200);
     r = await postRaw(C.SPV, H.dbId, 'finish', { result: 'total', reason: 'Garis / banding nozzle' });
     const Lh = (await state(master)).ledger.filter((e) => e.ref === H.id);
     o = await get(H.dbId);

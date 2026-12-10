@@ -47,7 +47,7 @@ manageRoutes.patch('/orders/:id', async (c) => {
     if (b.stage !== undefined) stage = oneOf(b, 'stage', ['dtf', 'subp', 'cal'] as const);
     if ((stage === 'dtf') !== (o.service === 'dtf')) throw bad('Tahap mesin tidak sesuai layanan order');
     if (status === 'curing' && stage !== 'dtf') throw bad('Curing hanya untuk DTF');
-    if (['produksi', 'curing'].includes(status) && (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND status IN ('produksi','curing') AND id <> ?").bind(stage, id).first())) {
+    if (['produksi', 'curing'].includes(status) && (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL)) AND id <> ?").bind(stage, id).first())) {
       throw conflict('Mesin masih mengerjakan order lain');
     }
     const t = now();

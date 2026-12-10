@@ -239,7 +239,7 @@ orderRoutes.post('/:id/start', async (c) => {
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare('SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1').bind(o.stage, day).first<{ status: string }>();
     if (qc?.status !== 'siap') throw conflict('QC pagi mesin ini belum disetujui leader');
-    if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND status IN ('produksi','curing')").bind(o.stage).first()) throw conflict('Mesin masih mengerjakan order lain');
+    if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict('Mesin masih mengerjakan order lain');
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get('user').id, 'production_start', 'order', o.id, { stage: o.stage });
     return { ok: true, stage: o.stage };
@@ -292,7 +292,7 @@ orderRoutes.post('/:id/finish', async (c) => {
       return { ok: true, next: 'cetak_ulang', result, reject_m: rejectM, rolls, film: auto };
     }
     if (o.stage === 'dtf' && o.status === 'produksi') {
-      // Hasil aman: lanjut curing di mesin DTF. Selesai curing baru masuk QC.
+      // Hasil aman: lanjut curing. Mesin DTF bebas untuk order berikutnya; Selesai curing baru masuk QC.
       await db.prepare("UPDATE orders SET status = 'curing', finished_at = ? WHERE id = ?").bind(now(), o.id).run();
       await audit(db, u.id, 'production_finish', 'order', o.id, { stage: o.stage, meter, rolls });
       return { ok: true, next: 'curing', rolls, film: auto };

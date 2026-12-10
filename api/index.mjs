@@ -32405,7 +32405,7 @@ var stagesOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal"
 function allocate(jobs, lots, skus, now2, holdMin) {
   const left = new Map(lots.filter((l) => l.status === "tersedia" && l.qty_left > 0).map((l) => [l.lot_code, l.qty_left]));
   const usable = lots.filter((l) => left.has(l.lot_code)).sort((a, b) => a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1));
-  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status)).sort((a, b) => Number(b.status !== "antrian") - Number(a.status !== "antrian") || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
+  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status) && !(j.status === "curing" && j.finished_at)).sort((a, b) => Number(b.status !== "antrian") - Number(a.status !== "antrian") || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
   const pending = jobs.filter((j) => PENDING.includes(j.status) && (j.paid || now2 - j.created_at < holdMin * 6e4)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
   const needs = [];
   const booked = {};
@@ -32925,9 +32925,10 @@ var CONFIRMED2 = ["antrian", "produksi", "curing"];
 var PENDING2 = ["cek", "revisi", "bayar"];
 var chainOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
 var slotKey = (j) => j.slot_at ?? j.created_at;
-var isRunning = (j) => j.status === "produksi" || j.status === "curing";
+var curingAfterPrint = (j) => j.status === "curing" && !!j.finished_at;
+var isRunning = (j) => j.status === "produksi" || j.status === "curing" && !j.finished_at;
 function queueOrder(jobs) {
-  return jobs.filter((j) => CONFIRMED2.includes(j.status) || PENDING2.includes(j.status)).sort((a, b) => Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
+  return jobs.filter((j) => CONFIRMED2.includes(j.status) && !curingAfterPrint(j) || PENDING2.includes(j.status)).sort((a, b) => Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
 }
 function plan(jobs, now2, cfg) {
   const confirmed = queueOrder(jobs);
@@ -32941,10 +32942,9 @@ function plan(jobs, now2, cfg) {
     for (const m of chainOf(j.service, j.stage)) {
       const norm3 = cfg.norms[m];
       if (!norm3) continue;
-      const running = (j.status === "produksi" || j.status === "curing") && m === j.stage;
-      const cure = m === "dtf" ? (cfg.cureDtf ?? 0) * 60 : 0;
+      const running = isRunning(j) && m === j.stage;
       const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running && j.status === "curing" && j.finished_at ? Math.max(now2, addWorkSeconds(j.finished_at, cure, cfg.cal)) : running ? Math.max(now2, addWorkSeconds(start, meter * norm3 + cure, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct + cure, cfg.cal);
+      const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm3, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -32958,7 +32958,7 @@ function readyFor(jobs, now2, cfg, service, meter) {
   if (!stages.length) return null;
   const probe = { id: -1, order_no: "", service, status: "cek", stage: service === "dtf" ? "dtf" : "subp", meter, rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: now2, finished_at: null, paid: true };
   const printed = plan([...jobs, probe], now2, cfg).last.get(-1);
-  return addWorkSeconds(printed, (service === "dtf" ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+  return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
 }
 var dayStart = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
 function slaDue(now2, cal) {
@@ -33007,8 +33007,9 @@ var showTime = (ms, cal) => {
   return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16).replace(":", ".")}`;
 };
 var RUNNING = ["produksi", "curing"];
+var finMin = (service, cfg) => service === "dtf" ? cfg.finDtf + (cfg.cureDtf ?? 0) : cfg.finSub;
 var dueOf = (j, cal) => j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal);
-var finishOf = (j, last, cfg) => addWorkSeconds(last.get(j.id), (j.service === "dtf" ? cfg.finDtf : cfg.finSub) * 60, cfg.cal);
+var finishOf = (j, last, cfg) => addWorkSeconds(last.get(j.id), finMin(j.service, cfg) * 60, cfg.cal);
 function suggestShifts(jobs, now2, cfg, limit = 5) {
   const base = plan(jobs, now2, cfg);
   const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
@@ -33739,7 +33740,7 @@ orderRoutes.post("/:id/start", async (c) => {
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
     if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
-    if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND status IN ('produksi','curing')").bind(o.stage).first()) throw conflict("Mesin masih mengerjakan order lain");
+    if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict("Mesin masih mengerjakan order lain");
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get("user").id, "production_start", "order", o.id, { stage: o.stage });
     return { ok: true, stage: o.stage };
@@ -34535,7 +34536,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 24,
+    api: 25,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34713,7 +34714,7 @@ manageRoutes.patch("/orders/:id", async (c) => {
     if (b.stage !== void 0) stage = oneOf(b, "stage", ["dtf", "subp", "cal"]);
     if (stage === "dtf" !== (o.service === "dtf")) throw bad("Tahap mesin tidak sesuai layanan order");
     if (status === "curing" && stage !== "dtf") throw bad("Curing hanya untuk DTF");
-    if (["produksi", "curing"].includes(status) && await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND status IN ('produksi','curing') AND id <> ?").bind(stage, id).first()) {
+    if (["produksi", "curing"].includes(status) && await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL)) AND id <> ?").bind(stage, id).first()) {
       throw conflict("Mesin masih mengerjakan order lain");
     }
     const t = now();
@@ -34910,7 +34911,7 @@ publicRoutes.get("/track/:code", async (c) => {
     if (norm3) {
       const cfg = calendarOf(settings);
       const queue = await c.env.DB.prepare(
-        `SELECT id, status, started_at, COALESCE(rework_m, meter) AS m FROM orders WHERE stage = ? AND status IN ('antrian','produksi','curing')
+        `SELECT id, status, started_at, COALESCE(rework_m, meter) AS m FROM orders WHERE stage = ? AND (status IN ('antrian','produksi') OR (status = 'curing' AND finished_at IS NULL))
          ORDER BY (status <> 'antrian') DESC, priority DESC, approved_at, id`
       ).bind(o.stage).all();
       let cursor = now();

@@ -25,7 +25,7 @@ publicRoutes.get('/track/:code', async (c) => {
     if (norm) {
       const cfg = calendarOf(settings);
       const queue = await c.env.DB.prepare(
-        `SELECT id, status, started_at, COALESCE(rework_m, meter) AS m FROM orders WHERE stage = ? AND status IN ('antrian','produksi','curing')
+        `SELECT id, status, started_at, COALESCE(rework_m, meter) AS m FROM orders WHERE stage = ? AND (status IN ('antrian','produksi') OR (status = 'curing' AND finished_at IS NULL))
          ORDER BY (status <> 'antrian') DESC, priority DESC, approved_at, id`,
       ).bind(o.stage).all<any>();
       let cursor = now();

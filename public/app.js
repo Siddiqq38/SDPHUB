@@ -182,7 +182,8 @@ function goto(p){if(location.hash.slice(1)===p)render();else location.hash=p;}
 const meterOf=o=>o.reworkM||o.meter;
 const paidOf=o=>o.pay.reduce((a,p)=>a+p.amount,0);
 function payState(o){const v=paidOf(o);if(v>=o.total)return['Lunas','ok'];if(v>0)return['DP / sebagian','warn'];return['Belum bayar','bad'];}
-const busy=o=>o.status==='produksi'||o.status==='curing';
+// Curing setelah selesai cetak (finished terisi) tidak memakai mesin: order berikutnya boleh mulai cetak.
+const busy=o=>o.status==='produksi'||(o.status==='curing'&&!o.finished);
 const svcTag=s=>h('span',{class:'tag '+s},s==='dtf'?'DTF':'Sublim');
 const typeTag=t=>h('span',{class:'tag'},t==='retail'?'Retail':'B2B Maklon');
 const stTag=o=>h('span',{class:'tag '+STATUS[o.status][1]},STATUS[o.status][0]+(o.status==='antrian'&&o.stage==='cal'?' (press)':''));
@@ -203,7 +204,7 @@ const blocksOn=day=>{const c=S.calendar;return c.days?.[day]??(c.closedWeekdays.
 function addWork(start,sec){const c=S.calendar,M=60000,D=864e5,off=c.offsetMin*M;let left=sec*1000,day=Math.floor((start+off)/D),min=((start+off)-day*D)/M;
  for(let g=0;g<400;g++,day++,min=0){for(const[a,b]of blocksOn(day)){const f=Math.max(min,a);if(f>=b)continue;const av=(b-f)*M;if(left<=av)return day*D+f*M+left-off;left-=av;}}return null;}
 const queueOf=m=>S.orders.filter(o=>o.stage===m&&(o.status==='antrian'||busy(o))).sort((a,b)=>busy(b)-busy(a)||(b.priority?1:0)-(a.priority?1:0)||a.approved-b.approved);
-function estimates(){const out={};for(const[m,d]of Object.entries(MACHINES)){let cur=Date.now();for(const o of queueOf(m)){const n=S.settings[d.norm];if(!n){out[o.id]=null;continue;}const end=busy(o)?busyEnd(o,n):addWork(cur,meterOf(o)*n+cureSec(o));out[o.id]=end;cur=Math.max(cur,end);}}return out;}
+function estimates(){const out={};for(const[m,d]of Object.entries(MACHINES)){let cur=Date.now();for(const o of queueOf(m)){const n=S.settings[d.norm];if(!n){out[o.id]=null;continue;}const end=addWork(busy(o)?o.started:cur,meterOf(o)*n);out[o.id]=end;cur=Math.max(cur,end);}}return out;}
 
 // ---------- Bahan: rekomendasi dan booking roll (dihitung server) ----------
 const MATERIAL={dtf:'PET film',subp:'Kertas sublim',cal:'Kain'};
@@ -244,13 +245,12 @@ function workSec(a,b){const M=60000,D=864e5,off=S.calendar.offsetMin*M;let t=0;f
 /** Batas SLA standar bila order tanpa deadline: masuk sebelum 12.00 selesai hari itu, selebihnya hari kerja berikutnya. */
 function slaOf(t){const M=60000,D=864e5,off=S.calendar.offsetMin*M;let day=Math.floor((t+off)/D);if((t+off)-day*D>=12*36e5)day++;for(let i=0;i<60;i++,day++){const b=blocksOn(day);if(b.length)return day*D+Math.max(...b.map(x=>x[1]))*M-off;}return t;}
 const dueOf=o=>o.deadline?dlTime(o.deadline):slaOf(o.approved||o.created);
-const finishSec=o=>((o.service==='dtf'?S.settings.finDtf:S.settings.finSub)||0)*60;
+const finishSec=o=>((o.service==='dtf'?S.settings.finDtf:S.settings.finSub)||0)*60+cureSec(o);
 // Curing DTF setelah selesai cetak (finished terisi): mesin DTF masih terpakai sampai Selesai curing.
-const cureSec=o=>o.stage==='dtf'&&S.api>=24?(S.settings.cureDtf??10)*60:0,curing=o=>o.status==='curing'&&!!o.finished;
-const busyEnd=(o,n)=>curing(o)?addWork(o.finished,cureSec(o)):addWork(o.started,meterOf(o)*n+cureSec(o));
+const cureSec=o=>o.service==='dtf'&&S.api>=24?(S.settings.cureDtf??10)*60:0,curing=o=>o.status==='curing'&&!!o.finished;
 /** Overdue: sudah lewat deadline. Delay: melebihi norma, atau diperkirakan baru siap setelah deadline. */
 function conditionOf(o,end){const now=Date.now(),due=dueOf(o);if(now>due)return['Overdue','bad'];const n=S.settings[MACHINES[o.stage].norm];if(!n||!end)return['Norma belum diatur',''];
- if(busy(o)){const planned=S.api>=24?busyEnd(o,n):addWork(o.started,meterOf(o)*n+(o.status==='curing'?finishSec(o):0));if(now>planned+DELAY_TOLERANCE)return['Delay','warn'];}
+ if(busy(o)){const planned=addWork(o.started,meterOf(o)*n+(o.status==='curing'?finishSec(o):0));if(now>planned+DELAY_TOLERANCE)return['Delay','warn'];}
  return addWork(Math.max(end,now),finishSec(o))>due?['Delay','warn']:['On track','ok'];}
 const span=ms=>{const m=Math.round(Math.abs(ms)/60000);return m<60?m+' menit':Math.floor(m/60)+' jam '+(m%60)+' menit';};
 function queueRows(svc){const est=estimates(),rows=[];for(const[m,d]of Object.entries(MACHINES)){if(svc!=='all'&&d.svc!==svc)continue;let free=Date.now();for(const o of queueOf(m)){const end=est[o.id];rows.push({o,m,end,start:busy(o)?o.started:end?addWork(free,0):null});if(end)free=Math.max(free,end);}}
@@ -260,21 +260,22 @@ function printerIcon(on){const NS='http://www.w3.org/2000/svg',svg=document.crea
  add('rect',{class:'paper',x:19,y:5,width:26,height:17,rx:2});add('rect',{class:'box',x:7,y:20,width:50,height:25,rx:6});add('circle',{class:'lamp',cx:48,cy:28,r:3});add('rect',{class:'slot',x:15,y:35,width:34,height:4,rx:2});add('path',{class:'sheet',d:'M19 38h26v20H19zM24 44h16M24 50h11'});
  return h('span',{class:'printer'+(on?' run':'')},svg);}
 let ticker=[];
+const cureNote=m=>{const l=(S.orders||[]).filter(o=>o.stage===m&&curing(o));return l.length?h('div',{class:'small'},h('span',{class:'tag warn'},'Sedang curing: '+l.length),' '+l.map(o=>o.id).join(', ')):null;};
 function monitorCard(m){const q=queueOf(m),o=q.find(busy),d=MACHINES[m],next=q.find(x=>!busy(x));
  const tip=o?[h('b',{},'Sedang dikerjakan'),h('span',{},'Order '+o.id),h('span',{},'Customer: '+o.customer),h('span',{},num(meterOf(o))+' m · '+itemsText(o)),h('span',{},'Resi '+o.track)]
   :[h('b',{},'Mesin idle'),h('span',{},next?'Berikutnya '+next.id+' · '+next.customer+' · '+num(meterOf(next))+' m':'Belum ada antrian')];
  const icon_=h('div',{class:'machine-icon',tabindex:0,'aria-label':tip.map(x=>x.textContent).join('. ')},printerIcon(!!o),h('div',{class:'tip',role:'tooltip'},tip));
  const state=h('span',{class:'tag'}),head=h('div',{class:'row'},h('h3',{},d.n),svcTag(d.svc),state);
- if(!o){state.textContent='Siap (idle)';return h('div',{class:'monitor'},icon_,h('div',{class:'info'},head,h('div',{class:'muted'},next?'Menunggu mulai: '+next.id+' · '+next.customer:'Tidak ada order di antrian'),qcTag(m)));}
+ if(!o){state.textContent='Siap (idle)';return h('div',{class:'monitor'},icon_,h('div',{class:'info'},head,h('div',{class:'muted'},next?'Menunggu mulai: '+next.id+' · '+next.customer:'Tidak ada order di antrian'),qcTag(m),cureNote(m)));}
  const n=S.settings[d.norm],fill=h('i'),meterText=h('b'),timeText=h('div',{class:'small'});
- const planned=n?(curing(o)?addWork(o.finished,cureSec(o)):addWork(o.started,meterOf(o)*n)):null;
+ const planned=n?addWork(o.started,meterOf(o)*n):null;
  const update=()=>{const now=Date.now(),total=meterOf(o),done=o.status==='curing'?total:n?Math.min(total,workSec(o.started,now)/n):null,pct=done==null?0:Math.round(done/total*100);
   const[label,cls]=conditionOf(o,planned);state.textContent=label;state.className='tag '+cls;fill.style.width=pct+'%';icon_.parentElement?.setAttribute('data-state',cls);
   meterText.textContent=done==null?'Norma waktu belum diatur':'±'+num(Math.floor(done*10)/10)+' m dari '+num(total)+' m ('+pct+'%)';
   timeText.textContent=!planned?'':curing(o)?'Cetak selesai '+clock(o.finished)+', sedang curing sampai ±'+clock(addWork(o.finished,cureSec(o)))+'. Tekan Selesai curing bila sudah rampung.':o.status==='curing'?'Cetak selesai, sedang powder dan curing.':now<=planned?'Sisa waktu cetak ±'+span(workSec(now,planned)*1000)+(workSec(now,now+60000)?'':' (di luar jam produksi)'):'Melewati perkiraan selesai '+span(now-planned)+'. Tekan selesai bila sudah rampung.';};
  const card_=h('div',{class:'monitor on'},icon_,h('div',{class:'info'},head,h('div',{},h('b',{},o.id),' · '+o.customer+' · Resi '+o.track),
   h('div',{class:'progress',role:'img','aria-label':'Progres cetak'},fill),h('div',{class:'row'},meterText,h('span',{class:'tag'},STATUS[o.status][0])),timeText,
-  hasMat()?h('div',{},h('span',{class:'small muted'},MATERIAL[o.stage]+':'),matView(o,o.stage)):null,h('div',{class:'small muted'},'Mulai '+dt(o.started)+' · Perkiraan selesai '+(planned?dt(planned):'belum dapat dihitung')+' · '+(o.deadline?'Deadline ':'SLA ')+dt(dueOf(o)))));
+  hasMat()?h('div',{},h('span',{class:'small muted'},MATERIAL[o.stage]+':'),matView(o,o.stage)):null,h('div',{class:'small muted'},'Mulai '+dt(o.started)+' · Perkiraan selesai '+(planned?dt(planned):'belum dapat dihitung')+' · '+(o.deadline?'Deadline ':'SLA ')+dt(dueOf(o))),cureNote(m)));
  ticker.push(update);update();return card_;}
 function liveParts(svc){ticker=[];const rows=queueRows(svc),counts={};for(const r of rows){const k=conditionOf(r.o,r.end)[0];counts[k]=(counts[k]||0)+1;}
  return[card(h('div',{class:'row'},h('h2',{},'Monitoring produksi'),[['On track','ok'],['Delay','warn'],['Overdue','bad']].map(([k,c])=>h('span',{class:'tag '+c},k+' '+(counts[k]||0)))),
@@ -544,8 +545,8 @@ const openTo=(pages,svc)=>{const p=(pages||[]).find(x=>allowed().includes(x));re
 const stat=(ic,t,v,s,pages,svc)=>{const go=openTo(pages,svc);return h(go?'a':'div',{class:'stat',...go},h('span',{class:'ico'},icon(ic)),h('div',{},h('div',{class:'st'},t),h('div',{class:'kpi'+(String(v).length>12?' xl':String(v).length>8?' l':'')},v),h('div',{class:'small muted'},s)));};
 const svcTabs=(value,set)=>h('div',{class:'tabs'},[['all','Semua'],['dtf','DTF'],['sub','Sublimasi']].map(([k,t])=>h('button',{'aria-pressed':String(value===k),onclick:()=>{set(k);render();}},t)));
 // Estimasi order baru: kapan mesin kosong dan kapan order 10 m selesai, dari jadwal di server.
-function nextSlot(svc,meters){const pct=S.settings.capPct||90,fin=(svc==='dtf'?S.settings.finDtf:S.settings.finSub)||0,chain=svc==='dtf'?['dtf']:['subp','cal'],slots=S.capacity?.slots||[];let prev=Date.now(),first=null;
- for(const m of chain){const n=S.settings[MACHINES[m].norm];if(!n)return null;const last=Math.max(Date.now(),...slots.filter(x=>x.machine===m).map(x=>x.end)),start=addWork(Math.max(last,prev),0);if(first===null)first=start;prev=addWork(start,meters*n*100/pct+(m==='dtf'&&S.api>=24?(S.settings.cureDtf??10)*60:0));}
+function nextSlot(svc,meters){const pct=S.settings.capPct||90,fin=((svc==='dtf'?S.settings.finDtf:S.settings.finSub)||0)+(svc==='dtf'&&S.api>=24?(S.settings.cureDtf??10):0),chain=svc==='dtf'?['dtf']:['subp','cal'],slots=S.capacity?.slots||[];let prev=Date.now(),first=null;
+ for(const m of chain){const n=S.settings[MACHINES[m].norm];if(!n)return null;const last=Math.max(Date.now(),...slots.filter(x=>x.machine===m).map(x=>x.end)),start=addWork(Math.max(last,prev),0);if(first===null)first=start;prev=addWork(start,meters*n*100/pct);}
  return{start:first,end:addWork(prev,fin*60)};}
 // PET film terpakai (meter order + spasi antar file + nama customer) ditampilkan bila lebih panjang dari meter order.
 const filmNote=o=>o.service==='dtf'&&!o.reworkM&&o.filmM>o.meter?' · film '+num(o.filmM)+' m':'';
@@ -781,6 +782,10 @@ const QC_STATE={menunggu:['QC pagi: menunggu persetujuan','warn'],siap:['QC pagi
 const qcToday=m=>S.qcReports.filter(r=>r.machine===m&&r.day===S.today).pop();
 const qcTag=m=>{const[t,c]=QC_STATE[qcToday(m)?.status]||['QC pagi belum diisi','warn'];return h('span',{class:'tag '+c},t);};
 
+// Order yang sudah selesai cetak dan sedang curing. Mesin sudah bebas; Selesai curing memindahkan order ke QC.
+function curingList(m,run,post){const list=S.orders.filter(o=>o.stage===m&&curing(o)).sort((a,b)=>a.finished-b.finished);if(!list.length)return null;
+ return[h('h3',{class:'mt'},'Sedang curing ('+list.length+')'),h('p',{class:'small muted'},'Mesin sudah bebas untuk order berikutnya. Tekan Selesai curing setelah curing rampung, order lalu masuk QC.'),
+  table([['Order',o=>h('span',{},o.id,h('br'),h('span',{class:'small muted'},o.customer))],['Meter',o=>num(meterOf(o))],['Selesai cetak',o=>dt(o.finished)],['Perkiraan curing selesai',o=>dt(addWork(o.finished,cureSec(o)))],['Deadline',o=>o.deadline?dlText(o.deadline):'-'],['Aksi',o=>run?h('button',{class:'pri',onclick:post(o,'cure',null,'Curing selesai. Order menunggu QC.')},'Selesai curing'):null]],list,'')];}
 let prodSvc='all';
 V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi CS) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?dtfMaterials():null,prodSvc!=='dtf'?supplyPanel(['subp','cal'],'Tinta dan kertas di mesin sublim'):null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
  const post=(o,path,body,msg)=>ev=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/${path}`,body?body():{}),msg);
@@ -792,7 +797,7 @@ V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h
   if(m==='subp')return h('button',{class:'pri',onclick:post(o,'finish',null,'Print selesai. Order lanjut ke antrian press.')},text);
   const t=h('input',{type:'number',placeholder:'Suhu °C','aria-label':'Suhu',style:'width:95px'}),s=h('input',{type:'number',placeholder:'Detik','aria-label':'Lama detik',style:'width:85px'});
   return[t,s,h('button',{class:'pri',onclick:ev=>{if(!(Number(t.value)>0&&Number(s.value)>0))return toast('Isi suhu dan lama proses.');post(o,'finish',()=>({temp:Number(t.value),seconds:Number(s.value)}),'Selesai. Order menunggu QC.')(ev);}},text)];};
- return card(h('div',{class:'row'},h('h2',{},d.n),svcTag(d.svc),qcTag(m),h('span',{class:'tag'},n?num(n/60)+' menit per meter':'Norma belum diatur')),m==='dtf'?h('p',{class:'small muted'},'Curing standar: 130 sampai 150 °C, 60 sampai 90 detik, tekstur kulit jeruk merata.'):null,table([['Order',o=>h('span',{},o.id,o.priority?h('span',{class:'tag warn'},'Prioritas'):null,h('br'),h('span',{class:'small muted'},o.customer))],['Meter',o=>num(meterOf(o))],['File',fileView],['Bahan',o=>matView(o,m)],['Status',stTag],['Estimasi selesai',o=>dt(est[o.id])],['Deadline',o=>o.deadline?h('span',{},dlText(o.deadline),' ',lateTag(o,est[o.id])):'-'],['Aksi',o=>h('div',{class:'row'},action(o))]],q,'Antrian kosong'));}),(()=>{const o=finishForm&&S.orders.find(x=>x.dbId===finishForm.id&&busy(x)&&!curing(x));return o&&run?finishCard(o):null;})(),hasCap()?[card(h('h2',{},'Kapasitas 7 hari kerja'),capTable(prodSvc)),bookingCard(prodSvc),overtimeCard()]:null];};
+ return card(h('div',{class:'row'},h('h2',{},d.n),svcTag(d.svc),qcTag(m),h('span',{class:'tag'},n?num(n/60)+' menit per meter':'Norma belum diatur')),m==='dtf'?h('p',{class:'small muted'},'Curing standar: 130 sampai 150 °C, 60 sampai 90 detik, tekstur kulit jeruk merata.'):null,table([['Order',o=>h('span',{},o.id,o.priority?h('span',{class:'tag warn'},'Prioritas'):null,h('br'),h('span',{class:'small muted'},o.customer))],['Meter',o=>num(meterOf(o))],['File',fileView],['Bahan',o=>matView(o,m)],['Status',stTag],['Estimasi selesai',o=>dt(est[o.id])],['Deadline',o=>o.deadline?h('span',{},dlText(o.deadline),' ',lateTag(o,est[o.id])):'-'],['Aksi',o=>h('div',{class:'row'},action(o))]],q,'Antrian kosong'),curingList(m,run,post));}),(()=>{const o=finishForm&&S.orders.find(x=>x.dbId===finishForm.id&&busy(x)&&!curing(x));return o&&run?finishCard(o):null;})(),hasCap()?[card(h('h2',{},'Kapasitas 7 hari kerja'),capTable(prodSvc)),bookingCard(prodSvc),overtimeCard()]:null];};
 
 let qcMachine='dtf';
 // Isian QC pagi disimpan sementara per mesin dan hari, agar tidak hilang bila HP memuat ulang halaman setelah membuka kamera.
@@ -1278,13 +1283,13 @@ function resultPick(o,f){if(!(o.stage==='dtf'&&S.api>=24))return null;f.result=f
  const btn=(k,t)=>h('button',{type:'button','aria-pressed':String(f.result===k),onclick:()=>{f.result=k;render();}},t);
  return h('div',{class:'mt'},h('h3',{},'Hasil cetak'),h('div',{class:'tabs'},btn('fg',S.api>=24?'Aman, lanjut curing':'FG (semua bagus)'),btn('partial','Reject sebagian'),btn('total','Reject total')),
   h('datalist',{id:'alasan-hasil'},RESULT_CAUSES.map(x=>h('option',{value:x}))),
-  f.result==='fg'?h('p',{class:'small muted'},'Hasil cetak aman. Order lanjut curing (±'+num(S.settings.cureDtf??10)+' menit), lalu tekan Selesai curing untuk masuk QC.'):h('div',{},
+  f.result==='fg'?h('p',{class:'small muted'},'Hasil cetak aman. Order lanjut curing (±'+num(S.settings.cureDtf??10)+' menit) dan mesin langsung bebas untuk order berikutnya. Tekan Selesai curing untuk masuk QC.'):h('div',{},
    h('div',{class:'f'},f.result==='partial'?lab('Area reject (cm, dari '+num(cm)+' cm)',h('input',{'aria-label':'Area reject cm',type:'number',min:0,step:'0.1',inputmode:'decimal',placeholder:'0',value:f.rejectCm||'',oninput:e=>f.rejectCm=e.target.value})):null,
     lab('Penyebab reject',h('input',{'aria-label':'Penyebab reject',list:'alasan-hasil',placeholder:'pilih atau tulis',value:f.reason||'',oninput:e=>f.reason=e.target.value}))),
    h('p',{class:'small muted'},(f.result==='partial'?'Area reject masuk Reject, sisanya yield. ':'Seluruh area desain ('+num(cm)+' cm) masuk Reject. ')+'Order '+o.id+' kembali ke antrian cetak ulang dengan nomor yang sama, hanya area reject yang dicetak. Tidak jadi order baru dan tidak ada tagihan baru.')));}
 function resultBody(o,f){if(!(o.stage==='dtf'&&S.api>=24)||!f.result||f.result==='fg')return{};const why=(f.reason||'').trim();if(!why)throw new Error('Isi penyebab reject.');
  if(f.result==='total')return{result:'total',reason:why};const cm=Number(f.rejectCm);if(!(cm>0))throw new Error('Isi area reject dalam cm.');if(cm>=Math.round((o.reworkM??o.meter)*1000)/10)throw new Error('Area reject sama dengan atau lebih dari area desain. Pilih Reject total.');return{result:'partial',reject_cm:Math.round(cm*10)/10,reason:why};}
-const resultMsg=(r,ok)=>r.next==='curing'?'Hasil aman. Order masuk curing; tekan Selesai curing setelah rampung.':r.next==='cetak_ulang'?(r.result==='total'?'Reject total':'Reject sebagian')+' '+num(Math.round(r.reject_m*1000)/10)+' cm tercatat. Order kembali ke antrian cetak ulang, tanpa tagihan baru.':ok;
+const resultMsg=(r,ok)=>r.next==='curing'?'Hasil aman. Order masuk curing dan mesin bebas untuk order berikutnya. Tekan Selesai curing setelah rampung.':r.next==='cetak_ulang'?(r.result==='total'?'Reject total':'Reject sebagian')+' '+num(Math.round(r.reject_m*1000)/10)+' cm tercatat. Order kembali ke antrian cetak ulang, tanpa tagihan baru.':ok;
 // Selesai cetak DTF dengan roll terpasang: potong otomatis, tanpa isi per roll.
 function autoFinishCard(o){const L=S.film.loaded,f=finishForm,y=o.reworkM??o.meter,m=o.reworkM?((S.settings.filmGapCm??2)+(S.settings.filmNameCm??2))/100:Math.max(0,Math.round(((o.filmM??o.meter)-o.meter)*1000)/1000),total=Math.round((y+m)*1000)/1000;
  return h('div',{class:'card finish',id:'finish'},h('div',{class:'row'},h('h2',{},'Selesaikan '+o.id+' · '+o.customer),h('span',{class:'tag'},MACHINES.dtf.n),h('button',{onclick:()=>{finishForm=null;render();}},'Batal')),
