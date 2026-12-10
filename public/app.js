@@ -921,11 +921,34 @@ function stockGR(){const requestKey=uid(),sku=sel('SKU',[['','Pilih SKU'],...S.s
   act(ev,async()=>{const r=await api('POST','/api/stock/gr',{request_key:requestKey,sku:sku.value,batch:batch.value,rolls:Number(rolls.value),qty:Number(qty.value),supplier:supplier.value,doc_no:doc.value||undefined});grDone=r.lots;},'GR tersimpan. Lanjutkan put away.');};
  return[grDone?card(h('h3',{},'GR tersimpan: '+grDone.join(', ')),h('p',{class:'small muted'},'Tulis ID ini pada label roll, lalu simpan ke rak.'),h('button',{class:'pri',onclick:()=>{stockTab='putaway';grDone=null;render();}},'Lanjut put away')):null,
   card(h('h2',{},'Penerimaan barang (GR)'),h('div',{class:'f'},lab('SKU',sku),lab('Nomor batch',batch),lab('Jumlah roll / kemasan',rolls),lab('Isi per roll / kemasan',qty),lab('Supplier',supplier),lab('No. surat jalan',doc)),info,h('button',{class:'pri',onclick:send},'Simpan GR'),S.skus.length?null:h('p',{},'Daftarkan SKU di tab Master dahulu.'))];}
+// Put away massal: centang banyak roll, pilih satu bin, satu klik. Memakai endpoint /api/stock/putaway per roll (tanpa ubah backend).
+let paSel=new Set(),paSku='',paBin='';
+function putawayBulk(wait,place){
+ const ids=new Set(wait.map(l=>l.lot));for(const x of[...paSel])if(!ids.has(x))paSel.delete(x);
+ if(paBin&&!S.bins.some(b=>b.code===paBin))paBin='';
+ const skus=[...new Set(wait.map(l=>l.sku))],shown=wait.filter(l=>!paSku||l.sku===paSku),allOn=shown.length>0&&shown.every(l=>paSel.has(l.lot));
+ const all=h('input',{type:'checkbox','aria-label':'Pilih semua',checked:allOn,onchange:e=>{shown.forEach(l=>e.target.checked?paSel.add(l.lot):paSel.delete(l.lot));render();}});
+ const bin=binSelect('Bin tujuan put away massal');bin.value=paBin;bin.onchange=()=>{paBin=bin.value;};
+ const n=paSel.size;
+ const go=h('button',{class:'pri',disabled:!n,onclick:async ev=>{
+  if(!bin.value)return toast('Pilih bin tujuan.');
+  const lots=wait.filter(l=>paSel.has(l.lot)).map(l=>l.lot),b=ev.currentTarget,to=bin.value;let done=0,err=null;
+  b.disabled=true;b.classList.add('wait');
+  for(const lot of lots){b.textContent='Menyimpan '+(done+1)+' / '+lots.length+'...';
+   try{await api('POST','/api/stock/putaway',{lot,bin:to});done++;paSel.delete(lot);}catch(e){err=e;break;}}
+  try{await load();}catch(e){}render();
+  if(err){err.message=done+' dari '+lots.length+' roll sudah disimpan di '+to+'. Sisanya belum: '+err.message;oops(err);}
+  else toast(done+' roll disimpan di bin '+to+'.');}},n?'Put away '+n+' roll terpilih':'Put away terpilih');
+ return card(h('h2',{},'Menunggu put away'),
+  wait.length?h('div',{},h('p',{class:'small muted'},'Centang roll yang disimpan di rak yang sama (atau Pilih semua), pilih bin, lalu klik sekali. Bisa juga per roll di kolom kanan.'),
+   h('div',{class:'row'},skus.length>1?sel('Saring SKU',[['','Semua SKU ('+wait.length+')'],...skus.map(c=>[c,c+' · '+skuOf(c).name+' ('+wait.filter(l=>l.sku===c).length+')'])],{style:'width:auto',value:paSku,onchange:e=>{paSku=e.target.value;render();}}):null,
+    h('label',{class:'row',style:'gap:6px;margin:0'},all,'Pilih semua'+(paSku?' SKU ini':'')),bin,go,n?h('button',{onclick:()=>{paSel.clear();render();}},'Batal pilih'):null)):null,
+  table([[h('span',{},'Pilih'),l=>h('input',{type:'checkbox','aria-label':'Pilih '+l.lot,checked:paSel.has(l.lot),onchange:e=>{e.target.checked?paSel.add(l.lot):paSel.delete(l.lot);render();}})],['ID roll',l=>h('b',{},l.lot)],['SKU',l=>l.sku+' · '+skuOf(l.sku).name],['Isi',l=>qtyText(l.left,skuOf(l.sku).unit)],['Diterima',l=>dt(l.at)],['Simpan ke bin (per roll)',l=>place(l,'Put away')]],shown,'Semua barang sudah di rak.'));}
 function stockPutaway(){const wait=S.lots.filter(l=>l.status==='menunggu'),placed=S.lots.filter(l=>l.status==='tersedia');
  const place=(l,label)=>{const bin=binSelect('Bin untuk '+l.lot);return h('div',{class:'row'},bin,h('button',{class:'pri',onclick:ev=>{if(!bin.value)return toast('Pilih bin.');act(ev,()=>api('POST','/api/stock/putaway',{lot:l.lot,bin:bin.value}),l.lot+' disimpan di bin '+bin.value+'.');}},label));};
  const move=sel('Roll yang dipindah',[['','Pilih roll'],...placed.map(l=>[l.lot,l.lot+' · '+l.sku+' · bin '+l.bin])],{style:'width:auto'}),to=binSelect('Bin tujuan');
  return[S.bins.length?null:card(h('p',{},'Belum ada bin. Daftarkan di tab Master (peran Gudang atau SPV).')),
-  card(h('h2',{},'Menunggu put away'),table([['ID roll',l=>h('b',{},l.lot)],['SKU',l=>l.sku+' · '+skuOf(l.sku).name],['Isi',l=>qtyText(l.left,skuOf(l.sku).unit)],['Diterima',l=>dt(l.at)],['Simpan ke bin',l=>place(l,'Put away')]],wait,'Semua barang sudah di rak.')),
+  putawayBulk(wait,place),
   card(h('h2',{},'Pindah bin'),h('div',{class:'row'},move,to,h('button',{onclick:ev=>{if(!move.value||!to.value)return toast('Pilih roll dan bin tujuan.');act(ev,()=>api('POST','/api/stock/putaway',{lot:move.value,bin:to.value}),'Roll dipindahkan.');}},'Pindahkan')))];}
 let useLot='';
 const REASONS=['Test nozzle','Test print','Sisa PET film habis print dalam 1 roll 45 cm','Gulungan pertama PET film baru terdapat perekat','Test print jam istirahat agar head tidak kering (tiap 15 menit)','Kalibrasi mesin bergeser','Tinta meleleh','Tidak lolos QC','Permintaan cetak ulang store karena baju reject','Refund customer'];
