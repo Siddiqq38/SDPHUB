@@ -863,13 +863,23 @@ function filmReport_(lots, ledger, loaded) {
 }
 function film_route_(ctx, action, b) {
   var db = ctx.db, u = ctx.user, s = numeric_(settings_(db));
-  if (action === 'report') {
+  if (action === 'report' || action === 'day') {
     if (u.role !== 'master') {
       if (['manager', 'spv', 'op', 'gudang', 'cs', 'fat'].indexOf(u.role) < 0) throw err_(403, 'Tidak punya hak akses');
       var pg = pages_(db, u.role);
       if (!['stok', 'produksi', 'laporan', 'analysis'].some(function (p) { return pg.indexOf(p) >= 0; })) throw err_(403, 'Menu ini tidak diizinkan untuk peran Anda');
     }
     var codes = filmSkus_(db);
+    if (action === 'day') {
+      // Rincian PET film terpakai satu hari (00.00 sampai 24.00 WITA), per potongan dengan order dan customer.
+      var cal2 = calendar_(settings_(db)), day = b.day == null ? localDay_(Date.now(), cal2) : str_(b, 'day', 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || isNaN(Date.parse(day + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid');
+      var st0 = dayStart_(day, cal2), byNo = {};
+      db.all('orders').forEach(function (o) { byNo[o.order_no] = o.customer_name; });
+      var entries = db.filter('stock_ledger', function (l) { return l.at >= st0 && l.at < st0 + 86400000 && l.qty < 0 && l.lot_code && l.type !== 'Cycle Count' && l.type !== 'Opname' && codes.indexOf(l.sku_code) >= 0; })
+        .map(function (l) { return { at: l.at, lot: l.lot_code, type: l.type, m: round3_(-l.qty), ref: l.ref, customer: byNo[l.ref] || null, note: l.note, by: l.by_user }; });
+      return { status: 200, data: { day: day, groups: FILM_GROUPS_, entries: entries } };
+    }
     var lots = db.filter('lots', function (l) { return codes.indexOf(l.sku_code) >= 0; });
     var ledger = db.filter('stock_ledger', function (l) { return l.lot_code && codes.indexOf(l.sku_code) >= 0; });
     var loaded = db.filter('film_loads', function (x) { return x.unloaded_at == null; }).map(function (x) { return x.lot_code; });
@@ -1019,7 +1029,7 @@ function loadedSupplies_(db, close) {
   });
   return out;
 }
-function supplyState_(db) {
+function supplyState_(db, dayStart) {
   var skus = supplySkus_(db);
   if (!skus.length) return { slots: [] };
   var loaded = loadedSupplies_(db, false), codes = skus.map(function (k) { return k.code; }), lasts = {};
@@ -1040,8 +1050,10 @@ function supplyState_(db) {
     slots: skus.map(function (k) {
       var L = loaded[k.code], mine = lots.filter(function (l) { return l.sku_code === k.code; });
       var rack = mine.filter(function (l) { return l.status === 'tersedia' && (!L || l.lot_code !== L.lot.lot_code); });
+      var today = 0;
+      db.filter('stock_ledger', function (l) { return l.sku_code === k.code && l.at >= (dayStart || 0) && l.qty < 0 && l.type !== 'Cycle Count' && l.type !== 'Opname'; }).forEach(function (l) { today -= l.qty; });
       return {
-        perM: k.use_per_m == null ? null : k.use_per_m, last: lasts[k.code] || null,
+        perM: k.use_per_m == null ? null : k.use_per_m, last: lasts[k.code] || null, today: round3_(today),
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: mine.length,
         waiting: mine.filter(function (l) { return l.status === 'menunggu'; }).length,
         loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left || 0, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,
@@ -1444,7 +1456,7 @@ function mokaRef_(b) {
 function paidOf_(db, id) { return db.filter('payments', function (p) { return p.order_id === id; }).reduce(function (a, p) { return a + p.amount; }, 0); }
 function release_(db, o) {
   if (['cek', 'bayar'].indexOf(o.status) < 0 || paidOf_(db, o.id) < o.total) return false; // 'cek' hanya untuk order lama
-  if (!o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi file desain
+  if (o.source === 'Moka' && !o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi data order
   db.update('orders', o, { status: 'antrian', approved_at: Date.now() });
   return true;
 }
@@ -1473,7 +1485,7 @@ function createOrder_(ctx, b) {
   var type = one_(b, 'type', ['retail', 'maklon']);
   var service = one_(b, 'service', ['dtfr', 'dtfm', 'sub']);
   var source = u.role === 'store' ? 'Toko' : one_(b, 'source', ['WhatsApp', 'Datang langsung', 'Toko']);
-  var fileRef = str_(b, 'file_ref', 300), fileKey = opt_(b, 'file_key', 200), deadline = deadline_(b);
+  var fileRef = opt_(b, 'file_ref', 300) || '', fileKey = opt_(b, 'file_key', 200), deadline = deadline_(b);
   // Semua order lunas dulu baru dicetak. Lunas dikonfirmasi FAT, bukan saat input.
   if (b.paid_method != null || b.pay_term != null) throw err_(400, 'Pembayaran dikonfirmasi FAT setelah customer membayar, bukan saat input order');
   var dup = db.find('orders', function (o) { return o.request_key === requestKey; });
@@ -2147,7 +2159,7 @@ function state_(ctx) {
     out.fabrics = out.mainSkus.cal.map(function (code) { return { code: code, name: mp.skus.filter(function (k) { return k.code === code; })[0].name, free: freeOf_([code], mp.lots, mp.booked) }; });
   }
   if (has('produksi', 'stok')) out.film = filmState_(db, dayStart_(out.today, cal));
-  if (has('produksi', 'stok', 'dashboard')) out.supply = supplyState_(db);
+  if (has('produksi', 'stok', 'dashboard')) out.supply = supplyState_(db, dayStart_(out.today, cal));
   if (has('loss', 'dashboard', 'laporan')) out.loss = db.filter('logs', function (l) { return l.type !== 'Geser Slot'; }).slice(-300).reverse().map(function (l) { return { logId: l.id, id: l.order_no, type: l.type, reason: l.reason, value: l.value, count: l.counted, at: l.at }; });
   var driveIds = {};
   if (has('qc', 'produksi')) db.all('files').forEach(function (f) { if (f.kind === 'qc_photo') driveIds[f.key] = f.drive_id; });
@@ -2389,7 +2401,7 @@ function route_(req, holder) {
   }
   if (method === 'POST' && (m = /^\/api\/stock\/(sku|bin|gr|fix|putaway|use|reclass|empty|adjust)$/.exec(path))) return inventory_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/cycle\/(baseline|start|count|post|cancel)$/.exec(path))) return cycle_(ctx, m[1], b);
-  if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report)$/.exec(path))) return film_route_(ctx, m[1], b);
+  if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report|day)$/.exec(path))) return film_route_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/supply\/(load|unload)$/.exec(path))) return supply_route_(ctx, m[1], b);
   if (method === 'PUT' && (m = /^\/api\/stock\/sku\/([A-Za-z0-9._-]+)$/.exec(path))) {
     allow_(ctx, KEEPERS_, 'stok');

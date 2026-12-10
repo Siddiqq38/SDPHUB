@@ -31,9 +31,9 @@ const paidOf = async (db: Db, orderId: number) =>
 
 /** Order masuk antrian cetak hanya bila file sudah layak (status bayar) dan lunas. */
 async function release(db: Db, orderId: number): Promise<boolean> {
-  const o = await db.prepare('SELECT status, total, file_ref, file_key FROM orders WHERE id = ?').bind(orderId).first<any>();
+  const o = await db.prepare('SELECT status, total, file_ref, file_key, source FROM orders WHERE id = ?').bind(orderId).first<any>();
   if (!['cek', 'bayar'].includes(o.status) || (await paidOf(db, orderId)) < o.total) return false; // 'cek' hanya untuk order lama
-  if (!o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi file desain
+  if (o.source === 'Moka' && !o.file_ref && !o.file_key) return false; // order dari Moka menunggu CS melengkapi data order
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -53,7 +53,7 @@ orderRoutes.post('/', async (c) => {
   const type = oneOf(b, 'type', ['retail', 'maklon'] as const);
   const service = oneOf(b, 'service', ['dtfr', 'dtfm', 'sub'] as const);
   const source = u.role === 'store' ? 'Toko' : oneOf(b, 'source', ['WhatsApp', 'Datang langsung', 'Toko'] as const);
-  const fileRef = reqStr(b, 'file_ref', 300);
+  const fileRef = optStr(b, 'file_ref', 300) ?? ''; // berkas tidak wajib: input order, lalu pelunasan
   const fileKey = optStr(b, 'file_key', 200);
   const deadline = optStr(b, 'deadline', 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad('Format deadline tidak valid');

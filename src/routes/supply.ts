@@ -31,7 +31,7 @@ export async function loadedSupplies(db: Db, lock = false) {
 }
 
 /** Ringkasan per tinta / powder: botol terpasang, botol di rak, menunggu put away, dan titik pengajuan. */
-export async function supplyState(db: Db) {
+export async function supplyState(db: Db, dayStart = 0) {
   const skus = await supplySkus(db);
   if (!skus.length) return { slots: [] };
   const loaded = await loadedSupplies(db);
@@ -49,12 +49,15 @@ export async function supplyState(db: Db) {
     const meters = await filmMeters(db, d.loaded_at, d.unloaded_at);
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
+  // Terpakai hari ini per SKU (pemakaian otomatis, habis; tanpa cycle count / opname).
+  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname') AND sku_code IN (${marks}) GROUP BY sku_code`)
+    .bind(dayStart, ...skus.map((k) => k.code)).all<any>()).results.map((r) => [r.sku_code, round3(Number(r.q))]));
   return {
     slots: skus.map((k) => {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
       const rack = mine.filter((l) => l.status === 'tersedia' && l.lot_code !== L?.lot.lot_code);
       return {
-        perM: k.use_per_m ?? null, last: lasts.get(k.code) ?? null,
+        perM: k.use_per_m ?? null, last: lasts.get(k.code) ?? null, today: used.get(k.code) ?? 0,
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs ?? null, packs: mine.length,
         waiting: mine.filter((l) => l.status === 'menunggu').length,
         loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,

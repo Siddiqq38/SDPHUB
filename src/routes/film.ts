@@ -213,14 +213,37 @@ filmRoutes.post('/unload', async (c) => {
   return c.json(out);
 });
 
-// Laporan PET film per batch dan per roll: yield, internal usage, reject, selisih, sisa.
-filmRoutes.post('/report', async (c) => {
+async function reportAllowed(c: any) {
   const u = c.get('user');
   if (u.role !== 'master') {
     if (!REPORT_ROLES.includes(u.role)) throw forbidden();
     const pages = await pagesOf(c.env.DB, u.role);
     if (!REPORT_PAGES.some((p) => (pages as string[]).includes(p))) throw forbidden('Menu ini tidak diizinkan untuk peran Anda');
   }
+}
+
+// Rincian PET film terpakai satu hari (00.00 sampai 24.00 WITA): per jenis pemakaian dan per potongan, dengan order dan customer.
+filmRoutes.post('/day', async (c) => {
+  await reportAllowed(c);
+  const b = await readJson(c);
+  const db = c.env.DB;
+  const cal = calendarOf(await loadSettings(db));
+  const day = b.day == null ? localDay(now(), cal) : reqStr(b, 'day', 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + 'T00:00:00Z'))) throw bad('Tanggal tidak valid');
+  const start = Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000;
+  const codes = await filmSkus(db);
+  c.header('Cache-Control', 'private, no-store');
+  if (!codes.length) return c.json({ day, entries: [], groups: FILM_GROUPS });
+  const rows = (await db.prepare(
+    `SELECT l.at, l.lot_code, l.type, l.qty, l.ref, l.note, l.by_user, o.customer_name FROM stock_ledger l LEFT JOIN orders o ON o.order_no = l.ref
+     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type <> 'Cycle Count' AND l.type <> 'Opname' AND l.sku_code IN (${codes.map(() => '?').join(',')}) ORDER BY l.id`,
+  ).bind(start, start + 86400000, ...codes).all<any>()).results;
+  return c.json({ day, groups: FILM_GROUPS, entries: rows.map((r) => ({ at: r.at, lot: r.lot_code, type: r.type, m: round3(-Number(r.qty)), ref: r.ref, customer: r.customer_name ?? null, note: r.note, by: r.by_user })) });
+});
+
+// Laporan PET film per batch dan per roll: yield, internal usage, reject, selisih, sisa.
+filmRoutes.post('/report', async (c) => {
+  await reportAllowed(c);
   const db = c.env.DB;
   const codes = await filmSkus(db);
   if (!codes.length) return c.json({ batches: [], rolls: [], groups: FILM_GROUPS });

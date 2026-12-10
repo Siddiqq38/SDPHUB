@@ -276,7 +276,7 @@ function liveParts(svc){ticker=[];const rows=queueRows(svc),counts={};for(const 
    h('p',{class:'small muted'},'Diperbarui otomatis. Meter tercetak adalah perkiraan dari waktu mulai dan norma waktu, bukan sensor mesin. Arahkan kursor atau ketuk ikon printer untuk rincian.'),
    h('div',{class:'monitors'},Object.keys(MACHINES).filter(m=>svc==='all'||MACHINES[m].svc===svc).map(monitorCard))),
   card(h('h2',{},'Jadwal antrian ('+rows.length+' order)'),table([['Urutan',r=>rows.indexOf(r)+1],['Order',r=>h('span',{},r.o.id,h('br'),h('span',{class:'small muted'},r.o.track))],['Customer',r=>r.o.customer],['Mesin',r=>MACHINES[r.m].n],['Meter',r=>num(meterOf(r.o))],['Bahan',r=>matView(r.o,r.m)],['Status',r=>stTag(r.o)],
-   ['Mulai',r=>r.start?dt(r.start):'Belum dapat dihitung'],['Perkiraan selesai',r=>r.end?dt(r.end):'Norma belum diatur'],['Deadline / SLA',r=>(r.o.deadline?'':'SLA ')+dt(dueOf(r.o))],['Kondisi',r=>{const[t,c]=conditionOf(r.o,r.end);return h('span',{class:'tag '+c},t);}]],rows,'Antrian kosong. Order masuk setelah file layak dan lunas.'))];}
+   ['Mulai',r=>r.start?dt(r.start):'Belum dapat dihitung'],['Perkiraan selesai',r=>r.end?dt(r.end):'Norma belum diatur'],['Deadline / SLA',r=>(r.o.deadline?'':'SLA ')+dt(dueOf(r.o))],['Kondisi',r=>{const[t,c]=conditionOf(r.o,r.end);return h('span',{class:'tag '+c},t);}]],rows,'Antrian kosong. Order masuk setelah lunas.'))];}
 function paintLive(){const box=document.getElementById('live');if(box&&!box.querySelector('.machine-icon:hover,.machine-icon:focus'))box.replaceChildren(...liveParts(prodSvc));}
 
 // ---------- Kapasitas produksi (dihitung server) ----------
@@ -412,23 +412,24 @@ V.input=()=>{const mine=role()==='store',requestKey=uid();
   sum.textContent='Rp 0';calc.textContent='Isi panjang dalam cm (100 cm = 1 meter).';stale();};
  svc.addEventListener('change',draw);type.addEventListener('change',()=>{setSvcOptions();draw();});drawWho();draw();
  const send=ev=>act(ev,async()=>{
-  if(!file.value.trim()&&!up.files.length)throw new Error('Pilih berkas, atau tempel tautan Drive di kolom Nama file.');
+  const noFile=S.api>=23; // tanpa berkas: input order, lalu pelunasan
+  if(!noFile&&!file.value.trim()&&!up.files.length)throw new Error('Pilih berkas, atau tempel tautan Drive di kolom Nama file.');
   if(dlh.value&&!dl.value)throw new Error('Isi tanggal deadline untuk jam tersebut.');
   if(svc.value==='sub'&&S.api>=6&&S.fabrics?.length&&!fabricSel.value)throw new Error('Pilih bahan kain.');
   if(!picked&&!cust.value.trim())throw new Error('Isi nama customer.');
   const body={request_key:requestKey,type:type.value,service:svc.value,source:src.value,deadline:deadlineValue()||undefined,note:note.value||undefined,
    ...(picked?{customer_code:picked.code}:{name:cust.value.trim(),wa:wa.value.trim()}),
    ...sizeBody()};
-  if(up.files.length)body.file_key=await upload('artwork',up.files[0]);
-  body.file_ref=file.value.trim()||up.files[0].name;
-  let r;try{r=await api('POST','/api/orders',body);}catch(e){if(e.status===409&&/Kapasitas/.test(e.message)){setCap(true);check();}throw e;}newOrder=r.id;if(!picked)dropPickList();location.hash=mine?'toko':'cs';return r;},r=>'Order '+r.order_no+' dikirim ke Operator untuk cek file.');
+  if(!noFile){if(up.files.length)body.file_key=await upload('artwork',up.files[0]);
+  body.file_ref=file.value.trim()||up.files[0].name;}
+  let r;try{r=await api('POST','/api/orders',body);}catch(e){if(e.status===409&&/Kapasitas/.test(e.message)){setCap(true);check();}throw e;}newOrder=r.id;if(!picked)dropPickList();location.hash=mine?'toko':'cs';return r;},r=>'Order '+r.order_no+' tersimpan. Masuk antrian setelah lunas.');
  const capBody=hasCap()?h('div',{},h('div',{class:'row'},h('button',{type:'button',onclick:ev=>{setCap(true);check(ev);}},icon('search'),'Cek kapasitas')),eta,capTable('all')):null;
  const capBtn=hasCap()?h('button',{type:'button',class:'chev'+(capOpen?' open':''),'aria-expanded':capOpen?'true':'false','aria-label':'Buka atau tutup cek kapasitas'},icon('chev')):null;
  if(hasCap()){setCap=o=>{capOpen=o;capBody.hidden=!o;capBtn.classList.toggle('open',o);capBtn.setAttribute('aria-expanded',o?'true':'false');};capBtn.onclick=()=>setCap(!capOpen);capBody.hidden=!capOpen;}
  return[h('h1',{},'Input order'),h('p',{class:'muted'},(mine?'Masukkan order customer yang datang ke toko.':'Terima file (CDR, PDF, PNG transparan), ukuran, dan qty dari chat atau customer yang datang.')+' File sudah final dari CS, langsung masuk antrian setelah lunas.'),
  card(h('div',{class:'lin'},lab('Sales Type',type),lab('Sumber order',src),lab('Layanan',svc),h('div',{class:'combowrap'},nameLabel,found),who,clearBtn,lab('Nomor HP / WhatsApp',wa),
   h('div',{},h('h3',{style:'margin:4px 0 8px'},'Rincian'),detail,h('div',{class:'totalrow'},h('span',{},'Total'),sum)),
-  lab('Pilih berkas (opsional, maks '+(SHEETS&&!(S.api>=14)?8:50)+' MB)',up),lab('Nama file',file),fileHint,
+  S.api>=23?null:[lab('Pilih berkas (opsional, maks '+(SHEETS&&!(S.api>=14)?8:50)+' MB)',up),lab('Nama file',file),fileHint],
   h('div',{class:'row2'},lab('Tanggal deadline',dl),S.api>=2?lab('Jam deadline (24 jam, WITA)',dlh):null),lab('Catatan',note),
   h('p',{class:'small muted',style:'margin:0'},'Semua order wajib lunas sebelum dicetak. Setelah customer mengirim bukti transfer, CS menekan Konfirmasi lunas di menu Payment.'),
   h('div',{},h('button',{class:'pri',onclick:send},'Simpan dan kirim ke Operator')))),
@@ -776,7 +777,7 @@ const qcToday=m=>S.qcReports.filter(r=>r.machine===m&&r.day===S.today).pop();
 const qcTag=m=>{const[t,c]=QC_STATE[qcToday(m)?.status]||['QC pagi belum diisi','warn'];return h('span',{class:'tag '+c},t);};
 
 let prodSvc='all';
-V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi CS) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?filmPanel():null,prodSvc!=='sub'?supplyPanel(['dtf'],'Tinta dan powder di mesin DTF'):null,prodSvc!=='dtf'?supplyPanel(['subp','cal'],'Tinta dan kertas di mesin sublim'):null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
+V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi CS) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?dtfMaterials():null,prodSvc!=='dtf'?supplyPanel(['subp','cal'],'Tinta dan kertas di mesin sublim'):null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
  const post=(o,path,body,msg)=>ev=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/${path}`,body?body():{}),msg);
  const action=o=>{if(o.status==='antrian')return[run?h('button',{class:'pri',onclick:post(o,'start',null,m==='cal'?'Press dimulai.':'Cetak dimulai. Pastikan setting RIP: mirror'+(m==='dtf'?' dan white underbase.':'.'))},m==='cal'?'Mulai press':'Mulai cetak'):null,lead?h('button',{onclick:post(o,'priority',()=>({on:!o.priority}),o.priority?'Prioritas dilepas.':'Order diprioritaskan.')},o.priority?'Lepas prioritas':'Prioritaskan'):null];
   if(!run)return null;
@@ -1168,6 +1169,52 @@ function supplyPanel(machines,title){if(!(S.api>=23))return null;const slots=(S.
    ['Status',x=>reorderTag(x)||h('span',{class:'small muted'},'Titik pengajuan belum diatur')],
    ...(run?[['Aksi',actions]]:[])],slots));}
 
+
+// ---------- Rincian PET film terpakai per hari (klik kartu "PET film terpakai hari ini") ----------
+let filmDayOpen=false,filmDayDate='',filmDay=null,filmDayBusy=false;
+function loadFilmDay(){if(filmDayBusy)return;filmDayBusy=true;api('POST','/api/film/day',{day:filmDayDate||S.today}).then(r=>{filmDay=r;}).catch(oops).finally(()=>{filmDayBusy=false;render();});}
+const FILM_GROUP_NAME={yield:'Yield (print bagus)',internal:'Internal usage',reject:'Reject',selisih:'Selisih / habis'};
+function filmDayView(){if(!(S.api>=23))return card(h('p',{},'Rincian harian aktif setelah Code.gs diperbarui.'));
+ const pick=h('input',{type:'date',value:filmDayDate||S.today,'aria-label':'Tanggal rincian',onchange:e=>{filmDayDate=e.target.value;loadFilmDay();}});
+ if(!filmDay||filmDay.day!==(filmDayDate||S.today))return h('div',{class:'card mt'},h('div',{class:'row'},h('h3',{style:'margin:0;flex:1'},'Rincian PET film terpakai'),pick),h('p',{class:'muted'},'Memuat...'));
+ const E=filmDay.entries,G=filmDay.groups||{},groupOf=t=>Object.keys(G).find(k=>G[k].includes(t))||'selisih',r3=n=>Math.round(n*1000)/1000;
+ const byType={};for(const e of E){const t=byType[e.type]||(byType[e.type]={type:e.type,n:0,m:0});t.n++;t.m=r3(t.m+e.m);}
+ const types=Object.values(byType).sort((a,b)=>b.m-a.m),total=r3(E.reduce((a,e)=>a+e.m,0)),byGroup={};for(const t of types){const g=groupOf(t.type);byGroup[g]=r3((byGroup[g]||0)+t.m);}
+ const cm=m=>num(Math.round(m*1000)/10)+' cm',mm=m=>m<1?cm(m):num3(m)+' m';
+ return h('div',{class:'card mt',id:'filmday'},h('div',{class:'row'},h('h3',{style:'margin:0;flex:1'},'Rincian PET film terpakai · '+mm(total)),pick,h('button',{onclick:()=>{filmDayOpen=false;render();}},'Tutup')),
+  h('div',{class:'metrics mt'},Object.keys(FILM_GROUP_NAME).map(g=>h('div',{class:'metric'},h('div',{class:'small muted'},FILM_GROUP_NAME[g]),h('div',{class:'kpi l'},mm(byGroup[g]||0)),h('div',{class:'small muted'},total?Math.round((byGroup[g]||0)/total*1000)/10+'%':'-')))),
+  h('h3',{class:'mt'},'Per jenis pemakaian'),
+  table([['Jenis',t=>h('b',{},t.type)],['Kelompok',t=>FILM_GROUP_NAME[groupOf(t.type)]],['Kali',t=>t.n],['Panjang',t=>mm(t.m)],['Porsi',t=>total?Math.round(t.m/total*1000)/10+'%':'-']],types,'Belum ada pemakaian pada tanggal ini.'),
+  h('h3',{class:'mt'},'Per potongan'),
+  table([['Jam',e=>new Date(e.at).toLocaleTimeString('id-ID',{timeZone:'Asia/Makassar',hour:'2-digit',minute:'2-digit'})],['Jenis',e=>e.type],['Panjang',e=>mm(e.m)],['Order / customer',e=>e.customer?h('span',{},e.ref,h('br'),h('span',{class:'small muted'},e.customer)):e.ref||'-'],['Keterangan',e=>e.note||'-'],['Roll',e=>e.lot],['Oleh',e=>e.by]],E.slice().reverse(),'Belum ada pemakaian pada tanggal ini.'));}
+
+// ---------- Tab bahan mesin DTF: PET film | White | Cyan | Magenta | Yellow | Black | Powder ----------
+let matTab='film';
+const INK_TAB={WH:'White ink',CY:'Cyan ink',MG:'Magenta ink',YL:'Yellow ink',BK:'Black ink'};
+const tabName=x=>INK_TAB[x.sku.slice(-2)]&&x.unit==='ml'&&/-INK-/.test(x.sku)?INK_TAB[x.sku.slice(-2)]:x.unit==='gram'?x.name.replace(/ Hot Melt$/,''):x.name.replace(/ DTF$/,'');
+function dtfMaterials(){const slots=S.api>=23?(S.supply?.slots||[]).filter(x=>x.machine==='dtf'):[];
+ if(!slots.length)return[filmPanel(),supplyPanel(['dtf'],'Tinta dan powder di mesin DTF')];
+ if(matTab!=='film'&&!slots.some(x=>x.sku===matTab))matTab='film';
+ const dot=x=>{const st=reorderOf(x);return st&&st!=='aman'?h('span',{class:'tag bad',style:'margin-left:6px'},'!'):null;};
+ const bar=h('div',{class:'tabs wrap mt',role:'tablist'},[['film','PET film',null],...slots.map(x=>[x.sku,tabName(x),x])].map(([k,t,x])=>h('button',{role:'tab','aria-pressed':String(k===matTab),onclick:()=>{matTab=k;render();}},t,x?dot(x):null)));
+ return[bar,matTab==='film'?filmPanel():inkPanel(slots.find(x=>x.sku===matTab))];}
+function inkPanel(x){const run=is('op','spv'),L=x.loaded,w=packWord(x),pct=L&&L.initial?Math.max(0,Math.min(100,L.left/L.initial*100)):0;
+ const metric=(t,v,sub,c)=>h('div',{class:'metric'},h('div',{class:'small muted'},t),h('div',{class:'kpi l '+(c||'')},v),sub?h('div',{class:'small muted'},sub):null);
+ const onRack=x.rack.reduce((a,l)=>a+l.left,0),total=Math.round(((L?L.left:0)+onRack)*1000)/1000,st=reorderOf(x);
+ const pick=sel('Pilih '+w,[['',x.rack.length?'Pilih '+w+' dari rak':'Tidak ada di rak'],...x.rack.map(l=>[l.lot,l.lot+' · bin '+(l.bin||'-')+' · '+qtyText(l.left,x.unit)])],{style:'width:auto'});
+ const load=ev=>{if(!pick.value)return toast('Pilih '+w+' dari rak.');if(L&&!confirm(L.lot+' kosong dan diganti '+pick.value+'?'))return;act(ev,()=>api('POST','/api/supply/load',{lot:pick.value,...(L?{prev:'habis'}:{})}),r=>r.lot+' terpasang'+(r.replaced?', '+r.replaced+' tercatat habis.':'.'));};
+ const rows=[...(L?[{lot:L.lot,batch:L.batch,bin:'Mesin DTF',left:L.left,initial:L.initial,state:'terpasang'}]:[]),...x.rack.map(l=>({...l,state:l.left>=l.initial-1e-9?'utuh':'sebagian'}))];
+ return card(h('div',{class:'row'},h('h2',{style:'margin:0;flex:1'},x.name+' di mesin DTF'),L?(x.perM&&L.left<=0?h('span',{class:'tag bad'},'Estimasi habis, cek '+w):h('span',{class:'tag ok'},'Running')):h('span',{class:'tag warn'},'Belum ada '+w+' terpasang')),
+  h('p',{class:'small muted'},'Alur: GR (nomor '+w+'), put away ke rak, pasang di mesin. '+(x.perM?'Setiap PET film terpotong, '+w+' terpasang berkurang '+num3(x.perM)+' '+x.unit+' per meter.':'Pakai per m PET film belum diatur di Master SKU, jadi '+w+' belum berkurang otomatis.')+' Saat '+w+' kosong, pasang '+w+' berikutnya dengan Ganti.'),
+  L?[h('div',{class:'metrics mt'},metric(w[0].toUpperCase()+w.slice(1)+' terpasang',L.lot,'Batch '+L.batch+' · dipasang '+dt(L.at)+' oleh '+L.by),metric('Sisa',qtyText(L.left,x.unit),'dari '+qtyText(L.initial,x.unit),pct<10?'down':''),metric('Pakai per m PET film',x.perM?num3(x.perM)+' '+x.unit+'/m':'Belum diatur',x.perM?'± '+num(Math.floor(L.left/x.perM))+' m PET film lagi':'Atur di Master SKU',x.perM?'':'down')),
+   h('span',{class:'bar mt',role:'img','aria-label':'Sisa '+Math.round(pct)+'%'},h('i',{style:'width:'+pct+'%'}))]:null,
+  h('div',{class:'metrics mt'},metric('Stok (rak + mesin)',qtyText(total,x.unit),x.packs+' '+w+(x.waiting?' · '+x.waiting+' menunggu put away':'')+(x.reorder?' · ajukan saat '+x.reorder+' '+w:''),st&&st!=='aman'?'down':''),
+   metric('Terpakai hari ini',qtyText(x.today||0,x.unit),'Otomatis dari PET film dan '+w+' habis'),
+   metric('Aktual '+w+' terakhir',x.last?.perM!=null?num3(x.last.perM)+' '+x.unit+'/m':'-',x.last?x.last.lot+': '+qtyText(x.last.initial,x.unit)+' untuk '+num3(x.last.meters)+' m PET film':'Muncul setelah '+w+' utuh dipakai sampai habis')),
+  reorderNotice([x]),
+  table([[w[0].toUpperCase()+w.slice(1),r=>h('span',{},h('b',{},r.lot),h('br'),h('span',{class:'small muted'},'batch '+r.batch))],['Bin',r=>r.bin||'-'],['Sisa',r=>qtyText(r.left,x.unit)+' dari '+qtyText(r.initial,x.unit)],['Status',r=>h('span',{class:'tag '+ROLL_STATE[r.state][1]},ROLL_STATE[r.state][0])]],rows,'Belum ada '+w+' di rak maupun di mesin. Lakukan GR dan put away.'),
+  run?h('div',{class:'row mt'},pick,h('button',{class:'pri',onclick:load,disabled:!x.rack.length},L?'Ganti '+w+' (lama habis)':'Pasang di mesin'),L?h('button',{class:'d',onclick:ev=>{if(!confirm(L.lot+' habis?'))return;act(ev,()=>api('POST','/api/supply/unload',{sku:x.sku,finish:true}),L.lot+' tercatat habis.');}},'Tandai habis'):null):null);}
+
 // ---------- PET film DTF: loading, kegiatan harian, laporan per batch ----------
 // Alur: GR (batch + nomor roll) → put away → loading ke mesin → printing. Semua potongan dari roll yang terpasang.
 const cmText=m=>num(Math.round(m*1000)/10)+' cm';
@@ -1181,7 +1228,8 @@ function filmStock(F){const rolls=F.rolls||[];if(!rolls.length&&!F.loaded)return
  return[h('div',{class:'metrics mt'},
    metric('Kapasitas mesin DTF (jam kerja)',cap?num(cap.free)+' m sisa':'-',cap?'dari '+num(cap.capacity)+' m pada '+dayText(cap.day)+' · terjadwal '+num(cap.booked)+' m':'Norma DTF belum diatur'),
    metric('Stok PET film (rak + mesin)',num3(avail)+' m',intact+' roll utuh · '+rolls.length+' roll total'+(F.min?' · minimum '+num3(F.min)+' m':''),low?'down':''),
-   metric('PET film terpakai hari ini',num3(F.usedToday||0)+' m','Yield, internal usage, dan reject')),
+   h('button',{class:'metric link',type:'button','aria-expanded':String(filmDayOpen),title:'Lihat rincian pemakaian',onclick:()=>{filmDayOpen=!filmDayOpen;if(filmDayOpen){filmDayDate=S.today;loadFilmDay();}else render();}},h('div',{class:'small muted'},'PET film terpakai hari ini'),h('div',{class:'kpi l'},num3(F.usedToday||0)+' m'),h('div',{class:'small muted'},(filmDayOpen?'Tutup rincian':'Klik untuk rincian')+': yield, internal usage, reject'))),
+  filmDayOpen?filmDayView():null,
   low||warn?h('div',{class:'card notice '+(low?'bad':'')+' mt'},h('b',{},low?'PET film perlu top up. ':'Sisa 1 roll utuh. '),low?(intact?'':'Tidak ada roll utuh lagi. ')+'Stok '+num3(avail)+' m'+(F.min?', minimum '+num3(F.min)+' m':'')+'. Ajukan pembelian dan GR.':'Siapkan pembelian PET film berikutnya.'):null,
   table([['Roll',r=>h('span',{},h('b',{},r.lot),h('br'),h('span',{class:'small muted'},'PET film '+Number(r.no)+' dari '+r.inBatch+' · batch '+r.batch))],['Bin',r=>r.state==='terpasang'?'Mesin DTF':r.bin||'-'],['Sisa',r=>num3(r.left)+' m dari '+num3(r.initial)+' m'],['Status',r=>h('span',{class:'tag '+ROLL_STATE[r.state][1]},ROLL_STATE[r.state][0])]],rolls,'Belum ada roll PET film')];}
 function filmPanel(){if(!(S.api>=17)||!S.film)return null;const F=S.film,run=is('op','spv'),rec=is('op','spv','cs'),d=F.defaults||{};

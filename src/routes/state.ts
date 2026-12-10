@@ -101,7 +101,7 @@ stateRoutes.get('/', async (c) => {
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000);
   }
   // Tinta dan powder DTF: botol / pack terpasang di mesin dan sisa di rak.
-  if (has('produksi', 'stok', 'dashboard')) out.supply = await supplyState(db);
+  if (has('produksi', 'stok', 'dashboard')) { const cal = calendarOf(raw); out.supply = await supplyState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000); }
   if (has('loss', 'dashboard', 'laporan')) {
     out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }

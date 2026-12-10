@@ -32466,7 +32466,7 @@ async function loadedSupplies(db, lock = false) {
   }
   return out;
 }
-async function supplyState(db) {
+async function supplyState(db, dayStart3 = 0) {
   const skus = await supplySkus(db);
   if (!skus.length) return { slots: [] };
   const loaded = await loadedSupplies(db);
@@ -32483,6 +32483,7 @@ async function supplyState(db) {
     const meters = await filmMeters(db, d.loaded_at, d.unloaded_at);
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
+  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname') AND sku_code IN (${marks}) GROUP BY sku_code`).bind(dayStart3, ...skus.map((k) => k.code)).all()).results.map((r) => [r.sku_code, round32(Number(r.q))]));
   return {
     slots: skus.map((k) => {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
@@ -32490,6 +32491,7 @@ async function supplyState(db) {
       return {
         perM: k.use_per_m ?? null,
         last: lasts.get(k.code) ?? null,
+        today: used.get(k.code) ?? 0,
         sku: k.code,
         name: k.name,
         unit: k.unit,
@@ -33469,13 +33471,33 @@ filmRoutes.post("/unload", async (c) => {
   });
   return c.json(out);
 });
-filmRoutes.post("/report", async (c) => {
+async function reportAllowed(c) {
   const u = c.get("user");
   if (u.role !== "master") {
     if (!REPORT_ROLES.includes(u.role)) throw forbidden();
     const pages = await pagesOf(c.env.DB, u.role);
     if (!REPORT_PAGES.some((p) => pages.includes(p))) throw forbidden("Menu ini tidak diizinkan untuk peran Anda");
   }
+}
+filmRoutes.post("/day", async (c) => {
+  await reportAllowed(c);
+  const b = await readJson(c);
+  const db = c.env.DB;
+  const cal = calendarOf(await loadSettings(db));
+  const day = b.day == null ? localDay(now(), cal) : reqStr(b, "day", 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
+  const start = Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
+  const codes = await filmSkus(db);
+  c.header("Cache-Control", "private, no-store");
+  if (!codes.length) return c.json({ day, entries: [], groups: FILM_GROUPS });
+  const rows = (await db.prepare(
+    `SELECT l.at, l.lot_code, l.type, l.qty, l.ref, l.note, l.by_user, o.customer_name FROM stock_ledger l LEFT JOIN orders o ON o.order_no = l.ref
+     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type <> 'Cycle Count' AND l.type <> 'Opname' AND l.sku_code IN (${codes.map(() => "?").join(",")}) ORDER BY l.id`
+  ).bind(start, start + 864e5, ...codes).all()).results;
+  return c.json({ day, groups: FILM_GROUPS, entries: rows.map((r) => ({ at: r.at, lot: r.lot_code, type: r.type, m: round35(-Number(r.qty)), ref: r.ref, customer: r.customer_name ?? null, note: r.note, by: r.by_user })) });
+});
+filmRoutes.post("/report", async (c) => {
+  await reportAllowed(c);
   const db = c.env.DB;
   const codes = await filmSkus(db);
   if (!codes.length) return c.json({ batches: [], rolls: [], groups: FILM_GROUPS });
@@ -33502,9 +33524,9 @@ async function withOrder(c, id, fn) {
 }
 var paidOf = async (db, orderId) => (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
 async function release2(db, orderId) {
-  const o = await db.prepare("SELECT status, total, file_ref, file_key FROM orders WHERE id = ?").bind(orderId).first();
+  const o = await db.prepare("SELECT status, total, file_ref, file_key, source FROM orders WHERE id = ?").bind(orderId).first();
   if (!["cek", "bayar"].includes(o.status) || await paidOf(db, orderId) < o.total) return false;
-  if (!o.file_ref && !o.file_key) return false;
+  if (o.source === "Moka" && !o.file_ref && !o.file_key) return false;
   await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
   return true;
 }
@@ -33521,7 +33543,7 @@ orderRoutes.post("/", async (c) => {
   const type = oneOf(b, "type", ["retail", "maklon"]);
   const service = oneOf(b, "service", ["dtfr", "dtfm", "sub"]);
   const source = u.role === "store" ? "Toko" : oneOf(b, "source", ["WhatsApp", "Datang langsung", "Toko"]);
-  const fileRef = reqStr(b, "file_ref", 300);
+  const fileRef = optStr(b, "file_ref", 300) ?? "";
   const fileKey = optStr(b, "file_key", 200);
   const deadline = optStr(b, "deadline", 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
@@ -34582,7 +34604,10 @@ stateRoutes.get("/", async (c) => {
     const cal = calendarOf(raw2);
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4);
   }
-  if (has("produksi", "stok", "dashboard")) out.supply = await supplyState(db);
+  if (has("produksi", "stok", "dashboard")) {
+    const cal = calendarOf(raw2);
+    out.supply = await supplyState(db, Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4);
+  }
   if (has("loss", "dashboard", "laporan")) {
     out.loss = (await db.prepare(`SELECT id AS "logId", order_no AS id, type, reason, value, counted AS count, at FROM logs WHERE type <> 'Geser Slot' ORDER BY id DESC LIMIT 300`).all()).results;
   }

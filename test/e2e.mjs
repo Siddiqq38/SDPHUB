@@ -782,6 +782,15 @@ async function main() {
     st = await state(master);
     check('kalibrasi: 1000 ml untuk 99,45 m PET film = 10,06 ml/m', slotOf(st, WH).last?.lot === 'INKW2-01' && slotOf(st, WH).last.meters === 99.45 && slotOf(st, WH).last.perM === 10.06, slotOf(st, WH).last);
     await call(C.GDG, 'PUT', '/api/stock/sku/' + WH, { min: 0, per_m: null });
+    r = await call(C.SPV, 'POST', '/api/film/day', {});
+    check('rincian PET film hari ini: per potongan dengan jenis dan keterangan', r.status === 200 && r.data.entries.some((e) => e.lot === 'PETINK-01' && e.type === 'Test PET film baru' && e.m === 0.45) && r.data.entries.some((e) => e.type === 'Reject' && e.m === 10) && r.data.groups.internal.includes('Cek nozzle'), r.data.entries?.slice(-3));
+    check('rincian harian: tanggal salah ditolak', (await call(C.SPV, 'POST', '/api/film/day', { day: '2026-13-40' })).status === 400);
+    check('Store Head tidak membuka rincian PET film', (await call(C.STH, 'POST', '/api/film/day', {})).status === 403);
+    check('slot tinta: terpakai hari ini tercatat', slotOf(await state(master), WH).today >= 1000);
+    r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1, file_ref: undefined }));
+    check('input order tanpa berkas diterima', r.status === 201, r);
+    await pay(C.FAT, r.data.id, r.data.total);
+    check('order tanpa berkas langsung antrian setelah lunas', (await get(r.data.id)).status === 'antrian', await get(r.data.id));
   }
 
   console.log('# Kelola Data (khusus master)');
