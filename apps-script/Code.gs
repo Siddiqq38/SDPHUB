@@ -96,7 +96,7 @@ var SKU_SEED = [
 var PACK_SEED_ = { 'SDP-DTF-FLM-60': 100, 'SDP-DTF-INK-WH': 1000, 'SDP-DTF-INK-CY': 1000, 'SDP-DTF-INK-MG': 1000, 'SDP-DTF-INK-YL': 1000, 'SDP-DTF-INK-BK': 1000, 'SDP-SUB-INK-CY': 1000, 'SDP-SUB-INK-MG': 1000, 'SDP-SUB-INK-YL': 1000, 'SDP-SUB-INK-BK': 1000 };
 // SKU barang jadi (fg) dan jasa (svc): nama sama dengan item di Moka (outlet TIGALAPAN GRAFIKA). Bukan bahan baku, tidak dipotong sebagai bahan.
 var SKU_FG_SEED = [
-  ['SDP-DTF-MKL-CM', 'MAKLON DTF', 'dtf', 'meter', 'dtf', 'svc'],
+  ['SDP-DTF-MKL-CM', 'MAKLON DTF', 'dtf', 'cm', 'dtf', 'svc'],
   ['SDP-DTF-FG-LOGO', 'DTF LOGO', 'dtf', 'pcs', 'dtf', 'fg'],
   ['SDP-DTF-FG-A', 'DTF A', 'dtf', 'pcs', 'dtf', 'fg'],
   ['SDP-DTF-FG-B', 'DTF B', 'dtf', 'pcs', 'dtf', 'fg'],
@@ -2149,7 +2149,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 26, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 27, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2172,6 +2172,7 @@ function state_(ctx) {
   var packs = {};
   if (has('stok', 'dashboard', 'cycle')) db.all('lots').forEach(function (l) { if (l.status === 'tersedia') onRack[l.sku_code] = (onRack[l.sku_code] || 0) + l.qty_left; if (l.status !== 'habis') packs[l.sku_code] = (packs[l.sku_code] || 0) + 1; });
   if (has('stok', 'dashboard', 'cycle')) out.skus = db.all('skus').map(function (k) { return { code: k.code, name: k.name, svc: k.svc, unit: k.unit, stock: round3_(onRack[k.code] || 0), min: k.min_stock || 0, machine: k.machine, kind: k.kind || 'rm', reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: packs[k.code] || 0, pack: k.pack_qty == null ? null : k.pack_qty, perM: k.use_per_m == null ? null : k.use_per_m }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
+  if (has('stok')) out.sold = soldOf_(db.all('orders'), db.all('skus'), out.today, function (ms) { return localDay_(ms, cal); });
   if (has('stok', 'cycle')) {
     var lots = db.all('lots'), emptied = lots.filter(function (l) { return l.status === 'habis'; }).slice(-100);
     out.lots = lots.filter(function (l) { return l.status !== 'habis' || emptied.indexOf(l) >= 0; }).map(function (l) {
@@ -2722,6 +2723,28 @@ function mokaRelease_(db) {
   db.filter('orders', function (o) { return o.source === 'Moka' && o.status === 'bayar'; }).forEach(function (o) { if (release_(db, o)) n++; });
   return n;
 }
+// Terjual SKU jasa (tanpa stok) dari order: hari ini dan bulan berjalan (WITA), dalam satuan SKU. Sama dengan src/lib/sold.ts.
+// MAKLON DTF dijual Moka per meter, di SDPHUB ditampilkan dalam cm (1 m = 100 cm). Order ditolak tidak dihitung.
+var SOLD_SVC_ = { 'SDP-DTF-MKL-CM': 'dtf', 'SDP-SUB-MKL-M': 'sub' };
+function soldOf_(orders, skus, today, dayOf) {
+  var out = {};
+  skus.forEach(function (k) {
+    var svc = SOLD_SVC_[k.code];
+    if (!svc) return;
+    var f = k.unit === 'cm' ? 100 : 1, s = { today: 0, month: 0, todayN: 0, monthN: 0 };
+    orders.forEach(function (o) {
+      if (o.service !== svc || o.type !== 'maklon' || o.status === 'ditolak') return;
+      var d = dayOf(o.created_at);
+      if (d.slice(0, 7) !== today.slice(0, 7)) return;
+      var q = (Number(o.meter) || 0) * f;
+      s.month += q; s.monthN++;
+      if (d === today) { s.today += q; s.todayN++; }
+    });
+    s.today = Math.round(s.today * 1000) / 1000; s.month = Math.round(s.month * 1000) / 1000;
+    out[k.code] = s;
+  });
+  return out;
+}
 // Lepas tautan nota Moka dari pembayaran yang dihapus (sama dengan ON DELETE SET NULL di Postgres).
 function mokaUnlink_(db) {
   var ids = {};
@@ -2767,7 +2790,7 @@ function setup() {
   // Titik pengajuan awal tinta dan powder DTF (botol / pack). Nilai yang sudah diatur tidak ditimpa.
   db.all('skus').forEach(function (k) { if (k.reorder_pcs == null && REORDER_SEED_[k.code] != null) db.update('skus', k, { reorder_pcs: REORDER_SEED_[k.code] }); });
   SKU_FG_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4], kind: k[5] }); });
-  db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit === 'cm') db.update('skus', k, { unit: 'meter' }); }); // Moka menjual MAKLON DTF per meter
+  db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit !== 'cm') db.update('skus', k, { unit: 'cm' }); }); // Moka menjual per meter, SDPHUB mencatat dalam cm (1 m = 100 cm)
   db.all('skus').forEach(function (k) { if (k.pack_qty == null && PACK_SEED_[k.code]) db.update('skus', k, { pack_qty: PACK_SEED_[k.code] }); });
   if (db.find('skus', function (x) { return x.code === CC_SEED.sku_code; }) && !db.find('cc_baselines', function (x) { return x.sku_code === CC_SEED.sku_code; })) db.insert('cc_baselines', Object.assign({ updated_at: Date.now() }, CC_SEED));
   if (!db.all('bins').length) BIN_SEED.forEach(function (c) { db.insert('bins', { code: c, note: 'Rak A1', created_at: Date.now() }); });

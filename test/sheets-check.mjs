@@ -17,7 +17,7 @@ import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHEC
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql', '0018_supply_loads.sql', '0019_gr_pack.sql', '0020_curing_lepas_mesin.sql', '0021_moka_maklon_meter.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql', '0018_supply_loads.sql', '0019_gr_pack.sql', '0020_curing_lepas_mesin.sql', '0021_moka_maklon_meter.sql', '0022_maklon_dtf_cm.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
 for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
@@ -79,6 +79,19 @@ console.log('  ok   aturan Code.gs sama dengan server');
     assert.deepEqual([a.status, a.meter, a.film_m, a.files, a.file_ref, JSON.parse(a.items)[0].qty], ['antrian', 4, 4, 1, 'MK38 AHMAD ASSIDIK DC', 4]);
     assert.equal(b.meter, 0.01); // sudah dicetak: tidak diubah
     console.log('  ok   setup() memperbaiki order Moka lama (meter, nama file, antrian)');
+  }
+  {
+    const { soldOf } = await import('../src/lib/sold.ts');
+    const orders = [{ service: 'dtf', type: 'maklon', meter: 4, status: 'antrian', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'dtf', type: 'maklon', meter: 1, status: 'selesai', created_at: Date.parse('2026-12-02T02:00:00Z') },
+      { service: 'dtf', type: 'maklon', meter: 9, status: 'ditolak', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'sub', type: 'maklon', meter: 2.5, status: 'bayar', created_at: Date.parse('2026-12-10T02:00:00Z') },
+      { service: 'dtf', type: 'retail', meter: 3, status: 'bayar', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'dtf', type: 'maklon', meter: 7, status: 'selesai', created_at: Date.parse('2026-11-30T02:00:00Z') }];
+    const skus = [{ code: 'SDP-DTF-MKL-CM', unit: 'cm' }, { code: 'SDP-SUB-MKL-M', unit: 'meter' }, { code: 'SDP-DTF-FLM-60', unit: 'meter' }];
+    const day = (ms) => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);
+    const want = soldOf(orders, skus, '2026-12-10', day);
+    assert.deepEqual(plain(g.soldOf_(orders, skus, '2026-12-10', day)), want);
+    assert.deepEqual(want['SDP-DTF-MKL-CM'], { today: 400, month: 500, todayN: 1, monthN: 2 });
+    assert.deepEqual(want['SDP-SUB-MKL-M'], { today: 2.5, month: 2.5, todayN: 1, monthN: 1 });
+    console.log('  ok   terjual SKU jasa Code.gs sama dengan server (MAKLON DTF dalam cm)');
   }
 }
 {
