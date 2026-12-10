@@ -645,8 +645,13 @@ async function main() {
     check('kirim ulang kegiatan tidak memotong dua kali', (await film(C.SPV, 'activity', { request_key: qcKey, kind: 'qc', cm: 12 })).data.duplicate === true);
     check('reject tanpa alasan ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5 })).status === 400);
     check('reject tanpa cm ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', note: 'x' })).status === 400);
+    {
+      const doneNo = (await get(A))?.id; // order A sudah selesai: cetak ulang reject 1 cm
+      r = await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 1, note: 'Cetak ulang reject (permintaan customer)', order_no: doneNo });
+      check('cetak ulang order yang sudah dicetak dicatat sebagai reject dengan customer order', doneNo && r.status === 201 && r.data.type === 'Reject' && (await state(C.SPV)).ledger.some((l) => l.ref === doneNo && l.type === 'Reject' && /Cetak ulang reject .* · Customer: /.test(l.note)), r);
+    }
     check('reject tanpa customer atau order ditolak', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh' })).status === 400);
-    check('reject 5 cm', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh', customer: 'Halo Sablon' })).data.left === 99.18);
+    check('reject 5 cm', (await film(C.SPV, 'activity', { request_key: key(), kind: 'reject', cm: 5, note: 'Tinta meleleh', customer: 'Halo Sablon' })).data.left === 99.17);
     {
       const sp = await state(C.SPV);
       check('reject tercatat dengan penyebab dan customer di kartu stok dan Log QC', sp.ledger.some((l) => l.type === 'Reject' && l.note === 'Tinta meleleh · Customer: Halo Sablon') && sp.loss.some((l) => l.type === 'Reject' && /Tinta meleleh · Customer: Halo Sablon/.test(l.reason)), sp.loss?.slice(0, 2));
@@ -657,7 +662,7 @@ async function main() {
     check('kegiatan hari ini tercatat', st.film.today['Cek nozzle']?.n === 1 && st.film.today['Cek nozzle'].m === 0.2, st.film.today);
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle' });
     check('cek nozzle kedua di hari yang sama butuh konfirmasi', r.status === 409 && /sudah dicatat/.test(r.data.error), r);
-    check('cek nozzle lagi setelah konfirmasi', (await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle', again: true })).data.left === 98.97);
+    check('cek nozzle lagi setelah konfirmasi', (await film(C.SPV, 'activity', { request_key: key(), kind: 'nozzle', again: true })).data.left === 98.96);
     const pr = st.film.rolls.find((x) => x.lot === 'PET1-01');
     check('state: daftar roll PET film bernomor dengan status', pr?.state === 'terpasang' && pr.no === '01' && pr.inBatch === 1 && st.film.rolls.some((x) => x.lot === 'FLM001-01' && x.state === 'sebagian') && st.film.usedToday > 0, st.film.rolls);
 
@@ -671,7 +676,7 @@ async function main() {
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'testprint', cm: 10, result: 'yield' });
     check('test print yield wajib memilih order', r.status === 400, r);
     r = await film(C.SPV, 'activity', { request_key: key(), kind: 'testprint', cm: 10, result: 'yield', order_no: noF });
-    check('test print cetak menjadi yield order', r.status === 201 && r.data.type === 'Produksi' && r.data.left === 98.87, r);
+    check('test print cetak menjadi yield order', r.status === 201 && r.data.type === 'Produksi' && r.data.left === 98.86, r);
     const busyDtf = (await state(master)).orders.filter((o) => o.stage === 'dtf' && ['produksi', 'curing'].includes(o.status));
     for (const o of busyDtf) await post(C.SPV, o.dbId, 'finish', { materials: [{ lot: 'FLM001-01', produksi: o.reworkM ?? o.meter }] });
     const lastQc = (await state(C.SPV)).qcReports.filter((x) => x.machine === 'dtf').at(-1);
@@ -697,7 +702,7 @@ async function main() {
     const b = r.data.batches.find((x) => x.batch === 'PET1'), roll = r.data.rolls.find((x) => x.lot === 'PET1-01');
     check('laporan per batch: yield = area desain (2 m, reject QC sudah dicetak ulang)', b && b.yield === 2 && b.rolls === 1 && b.initial === 100 && b.left === 0, b);
     check('laporan: internal usage = film baru + nozzle + QC + margin cetak + margin akhir', b.internal === round(0.45 + 0.4 + 0.12 + 0.1 + 0.04 + 0.45) && b.types['Margin akhir roll'] === 0.45 && b.types['Margin cetak'] === 0.14, b);
-    check('laporan: reject = reject harian + reject QC', b.reject === round(0.06 + 0.5) && roll.place === 'Habis', b);
+    check('laporan: reject = reject harian + reject QC', b.reject === round(0.01 + 0.06 + 0.5) && roll.place === 'Habis', b);
     check('laporan seimbang: GR = terpakai + sisa', round(b.yield + b.internal + b.reject + b.selisih + b.left) === 100 && b.used === 100, b);
     check('potongan harian bisa diubah di Pengaturan', (await call(master, 'PUT', '/api/admin/settings', { filmNozzleCm: 25 })).status === 200 && (await state(C.SPV)).film.defaults.nozzle === 25);
     check('potongan negatif ditolak', (await call(master, 'PUT', '/api/admin/settings', { filmEndCm: -1 })).status === 400);
@@ -794,8 +799,9 @@ async function main() {
   const stockOf = async () => (await state(master)).skus.find((s) => s.code === 'SDP-DTF-FLM-60').stock;
   const before = await stockOf();
   check('master menghapus order selesai', (await call(master, 'DELETE', '/api/manage/orders/' + A)).status === 200 && !(await get(A)));
-  check('pemakaian bahan order terhapus dikembalikan ke stok', Math.abs((await stockOf()) - before - 10.5) < 1e-6, [before, await stockOf()]);
-  check('master menghapus roll', (await call(master, 'DELETE', '/api/manage/lots/FLM001-01')).status === 200 && (await stockOf()) === 0);
+  // 10,5 m pemakaian order + 0,01 m cetak ulang reject order A di roll PET1-01
+  check('pemakaian bahan order terhapus dikembalikan ke stok', Math.abs((await stockOf()) - before - 10.51) < 1e-6, [before, await stockOf()]);
+  check('master menghapus roll', (await call(master, 'DELETE', '/api/manage/lots/FLM001-01')).status === 200 && (await call(master, 'DELETE', '/api/manage/lots/PET1-01')).status === 200 && (await stockOf()) === 0);
   let st2 = await state(master);
   check('master menghapus log', (await call(master, 'DELETE', '/api/manage/logs/' + st2.loss[0].logId)).status === 200);
   check('master menghapus laporan QC', (await call(master, 'DELETE', '/api/manage/qc/' + st2.qcReports[0].id)).status === 200);
