@@ -223,6 +223,35 @@ async function main() {
   check('opname hanya SPV', (await call(C.OPR, 'POST', '/api/stock/adjust', { lot: 'RCVKN001-01', qty: 98, note: 'x' })).status === 403);
   check('SPV opname', (await call(C.SPV, 'POST', '/api/stock/adjust', { lot: 'RCVKN001-01', qty: 98.5, note: 'hitung ulang' })).status === 200 && (await skuStock('KIM001')) === 98.5);
   check('tandai habis', (await call(C.OPR, 'POST', '/api/stock/empty', { lot: 'FLM001-02' })).status === 200 && (await skuStock()) === 100);
+
+  // GR: isi per kemasan dari Master SKU, No GR otomatis, Keterangan, koreksi isi GR.
+  const INK = 'SDP-DTF-INK-WH';
+  check('isi standar tinta 1000 ml per botol', (await state(master)).skus.find((k) => k.code === INK).pack === 1000);
+  check('isi per kemasan bisa diubah di Master SKU', (await call(C.SPV, 'PUT', '/api/stock/sku/KIM001', { min: 20, pack: 50 })).status === 200 && (await state(master)).skus.find((k) => k.code === 'KIM001').pack === 50);
+  check('isi per kemasan bisa dikosongkan', (await call(C.SPV, 'PUT', '/api/stock/sku/KIM001', { min: 20, pack: null })).status === 200 && !(await state(master)).skus.find((k) => k.code === 'KIM001').pack);
+  check('isi per kemasan negatif ditolak', (await call(C.SPV, 'PUT', '/api/stock/sku/KIM001', { min: 20, pack: -1 })).status === 400);
+  r = await call(C.CS, 'POST', '/api/stock/gr', { request_key: key(), sku: INK, rolls: 2, qty: 2000, supplier: 'PT Tinta', doc_no: 'SJ 0123 · diterima Andi' });
+  const grNo = r.data?.batch;
+  check('No GR otomatis GRRM + tanggal + urutan', r.status === 201 && /^GRRM\d{6}-01$/.test(grNo) && r.data.lots.join() === grNo + '-01,' + grNo + '-02', r);
+  r = await call(C.CS, 'POST', '/api/stock/gr', { request_key: key(), sku: INK, rolls: 1, qty: 1000, supplier: 'PT Tinta', batch: '' });
+  check('No GR otomatis berikutnya urut', r.status === 201 && r.data.batch === grNo.slice(0, -2) + '02', r);
+  let grSt = await state(master);
+  const grLine = grSt.ledger.find((l) => l.lot === grNo + '-01' && l.type === 'GR');
+  check('kartu stok GR: ref No GR, keterangan tercatat', grLine && grLine.ref === grNo && grLine.note.includes('SJ 0123 · diterima Andi'), grLine);
+  check('Operator tidak mengoreksi GR milik orang lain', (await call(C.OPR, 'POST', '/api/stock/fix', { lots: [grNo + '-01'], qty: 1000, note: 'salah ketik' })).status === 403);
+  check('koreksi tanpa alasan ditolak', (await call(C.CS, 'POST', '/api/stock/fix', { lots: [grNo + '-01'], qty: 1000 })).status === 400);
+  check('penerima mengoreksi GR miliknya', (await call(C.CS, 'POST', '/api/stock/fix', { lots: [grNo + '-01'], qty: 1000, note: 'salah ketik' })).status === 200);
+  r = await call(C.GDG, 'POST', '/api/stock/fix', { lots: [grNo + '-01', grNo + '-02'], qty: 1000, note: 'salah ketik' });
+  check('koreksi semua-atau-tidak: satu sudah benar, semua ditolak', r.status === 409, r);
+  r = await call(C.GDG, 'POST', '/api/stock/fix', { lots: [grNo + '-02'], qty: 1000, note: 'salah ketik, seharusnya 1000 ml' });
+  grSt = await state(master);
+  const fixed = grSt.lots.find((l) => l.lot === grNo + '-02'), fixLine = grSt.ledger.find((l) => l.lot === grNo + '-02' && l.type === 'Koreksi GR');
+  check('Gudang koreksi isi 2000 ke 1000 ml', r.status === 200 && r.data.fixed === 1 && fixed.initial === 1000 && fixed.left === 1000, { r, fixed });
+  check('koreksi tercatat di kartu stok', fixLine && fixLine.qty === -1000 && fixLine.ref === grNo && fixLine.note.includes('2000 ke 1000'), fixLine);
+  await call(C.GDG, 'POST', '/api/stock/putaway', { lot: grNo + '-02', bin: 'A1-01' });
+  await call(C.OPR, 'POST', '/api/stock/use', { request_key: key(), lot: grNo + '-02', produksi: 900 });
+  check('koreksi di bawah yang sudah terpakai ditolak', (await call(C.SPV, 'POST', '/api/stock/fix', { lots: [grNo + '-02'], qty: 500, note: 'x' })).status === 409);
+  check('koreksi setelah terpakai menggeser sisa', (await call(C.SPV, 'POST', '/api/stock/fix', { lots: [grNo + '-02'], qty: 950, note: 'ditimbang' })).status === 200 && (await state(master)).lots.find((l) => l.lot === grNo + '-02').left === 50 && (await skuStock(INK)) === 50);
   const kain = (await state(C.OPR)).ledger.filter((l) => l.lot === 'RCVKN001-01').map((l) => l.type).reverse().join();
   check('kartu stok lengkap per roll', kain === 'GR,Put away,Produksi,Test print,Opname', kain);
   check('operator memulai cetak', (await post(C.OPR, B === 0 ? B : A, 'start')).status === 200);
@@ -306,7 +335,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 21);
+  check('versi server dikirim', (await state(C.CS)).api === 22);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
