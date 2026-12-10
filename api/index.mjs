@@ -34527,6 +34527,33 @@ dailyRoutes.post("/submit", async (c) => {
   return c.json({ ok: true }, 201);
 });
 
+// src/lib/sold.ts
+var SOLD_SVC = { "SDP-DTF-MKL-CM": "dtf", "SDP-SUB-MKL-M": "sub" };
+function soldOf(orders, skus, today2, dayOf2) {
+  const out = {};
+  for (const k of skus) {
+    const svc = SOLD_SVC[k.code];
+    if (!svc) continue;
+    const f = k.unit === "cm" ? 100 : 1, s = { today: 0, month: 0, todayN: 0, monthN: 0 };
+    for (const o of orders) {
+      if (o.service !== svc || o.type !== "maklon" || o.status === "ditolak") continue;
+      const d = dayOf2(o.created_at);
+      if (d.slice(0, 7) !== today2.slice(0, 7)) continue;
+      const q = (Number(o.meter) || 0) * f;
+      s.month += q;
+      s.monthN++;
+      if (d === today2) {
+        s.today += q;
+        s.todayN++;
+      }
+    }
+    s.today = Math.round(s.today * 1e3) / 1e3;
+    s.month = Math.round(s.month * 1e3) / 1e3;
+    out[k.code] = s;
+  }
+  return out;
+}
+
 // src/routes/state.ts
 var stateRoutes = new Hono3();
 stateRoutes.use("*", authn);
@@ -34539,7 +34566,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 26,
+    api: 27,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34625,6 +34652,11 @@ stateRoutes.get("/", async (c) => {
   if (has("input", "pelanggan")) out.customerCount = (await db.prepare("SELECT COUNT(*) n FROM customers").first()).n;
   if (has("stok", "dashboard", "cycle")) {
     out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind, reorder_pcs AS reorder, (SELECT COUNT(*) FROM lots l WHERE l.sku_code = skus.code AND l.status <> 'habis')::int AS packs, pack_qty AS pack, use_per_m AS "perM" FROM skus ORDER BY code`).all()).results;
+  }
+  if (has("stok")) {
+    const cal = calendarOf(raw2);
+    const recent = (await db.prepare("SELECT service, type, meter, status, created_at FROM orders WHERE created_at >= ?").bind(now() - 32 * 864e5).all()).results;
+    out.sold = soldOf(recent, out.skus, out.today, (ms) => localDay(Number(ms), cal));
   }
   if (has("stok", "cycle")) {
     out.lots = (await db.prepare(

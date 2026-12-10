@@ -185,7 +185,11 @@ async function main() {
   {
     const sk = (await state(master)).skus;
     const mk = sk.find((k) => k.code === 'SDP-DTF-MKL-CM'), fa = sk.find((k) => k.code === 'SDP-DTF-FG-A'), pr = sk.find((k) => k.code === 'SDP-SUB-FG-PRS');
-    check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'meter' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
+    check('SKU barang jadi dan jasa Moka tersedia', mk?.kind === 'svc' && mk.unit === 'cm' && mk.name === 'MAKLON DTF' && fa?.kind === 'fg' && fa.unit === 'pcs' && pr?.kind === 'fg' && sk.filter((k) => k.kind === 'rm').length >= 14, sk.filter((k) => k.kind !== 'rm'));
+    {
+      const sold = (await state(master)).sold?.['SDP-DTF-MKL-CM'];
+      check('terjual MAKLON DTF dalam cm (1 m = 100 cm), hari ini = bulan ini', sold && sold.today >= 100 && sold.today === sold.month && sold.todayN >= 1 && Number.isInteger(Math.round(sold.today)), sold);
+    }
     check('tambah SKU barang jadi satuan cm', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-FG', name: 'DTF UJI', kind: 'fg', machine: 'dtf', unit: 'cm', min: 0 })).status === 201);
     check('jenis SKU bisa diubah di Master SKU', (await call(master, 'PUT', '/api/stock/sku/SDP-UJI-FG', { min: 5, kind: 'svc' })).status === 200 && (await state(master)).skus.find((k) => k.code === 'SDP-UJI-FG').kind === 'svc');
     check('jenis SKU tidak dikenal ditolak', (await call(master, 'POST', '/api/stock/sku', { code: 'SDP-UJI-X', name: 'X', kind: 'lain', machine: 'dtf', unit: 'pcs', min: 0 })).status === 400);
@@ -350,7 +354,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 26);
+  check('versi server dikirim', (await state(C.CS)).api === 27);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
