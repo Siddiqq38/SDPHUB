@@ -8,6 +8,7 @@ import {
 import { evaluate } from './capacity.ts';
 import { consumeForOrder, materialData, reclassify } from './inventory.ts';
 import { cmOf, consumeLoaded } from './film.ts';
+import { consumeLoadedPaper, followMachine } from './supply.ts';
 import { candidates } from '../lib/materials.ts';
 import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, printMeter, totalOf, type Item } from '../domain.ts';
 
@@ -277,8 +278,11 @@ orderRoutes.post('/:id/finish', async (c) => {
     }
     // DTF tanpa daftar roll: potong otomatis dari roll PET film yang terpasang (yield = area desain, margin cetak = sisanya).
     const manual = Array.isArray(b.materials) && b.materials.length > 0;
-    const auto = o.stage === 'dtf' && !manual ? await consumeLoaded(db, o, c.get('user').code) : null;
+    // Printer sublim tanpa daftar roll: potong kertas sublim dari roll terpasang sepanjang meter order.
+    const auto = manual ? null : o.stage === 'dtf' ? await consumeLoaded(db, o, c.get('user').code) : o.stage === 'subp' ? await consumeLoadedPaper(db, o, c.get('user').code) : null;
     const rolls = auto ? 1 : await consumeForOrder(db, o, b.materials, c.get('user').code);
+    // Press: kertas pelindung terpasang berkurang per meter press (baseline di Master SKU).
+    if (o.stage === 'cal') await followMachine(db, 'cal', meter, o.order_no, c.get('user').code);
     const u = c.get('user');
     if (result !== 'fg') {
       const label = result === 'total' ? 'Reject total' : 'Reject sebagian';

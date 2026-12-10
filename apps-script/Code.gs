@@ -714,7 +714,7 @@ function consume_(ctx, lot, parts, ref, note, key) {
   var meters = round3_(parts.filter(function (p) { return p.label !== NO_INK_; }).reduce(function (a, p) { return a + p.qty; }, 0));
   if (meters > 0) {
     var fk = db.find('skus', function (x) { return x.code === lot.sku_code; });
-    if (fk && candidates_([fk], 'dtf', null).length) followFilm_(ctx, meters, ref);
+    ['dtf', 'subp'].forEach(function (m) { if (fk && candidates_([fk], m, null).length) followMachine_(ctx, m, meters, ref); });
   }
   return left;
 }
@@ -997,11 +997,17 @@ function reorder_(b) {
   return b.reorder;
 }
 var AUTO_USE_ = 'Pakai per m film', NO_INK_ = 'Margin akhir roll';
-var PER_M_HINT_ = { 'SDP-DTF-INK-WH': 12, 'SDP-DTF-INK-CY': 3, 'SDP-DTF-INK-MG': 3, 'SDP-DTF-INK-YL': 3, 'SDP-DTF-INK-BK': 2.5, 'SDP-DTF-PWD-01': 35 };
+// Pemakaian otomatis per mesin: DTF per m PET film, printer sublim per m kertas, press per m order.
+var AUTO_USE_BY_ = { dtf: AUTO_USE_, subp: 'Pakai per m kertas', cal: 'Pakai per m press' }, MEDIA_ = { dtf: 'PET film', subp: 'kertas sublim', cal: 'press' };
+var PER_M_HINT_ = { 'SDP-DTF-INK-WH': 12, 'SDP-DTF-INK-CY': 3, 'SDP-DTF-INK-MG': 3, 'SDP-DTF-INK-YL': 3, 'SDP-DTF-INK-BK': 2.5, 'SDP-DTF-PWD-01': 35,
+  'SDP-SUB-INK-CY': 4, 'SDP-SUB-INK-MG': 4, 'SDP-SUB-INK-YL': 4, 'SDP-SUB-INK-BK': 4, 'SDP-SUB-TSU-01': 1 };
 function actualPerM_(initial, meters) { return meters > 0 ? Math.round((initial / meters) * 100) / 100 : null; }
-// PET film terpotong sekian meter: tinta / powder DTF terpasang yang punya baseline ikut dipotong (sampai 0, botol tidak ditutup otomatis).
-function followFilm_(ctx, meters, ref) {
-  var db = ctx.db, skus = supplySkus_(db).filter(function (k) { return k.machine === 'dtf' && Number(k.use_per_m) > 0; });
+// Bahan utama mesin (PET film DTF, kertas sublim): dipotong per meter order, bukan per baseline.
+function mainCodes_(db, machine) { return candidates_(db.all('skus'), machine, null); }
+// Media mesin terpotong sekian meter: tinta / powder / kertas pelindung terpasang di mesin itu yang punya baseline ikut dipotong (sampai 0, kemasan tidak ditutup otomatis).
+function followMachine_(ctx, machine, meters, ref) {
+  var db = ctx.db, main = mainCodes_(db, machine);
+  var skus = supplySkus_(db).filter(function (k) { return k.machine === machine && Number(k.use_per_m) > 0 && main.indexOf(k.code) < 0; });
   if (!skus.length) return;
   var loaded = loadedSupplies_(db, true);
   skus.forEach(function (k) {
@@ -1009,16 +1015,29 @@ function followFilm_(ctx, meters, ref) {
     if (!L) return;
     var rate = Number(k.use_per_m), want = round3_(meters * rate), take = round3_(Math.min(want, L.lot.qty_left || 0));
     if (take <= 0) return;
-    db.insert('stock_ledger', { sku_code: k.code, lot_code: L.lot.lot_code, type: AUTO_USE_, qty: -take, ref: ref, note: meters + ' m PET film x ' + rate + ' ' + k.unit + '/m' + (take < want ? ', estimasi habis (kurang ' + round3_(want - take) + ' ' + k.unit + ')' : ''), by_user: ctx.user.code, at: Date.now(), request_key: null });
+    db.insert('stock_ledger', { sku_code: k.code, lot_code: L.lot.lot_code, type: AUTO_USE_BY_[machine], qty: -take, ref: ref, note: meters + ' m ' + MEDIA_[machine] + ' x ' + rate + ' ' + k.unit + '/m' + (take < want ? ', estimasi habis (kurang ' + round3_(want - take) + ' ' + k.unit + ')' : ''), by_user: ctx.user.code, at: Date.now(), request_key: null });
     db.update('lots', L.lot, { qty_left: round3_((L.lot.qty_left || 0) - take) });
     recount_(db, k.code);
   });
 }
-function filmMeters_(db, from, to) {
-  var codes = candidates_(db.all('skus'), 'dtf', null), m = 0;
+function followFilm_(ctx, meters, ref) { followMachine_(ctx, 'dtf', meters, ref); }
+// Selesai print sublim tanpa isian roll: potong kertas sublim dari roll terpasang sepanjang meter order (cetak ulang: meter reject).
+function consumeLoadedPaper_(ctx, o) {
+  var db = ctx.db, main = mainCodes_(db, 'subp'), loaded = loadedSupplies_(db, true), L = null;
+  Object.keys(loaded).forEach(function (k) { if (!L && main.indexOf(k) >= 0) L = loaded[k]; });
+  if (!L) return null;
+  var meter = round3_(o.rework_m == null ? o.meter : o.rework_m);
+  if (meter > (L.lot.qty_left || 0) + 1e-9) throw err_(409, 'Sisa kertas terpasang ' + L.lot.lot_code + ' ' + (L.lot.qty_left || 0) + ' m, order ini butuh ' + meter + ' m. Isi pemakaian per roll (ganti roll di tengah order).');
+  var parts = [{ label: 'Produksi', qty: meter }];
+  consume_(ctx, L.lot, parts, o.order_no, null, null);
+  return { lot: L.lot.lot_code, parts: parts };
+}
+function mediaMeters_(db, machine, from, to) {
+  var codes = mainCodes_(db, machine), m = 0;
   db.filter('stock_ledger', function (l) { return l.qty < 0 && l.at >= from && l.at <= to && [NO_INK_, 'Habis', 'Opname', 'Cycle Count'].indexOf(l.type) < 0 && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { m -= l.qty; });
   return round3_(m);
 }
+function filmMeters_(db, from, to) { return mediaMeters_(db, 'dtf', from, to); }
 function supplySkus_(db) {
   return db.all('skus').filter(isSupply_).slice().sort(function (a, b) { return supplyRank_(a.code, a.unit, a.machine) - supplyRank_(b.code, b.unit, b.machine) || (a.code < b.code ? -1 : 1); });
 }
@@ -1038,16 +1057,17 @@ function supplyState_(db, dayStart) {
   var skus = supplySkus_(db);
   if (!skus.length) return { slots: [] };
   var loaded = loadedSupplies_(db, false), codes = skus.map(function (k) { return k.code; }), lasts = {};
-  // Kalibrasi: botol / pack terakhir yang habis di mesin DTF (dipasang utuh), isi awal dibagi meter PET film selama terpasang.
+  // Kalibrasi: botol / pack terakhir yang habis (dipasang utuh), isi awal dibagi meter media (PET film / kertas sublim) selama terpasang.
+  var mainSub = mainCodes_(db, 'subp');
   db.filter('supply_loads', function (x) { return x.result === 'habis' && x.unloaded_by !== 'sistem'; }).slice(-100).reverse().forEach(function (d) {
     var k = skus.filter(function (x) { return x.code === d.sku_code; })[0];
-    if (!k || k.machine !== 'dtf' || lasts[d.sku_code]) return;
+    if (!k || ['dtf', 'subp'].indexOf(k.machine) < 0 || lasts[d.sku_code] || mainSub.indexOf(k.code) >= 0) return;
     var lot = db.find('lots', function (x) { return x.lot_code === d.lot_code; });
     if (!lot) return;
     var before = 0;
     db.filter('stock_ledger', function (l) { return l.lot_code === d.lot_code && l.at < d.loaded_at && l.type !== 'GR' && l.type !== 'Koreksi GR'; }).forEach(function (l) { before += l.qty || 0; });
     if (Math.abs(before) > 1e-9) return;
-    var meters = filmMeters_(db, d.loaded_at, d.unloaded_at);
+    var meters = mediaMeters_(db, k.machine, d.loaded_at, d.unloaded_at);
     lasts[d.sku_code] = { lot: d.lot_code, initial: lot.qty_initial, meters: meters, perM: actualPerM_(lot.qty_initial, meters), at: d.unloaded_at };
   });
   var lots = db.filter('lots', function (l) { return l.status !== 'habis' && codes.indexOf(l.sku_code) >= 0; }).slice().sort(function (a, b) { return a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1); });
@@ -1058,6 +1078,7 @@ function supplyState_(db, dayStart) {
       var today = 0;
       db.filter('stock_ledger', function (l) { return l.sku_code === k.code && l.at >= (dayStart || 0) && l.qty < 0 && l.type !== 'Cycle Count' && l.type !== 'Opname'; }).forEach(function (l) { today -= l.qty; });
       return {
+        main: mainSub.indexOf(k.code) >= 0, media: MEDIA_[k.machine],
         perM: k.use_per_m == null ? null : k.use_per_m, last: lasts[k.code] || null, today: round3_(today),
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: mine.length,
         waiting: mine.filter(function (l) { return l.status === 'menunggu'; }).length,
@@ -1652,8 +1673,11 @@ function orderAction_(ctx, id, action, b) {
     }
     // DTF tanpa daftar roll: potong otomatis dari roll PET film yang terpasang (yield = area desain, margin cetak = sisanya).
     var manual = Array.isArray(b.materials) && b.materials.length > 0;
-    var auto = o.stage === 'dtf' && !manual ? consumeLoaded_(ctx, o) : null;
+    // Printer sublim tanpa daftar roll: potong kertas sublim dari roll terpasang sepanjang meter order.
+    var auto = manual ? null : o.stage === 'dtf' ? consumeLoaded_(ctx, o) : o.stage === 'subp' ? consumeLoadedPaper_(ctx, o) : null;
     var rolls = auto ? 1 : consumeForOrder_(ctx, o, b.materials);
+    // Press: kertas pelindung terpasang berkurang per meter press (baseline di Master SKU).
+    if (o.stage === 'cal') followMachine_(ctx, 'cal', meterNow, o.order_no);
     if (result !== 'fg') {
       var rlabel = result === 'total' ? 'Reject total' : 'Reject sebagian';
       reclassify_(ctx, o.order_no, 'Reject', rejectM, rlabel + ' saat selesai cetak: ' + why + ' · Customer: ' + o.customer_name);
@@ -1724,7 +1748,7 @@ function amount_(v, label) {
 function perM_(b) {
   if (b.per_m === undefined) return undefined;
   if (b.per_m === null || b.per_m === '') return null;
-  if (typeof b.per_m !== 'number' || !isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 10000 || Math.abs(round3_(b.per_m) - b.per_m) > 1e-9) throw err_(400, 'Pakai per m PET film diisi angka lebih dari 0, maksimal 3 angka desimal');
+  if (typeof b.per_m !== 'number' || !isFinite(b.per_m) || b.per_m <= 0 || b.per_m > 10000 || Math.abs(round3_(b.per_m) - b.per_m) > 1e-9) throw err_(400, 'Pakai per meter diisi angka lebih dari 0, maksimal 3 angka desimal');
   return b.per_m;
 }
 function pack_(b) {
@@ -2149,7 +2173,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 27, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 28, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
