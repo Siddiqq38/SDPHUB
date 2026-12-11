@@ -993,7 +993,7 @@ function reorderStatus_(packs, reorder) {
 function reorder_(b) {
   if (b.reorder === undefined) return undefined;
   if (b.reorder === null || b.reorder === '') return null;
-  if (typeof b.reorder !== 'number' || Math.floor(b.reorder) !== b.reorder || b.reorder < 0 || b.reorder > 1000) throw err_(400, 'Titik pengajuan diisi jumlah botol / pack 0 sampai 1000');
+  if (typeof b.reorder !== 'number' || Math.floor(b.reorder) !== b.reorder || b.reorder < 0 || b.reorder > 100000) throw err_(400, 'Titik pengajuan diisi bilangan bulat: botol / pack, atau meter untuk SKU roll (0 sampai 100000)');
   return b.reorder;
 }
 var AUTO_USE_ = 'Pakai per m film', NO_INK_ = 'Margin akhir roll';
@@ -2665,6 +2665,10 @@ function mokaSkuOf_(line, skus) {
   var hit = n ? list.filter(function (k) { return mokaNorm_(k.name) === n; })[0] : null;
   return hit ? hit.code : null;
 }
+// Satuan MAKLON DTF di Moka dikenali dari harga per qty: di bawah Rp2.000 berarti per cm (mis. Rp230/cm), selain itu per meter (Rp23.000/m).
+// Jadi satuan item di Moka boleh diganti meter <-> cm kapan saja tanpa mengubah SDPHUB.
+var MOKA_CM_PRICE_MAX_ = 2000;
+function mokaMaklonM_(qty, net) { return net > 0 && net / qty < MOKA_CM_PRICE_MAX_ ? qty / 100 : qty; }
 // Item order dari baris DTF nota Moka. MAKLON DTF: qty dalam meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas.
 function mokaItems_(lines, skus) {
   var items = [], maklon = false, unknown = 0;
@@ -2672,7 +2676,7 @@ function mokaItems_(lines, skus) {
     var qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = mokaBaseName_(i.name);
     if (qty <= 0) return;
     var sku = mokaSkuOf_(i, skus);
-    if (sku === MOKA_MAKLON_SKU_ || /MAKLON/.test(key)) { maklon = true; var m = round2_(qty); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MOKA_MAKLON_SKU_ }); return; }
+    if (sku === MOKA_MAKLON_SKU_ || /MAKLON/.test(key)) { maklon = true; var m = round2_(mokaMaklonM_(qty, net)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MOKA_MAKLON_SKU_ }); return; }
     var size = sku && MOKA_SIZE_SKU_[sku], d = size && RETAIL[size], meter = 0;
     if (d) { var best = Infinity; [[d.w, d.l], [d.l, d.w]].forEach(function (pp) { var per = Math.floor(CANVAS_CM / pp[0]); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * pp[1]); }); meter = best / 100; }
     else unknown++;

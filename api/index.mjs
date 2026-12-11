@@ -32656,7 +32656,7 @@ var perMOf = (b) => {
 var reorderOf = (b) => {
   if (b.reorder === void 0) return void 0;
   if (b.reorder === null || b.reorder === "") return null;
-  if (typeof b.reorder !== "number" || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1e3) throw bad("Titik pengajuan diisi jumlah botol / pack 0 sampai 1000");
+  if (typeof b.reorder !== "number" || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1e5) throw bad("Titik pengajuan diisi bilangan bulat: botol / pack, atau meter untuk SKU roll (0 sampai 100000)");
   return b.reorder;
 };
 async function recount(db, sku) {
@@ -33641,6 +33641,8 @@ function mokaSkuOf(line, skus = DEFAULT_SKUS) {
   const n = baseName(line.name);
   return n && skus.find((k) => norm(k.name) === n)?.code || null;
 }
+var CM_PRICE_MAX = 2e3;
+var maklonMeters = (qty, net) => net > 0 && net / qty < CM_PRICE_MAX ? qty / 100 : qty;
 function mokaItems(lines, skus) {
   const items = [];
   let maklon = false, unknown = 0;
@@ -33650,7 +33652,7 @@ function mokaItems(lines, skus) {
     const sku = mokaSkuOf(i, skus);
     if (sku === MAKLON_SKU || /MAKLON/.test(key)) {
       maklon = true;
-      const m = r2(qty);
+      const m = r2(maklonMeters(qty, net));
       items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU });
       continue;
     }

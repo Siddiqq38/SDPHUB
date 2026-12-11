@@ -18,6 +18,7 @@ export function mokaReply(url, auth, form) {
         ...(round2 ? [
           { payment_no: 'INVUJI004', outlet_id: 1, created_at: at, customer_name: 'TK-0001 Toko', total_collected: 50000, payment_type: 'cash', is_refunded: false,
             checkouts: [line('DTF A (int)', 'STICKER', 3, 21000), line('DTF HURUF (int)', 'STICKER', 2, 14000), line('TINTA DTF BLACK', 'DTF RAW MATERIAL', 1, 15000, 'SDP-DTF-INK-BK')] },
+          { payment_no: 'INVUJI006', outlet_id: 1, created_at: at, customer_name: 'Walk in', total_collected: 34500, payment_type: 'cash', is_refunded: false, checkouts: [line('MAKLON DTF', 'DTF JASA', 150, 34500, 'SDP-DTF-MKL-CM')] }, // satuan Moka diganti cm (Rp230/cm)
           { payment_no: 'INVUJI005', outlet_id: 1, created_at: at, customer_name: 'Walk in', total_collected: 30000, payment_type: 'cash', is_refunded: false, checkouts: [line('DTF CUSTOM (int)', 'STICKER CUSTOM', 1, 30000)] },
         ] : []),
       ]

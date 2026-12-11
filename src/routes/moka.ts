@@ -59,6 +59,9 @@ export function mokaSkuOf(line: { name?: string; sku?: string }, skus: { code: s
   const n = baseName(line.name);
   return (n && skus.find((k) => norm(k.name) === n)?.code) || null;
 }
+/** Satuan MAKLON DTF di Moka dikenali dari harga per qty: di bawah Rp2.000 per cm (mis. Rp230/cm), selain itu per meter. Satuan di Moka boleh diganti kapan saja. */
+export const CM_PRICE_MAX = 2000;
+export const maklonMeters = (qty: number, net: number) => (net > 0 && net / qty < CM_PRICE_MAX ? qty / 100 : qty);
 type NoteLine = { name?: string; qty?: number; net?: number; refunded?: number; sku?: string };
 /** Item order dari baris DTF nota. MAKLON DTF: qty meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas. */
 export function mokaItems(lines: NoteLine[], skus?: { code: string; name: string }[]) {
@@ -68,7 +71,7 @@ export function mokaItems(lines: NoteLine[], skus?: { code: string; name: string
     const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = baseName(i.name);
     if (qty <= 0) continue;
     const sku = mokaSkuOf(i, skus);
-    if (sku === MAKLON_SKU || /MAKLON/.test(key)) { maklon = true; const m = r2(qty); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU }); continue; }
+    if (sku === MAKLON_SKU || /MAKLON/.test(key)) { maklon = true; const m = r2(maklonMeters(qty, net)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU }); continue; }
     const size = sku ? SIZE_SKU[sku] : undefined, d = size ? RETAIL[size] : undefined;
     let meter = 0;
     if (d) { let best = Infinity; for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) { const per = Math.floor(CANVAS_CM / a); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l); } meter = best / 100; }

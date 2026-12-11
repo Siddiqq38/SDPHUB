@@ -77,6 +77,10 @@ console.log('  ok   aturan Code.gs sama dengan server');
     assert.deepEqual(plain(g.mokaItems_(l2, skus)), want);
     assert.deepEqual(want.items.map((i) => [i.name, i.sku ?? null, i.meter > 0]), [['DTF A', 'SDP-DTF-FG-A', true], ['DTF Logo', 'SDP-DTF-FG-LOGO', true], ['DTF HURUF (INT)', 'SDP-DTF-FG-HRF', false], ['DTF CUSTOM (int)', null, false], ['DTF maklon per meter', 'SDP-DTF-MKL-CM', true]]);
     assert.equal(want.unknown, 2); assert.equal(want.type, 'maklon');
+    // Satuan MAKLON DTF di Moka diganti ke cm (Rp230/cm): qty 250 = 2,5 m; per meter (Rp23.000/m): qty 2 = 2 m.
+    for (const l of [[{ name: 'MAKLON DTF', qty: 250, net: 57500, sku: 'SDP-DTF-MKL-CM' }], [{ name: 'MAKLON DTF', qty: 2, net: 46000 }], [{ name: 'MAKLON DTF', qty: 150, net: 30000 }], [{ name: 'MAKLON DTF', qty: 3, net: 0 }]]) assert.deepEqual(plain(g.mokaItems_(l, skus)), mokaItems(l, skus));
+    assert.deepEqual(mokaItems([{ name: 'MAKLON DTF', qty: 250, net: 57500 }], skus).items[0], { name: 'DTF maklon per meter', qty: 2.5, unit: 'meter', price: 23000, meter: 2.5, sku: 'SDP-DTF-MKL-CM' });
+    assert.equal(mokaItems([{ name: 'MAKLON DTF', qty: 2, net: 46000 }], skus).items[0].meter, 2);
     console.log('  ok   item Moka ke SKU (kolom SKU, nama tanpa "(int)") Code.gs sama dengan server');
   }
   for (const p of [{ total_collected: 100, payment_type: 'cash' }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }] }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }, { amount_received: 40 }] }, { total_collected: 0 }, { total_collected: 100, is_refunded: true }])

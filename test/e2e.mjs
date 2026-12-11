@@ -184,13 +184,15 @@ async function main() {
         // Putaran kedua: nota direfund, qty nota diubah, item "(int)" tanpa SKU, ukuran tidak dikenal, bahan baku di nota.
         await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: 'uji-moka-2' }) });
         r = await call(C.CS, 'POST', '/api/moka/sync', {});
-        check('tarik ulang: 1 order dibatalkan (refund), 1 diperbarui, 2 order baru', r.status === 200 && r.data.cancelled === 1 && r.data.updated === 1 && r.data.orders === 2, r.data);
+        check('tarik ulang: 1 order dibatalkan (refund), 1 diperbarui, 3 order baru', r.status === 200 && r.data.cancelled === 1 && r.data.updated === 1 && r.data.orders === 3, r.data);
         st = await state(master);
         const n3 = st.orders.find((o) => o.mokaRef === 'INVUJI003'), n2 = st.orders.find((o) => o.mokaRef === 'INVUJI002');
         const n4 = st.orders.find((o) => o.mokaRef === 'INVUJI004'), n5 = st.orders.find((o) => o.mokaRef === 'INVUJI005');
         check('nota direfund di Moka: order yang belum dicetak dibatalkan', n3.status === 'ditolak' && /REFUND di Moka/.test(n3.note), n3);
         check('qty nota diubah di Moka: order dihitung ulang', n2.items[0].qty === 7 && n2.total === 70000 && n2.meter > o2.meter, n2);
         check('item "(int)" tanpa SKU dicocokkan lewat nama, bahan baku tidak jadi item order', n4 && n4.items.length === 2 && n4.items[0].name === 'DTF A' && n4.items[0].sku === 'SDP-DTF-FG-A' && n4.items[0].meter > 0 && n4.items[1].meter === 0 && /Ukuran item belum dikenal/.test(n4.note), n4);
+        const n6 = st.orders.find((o) => o.mokaRef === 'INVUJI006');
+        check('MAKLON DTF bersatuan cm di Moka (Rp230/cm): qty 150 = 1,5 m', n6 && n6.meter === 1.5 && n6.filmM === 1.5 && n6.items[0].price === 23000, n6);
         check('ukuran tidak dikenal: area print 0', n5 && n5.filmM === 0 && n5.meter === 0, n5);
         check('area desain 0 ditolak', (await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0 })).status === 400);
         r = await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0.35 });
