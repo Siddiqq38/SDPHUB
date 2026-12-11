@@ -98,6 +98,24 @@ async function mainCodes(db: Db, machine: string) {
  * tinta / powder / kertas pelindung yang terpasang di mesin itu dan punya baseline (use_per_m) ikut dipotong.
  * Bila sisa catatan tidak cukup, dipotong sampai 0 (estimasi habis) tanpa menutup kemasan; operator yang menandai habis.
  */
+/** Peringatan saat mulai cetak DTF: bahan yang belum dipasang tidak akan terpotong otomatis di Selesai cetak. Sama dengan startWarnings_ di Code.gs. */
+export async function startWarnings(db: Db) {
+  const warn: string[] = [];
+  const film = await mainCodes(db, 'dtf');
+  const row = await db.prepare("SELECT l.status FROM film_loads f JOIN lots l ON l.lot_code = f.lot_code WHERE f.machine = 'dtf' AND f.unloaded_at IS NULL ORDER BY f.id DESC LIMIT 1").first<{ status: string }>();
+  if (row?.status !== 'tersedia' && film.length) {
+    const any = await db.prepare(`SELECT 1 FROM lots WHERE status = 'tersedia' AND sku_code IN (${film.map(() => '?').join(',')}) LIMIT 1`).bind(...film).first();
+    if (any) warn.push('Roll PET film belum dipasang di mesin (Panel PET film > Loading roll)');
+  }
+  const loaded = await loadedSupplies(db);
+  const sup = (await supplySkus(db)).filter((k) => k.machine === 'dtf' && !film.includes(k.code) && k.code !== 'SDP-DTF-CLN-01');
+  const noRate = sup.filter((k) => !(Number(k.use_per_m) > 0)).map((k) => k.name);
+  const notLoaded = sup.filter((k) => Number(k.use_per_m) > 0 && !loaded.has(k.code)).map((k) => k.name);
+  if (noRate.length) warn.push('Pakai per m belum diisi di Master SKU: ' + noRate.join(', '));
+  if (notLoaded.length) warn.push('Belum dipasang di mesin: ' + notLoaded.join(', '));
+  return warn;
+}
+
 export async function followMachine(db: Db, machine: string, meters: number, ref: string, by: string) {
   const main = await mainCodes(db, machine);
   const skus = (await supplySkus(db)).filter((k) => k.machine === machine && Number(k.use_per_m) > 0 && !main.includes(k.code));

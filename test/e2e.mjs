@@ -171,12 +171,36 @@ async function main() {
       check('CS klik lunas: order Moka langsung masuk antrian cetak', r.status === 201 && r.data.released === true && (await get(o1.dbId)).status === 'antrian', r);
       check('Operator tidak bisa melengkapi order Moka', (await post(C.OPR, o1.dbId, 'complete', { file_ref: 'x.pdf' })).status === 403);
       check('order biasa tidak bisa dilengkapi', (await post(C.CS, B, 'complete', { file_ref: 'x.pdf' })).status === 409);
-      check('order Moka yang sudah terisi otomatis tidak perlu dilengkapi', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf' })).status === 409);
+      check('order Moka maklon: area desain mengikuti nota, tidak bisa diubah', (await post(C.CS, o1.dbId, 'complete', { file_ref: 'y.pdf', design_m: 3 })).status === 400);
+      r = await post(C.CS, o1.dbId, 'complete', { file_ref: 'MK01 Uji', deadline: '2026-12-31' });
+      check('order Moka yang sudah terisi otomatis tetap bisa diubah sebelum cetak (area print tidak berubah)', r.status === 200 && (await get(o1.dbId)).filmM === 2, r);
+      check('item Moka tersambung ke SKU SDPHUB', o1.items[0].sku === 'SDP-DTF-MKL-CM' && o2.items[0].sku === 'SDP-DTF-FG-A', [o1.items, o2.items]);
       check('order Moka lain: CS klik lunas, masuk antrian', (await pay(C.CS, o3.dbId, o3.total)).data?.released === true && (await get(o3.dbId)).status === 'antrian');
       mk = (await state(C.FAT)).moka;
       check('nota Moka tercocokkan', mk.notes.find((n) => n.no === 'INVUJI001').matched === true && mk.notes.find((n) => n.no === 'INVUJI002').matched === false);
       r = await call(C.FAT, 'POST', '/api/moka/sync', {});
       check('tarik ulang tidak menggandakan nota dan order', r.status === 200 && r.data.added === 0 && r.data.orders === 0 && (await state(C.FAT)).moka.notes.length === 3 && (await state(master)).orders.filter((o) => o.source === 'Moka').length === 3, r);
+      if (SHEETS) {
+        // Putaran kedua: nota direfund, qty nota diubah, item "(int)" tanpa SKU, ukuran tidak dikenal, bahan baku di nota.
+        await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: 'uji-moka-2' }) });
+        r = await call(C.CS, 'POST', '/api/moka/sync', {});
+        check('tarik ulang: 1 order dibatalkan (refund), 1 diperbarui, 2 order baru', r.status === 200 && r.data.cancelled === 1 && r.data.updated === 1 && r.data.orders === 2, r.data);
+        st = await state(master);
+        const n3 = st.orders.find((o) => o.mokaRef === 'INVUJI003'), n2 = st.orders.find((o) => o.mokaRef === 'INVUJI002');
+        const n4 = st.orders.find((o) => o.mokaRef === 'INVUJI004'), n5 = st.orders.find((o) => o.mokaRef === 'INVUJI005');
+        check('nota direfund di Moka: order yang belum dicetak dibatalkan', n3.status === 'ditolak' && /REFUND di Moka/.test(n3.note), n3);
+        check('qty nota diubah di Moka: order dihitung ulang', n2.items[0].qty === 7 && n2.total === 70000 && n2.meter > o2.meter, n2);
+        check('item "(int)" tanpa SKU dicocokkan lewat nama, bahan baku tidak jadi item order', n4 && n4.items.length === 2 && n4.items[0].name === 'DTF A' && n4.items[0].sku === 'SDP-DTF-FG-A' && n4.items[0].meter > 0 && n4.items[1].meter === 0 && /Ukuran item belum dikenal/.test(n4.note), n4);
+        check('ukuran tidak dikenal: area print 0', n5 && n5.filmM === 0 && n5.meter === 0, n5);
+        check('area desain 0 ditolak', (await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0 })).status === 400);
+        r = await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0.35 });
+        const n5b = await get(n5.dbId);
+        check('CS isi area desain: area print ikut terisi', r.status === 200 && n5b.meter === 0.35 && n5b.filmM === 0.35, n5b);
+        r = await post(C.CS, n4.dbId, 'complete', { file_ref: 'toko.pdf', design_m: 0.5 });
+        check('area desain diisi: tanda ukuran belum dikenal hilang', r.status === 200 && !/Ukuran item belum dikenal/.test((await get(n4.dbId)).note), r);
+        const sold = (await state(master)).sold?.['SDP-DTF-FG-A'];
+        check('terjual DTF A (pcs) dari order Moka', sold && sold.today === 10 && sold.todayN === 2, sold);
+      }
       if (SHEETS) await fetch(BASE + '/__props', { method: 'POST', body: JSON.stringify({ MOKA_ACCESS_TOKEN: null, MOKA_OUTLET_IDS: null, MOKA_SYNCED_AT: null, MOKA_AUTO_ORDER: null }) });
     }
   }
@@ -273,7 +297,8 @@ async function main() {
   check('koreksi setelah terpakai menggeser sisa', (await call(C.SPV, 'POST', '/api/stock/fix', { lots: [grNo + '-02'], qty: 950, note: 'ditimbang' })).status === 200 && (await state(master)).lots.find((l) => l.lot === grNo + '-02').left === 50 && (await skuStock(INK)) === 50);
   const kain = (await state(C.OPR)).ledger.filter((l) => l.lot === 'RCVKN001-01').map((l) => l.type).reverse().join();
   check('kartu stok lengkap per roll', kain === 'GR,Put away,Produksi,Test print,Opname', kain);
-  check('operator memulai cetak', (await post(C.OPR, B === 0 ? B : A, 'start')).status === 200);
+  r = await post(C.OPR, B === 0 ? B : A, 'start');
+  check('operator memulai cetak, dengan peringatan bahan yang belum siap', r.status === 200 && Array.isArray(r.data.warn) && (r.data.stage !== 'dtf' || r.data.warn.some((w) => /Pakai per m belum diisi/.test(w))), r.data);
   r = await post(C.OPR, B, 'start');
   check('satu mesin satu order', r.status === 409 && /Mesin/.test(r.data.error), r);
   const plan = (await state(C.OPR)).materials;
@@ -354,7 +379,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 28);
+  check('versi server dikirim', (await state(C.CS)).api === 29);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -408,7 +433,7 @@ async function main() {
   await post(C.CS, r.data.id, 'reject', { reason: 'Double input' });
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001' }));
   await post(C.CS, r.data.id, 'reject', { reason: 'Customer batal' });
-  const loss = (await state(C.SPV)).loss.filter((l) => l.type === 'Loss Sales' && l.id !== '-');
+  const loss = (await state(C.SPV)).loss.filter((l) => l.type === 'Loss Sales' && l.id !== '-' && !/refund nota Moka/.test(l.reason));
   check('double input tidak dihitung loss sales', loss.filter((l) => l.count).length === 1 && loss.length === 2, loss);
   check('order antrian tidak bisa ditolak', (await post(C.CS, B, 'reject', { reason: 'Customer batal' })).status === 409);
 
