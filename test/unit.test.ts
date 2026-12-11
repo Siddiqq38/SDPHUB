@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { addWorkSeconds, effectiveSeconds, localDay } from '../src/lib/calendar.ts';
 import { hashPassword, passwordProblem, verifyPassword } from '../src/lib/auth.ts';
 import { MORNING, RETAIL, buildItems, filmCm, tier, totalOf, FILE_CHECKS, QC_CHECKS, GRANTABLE } from '../src/domain.ts';
@@ -131,4 +133,15 @@ test('titik pengajuan tinta / powder: aman, perlu pengajuan, habis', async () =>
   assert.equal(reorderStatus(0, 1), 'kosong');
   assert.equal(reorderStatus(0, 0), null);
   assert.equal(reorderStatus(2, null), null);
+});
+
+test('layar web tidak memakai nama yang tidak didefinisikan (mis. FILM_PARTS di Analisis)', () => {
+  // TypeScript 7 tidak punya API JS: jalankan tsc dan ambil error "Cannot find name".
+  const tsc = new URL('../node_modules/typescript/bin/tsc', import.meta.url).pathname;
+  const r = spawnSync(process.execPath, [tsc, '--ignoreConfig', '--allowJs', '--checkJs', '--noEmit', '--target', 'es2022', '--lib', 'es2022,dom',
+    'public/config.js', 'public/match.js', 'public/app.js'], { encoding: 'utf8' });
+  const globals = ['SDPMatch']; // dipasang match.js lewat window
+  const missing = (r.stdout + r.stderr).split('\n').filter((l) => /TS2304|TS2552/.test(l)).filter((l) => !globals.some((g) => l.includes(`'${g}'`)));
+  assert.ok(r.stdout.length + r.stderr.length > 0 || r.status === 0, 'tsc tidak berjalan');
+  assert.deepEqual(missing, []);
 });
