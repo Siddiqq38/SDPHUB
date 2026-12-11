@@ -109,6 +109,10 @@ assert.equal(r.updated, 0, 'tanpa perubahan di DTF Pro tidak ada yang ditulis');
 const db4 = g.makeStore_(), spv = db4.find('users', () => true) || { id: 1, code: 'X', role: 'spv' };
 assert.throws(() => g.orderAction_({ db: db4, user: { ...spv, role: 'spv' } }, by('DTF-261211-004').id, 'finish', {}), /dikerjakan di DTF Pro/);
 console.log('  ok   DTF Pro pegangan utama: SDPHUB mengikuti DTF Pro dan tidak bisa mengubah ordernya');
+// Pembayaran order DTF Pro sudah diurus di DTF Pro: tidak ditandai belum lunas di SDPHUB.
+const job = g.activeJobs_(g.makeStore_()).find((j) => j.order_no === 'DTF-261211-004');
+assert.ok(job && job.paid === true, 'order DTF Pro dianggap lunas di papan kapasitas');
+console.log('  ok   order DTF Pro tidak menunggu konfirmasi lunas di SDPHUB');
 // DTFPRO_MASTER=0: status hanya maju, pekerjaan di SDPHUB menang.
 props.set('DTFPRO_MASTER', '0');
 const db5 = g.makeStore_();
