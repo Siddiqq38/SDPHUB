@@ -77,26 +77,29 @@ console.log('  ok   aturan Code.gs sama dengan server');
     assert.deepEqual(plain(g.mokaItems_(l2, skus)), want);
     assert.deepEqual(want.items.map((i) => [i.name, i.sku ?? null, i.meter > 0]), [['DTF A', 'SDP-DTF-FG-A', true], ['DTF Logo', 'SDP-DTF-FG-LOGO', true], ['DTF HURUF (INT)', 'SDP-DTF-FG-HRF', false], ['DTF CUSTOM (int)', null, false], ['DTF maklon per meter', 'SDP-DTF-MKL-CM', true]]);
     assert.equal(want.unknown, 2); assert.equal(want.type, 'maklon');
-    // Satuan MAKLON DTF di Moka diganti ke cm (Rp230/cm): qty 250 = 2,5 m; per meter (Rp23.000/m): qty 2 = 2 m.
-    for (const l of [[{ name: 'MAKLON DTF', qty: 250, net: 57500, sku: 'SDP-DTF-MKL-CM' }], [{ name: 'MAKLON DTF', qty: 2, net: 46000 }], [{ name: 'MAKLON DTF', qty: 150, net: 30000 }], [{ name: 'MAKLON DTF', qty: 3, net: 0 }]]) assert.deepEqual(plain(g.mokaItems_(l, skus)), mokaItems(l, skus));
+    // MAKLON DTF di Moka dalam cm: qty 250 = 2,5 m, harga per meter = net / meter.
+    for (const l of [[{ name: 'MAKLON DTF', qty: 250, net: 57500, sku: 'SDP-DTF-MKL-CM' }], [{ name: 'MAKLON DTF', qty: 500, net: 115000 }], [{ name: 'MAKLON DTF', qty: 3, net: 0 }]]) assert.deepEqual(plain(g.mokaItems_(l, skus)), mokaItems(l, skus));
     assert.deepEqual(mokaItems([{ name: 'MAKLON DTF', qty: 250, net: 57500 }], skus).items[0], { name: 'DTF maklon per meter', qty: 2.5, unit: 'meter', price: 23000, meter: 2.5, sku: 'SDP-DTF-MKL-CM' });
-    assert.equal(mokaItems([{ name: 'MAKLON DTF', qty: 2, net: 46000 }], skus).items[0].meter, 2);
+
     console.log('  ok   item Moka ke SKU (kolom SKU, nama tanpa "(int)") Code.gs sama dengan server');
   }
   for (const p of [{ total_collected: 100, payment_type: 'cash' }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }] }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }, { amount_received: 40 }] }, { total_collected: 0 }, { total_collected: 100, is_refunded: true }])
     assert.equal(g.mokaPaid_(p), mokaPaid(p), JSON.stringify(p));
   console.log('  ok   item order dan status lunas Moka Code.gs sama dengan server');
   {
-    // setup(): order Moka lama (qty dibaca cm, tanpa file) dihitung ulang dalam meter, terisi otomatis, dan yang lunas masuk antrian.
+    // setup(): order Moka lama (tanpa file) dihitung ulang dalam meter, terisi otomatis, dan yang lunas masuk antrian.
     const T = { orders: [{ id: 6, source: 'Moka', created_by: 'MOKA', status: 'bayar', file_ref: '', file_key: null, moka_ref: '1220110', total: 92000, meter: 0.04, files: 1, film_m: 0.08, items: '[]', type: 'maklon' },
-      { id: 7, source: 'Moka', created_by: 'MOKA', status: 'produksi', file_ref: '', moka_ref: '1220111', total: 23000, meter: 0.01, items: '[]' }],
-      moka_notes: [{ payment_no: '1220110', customer: 'MK38 AHMAD ASSIDIK DC', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 4, net: 92000 }]) }, { payment_no: '1220111', customer: 'X', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 1, net: 23000 }]) }],
+      { id: 7, source: 'Moka', created_by: 'MOKA', status: 'produksi', file_ref: '', moka_ref: '1220111', total: 23000, meter: 0.01, items: '[]' },
+      { id: 8, source: 'Moka', created_by: 'MOKA', status: 'antrian', type: 'maklon', file_ref: 'Y', moka_ref: 'C500', total: 115000, meter: 500, film_m: 500, items: '[]', started_at: null, rework_m: null }],
+      moka_notes: [{ payment_no: '1220110', customer: 'MK38 AHMAD ASSIDIK DC', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 400, net: 92000 }]) }, { payment_no: '1220111', customer: 'X', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 100, net: 23000 }]) },
+        { payment_no: 'C500', customer: 'Y', dtf_total: 115000, items: JSON.stringify([{ name: 'MAKLON DTF', qty: 500, net: 115000 }]) }],
       payments: [{ order_id: 6, amount: 92000 }] };
     const fake = { all: (t) => T[t], filter: (t, f) => T[t].filter(f), find: (t, f) => T[t].find(f), update: (t, r, patch) => Object.assign(r, patch) };
     assert.equal(g.mokaRelease_(fake), 1);
     const [a, b] = T.orders;
     assert.deepEqual([a.status, a.meter, a.film_m, a.files, a.file_ref, JSON.parse(a.items)[0].qty], ['antrian', 4, 4, 1, 'MK38 AHMAD ASSIDIK DC', 4]);
     assert.equal(b.meter, 0.01); // sudah dicetak: tidak diubah
+    assert.deepEqual([T.orders[2].meter, T.orders[2].film_m], [5, 5]); // qty 500 cm yang dulu terbaca 500 m, belum dicetak: jadi 5 m
     console.log('  ok   setup() memperbaiki order Moka lama (meter, nama file, antrian)');
   }
   {

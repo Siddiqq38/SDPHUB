@@ -164,7 +164,7 @@ async function main() {
       const n1 = mk.notes.find((n) => n.no === 'INVUJI001');
       check('nota Moka hanya berisi baris DTF', mk.configured && mk.autoOrder && n1 && n1.dtf === 46000 && n1.items.length === 1 && n1.outlet === 'OUTLET UJI' && n1.paid && !mk.notes.some((n) => n.no === 'INVUJIKAOS') && !mk.notes.find((n) => n.no === 'INVUJI002').paid);
       const o1 = st.orders.find((o) => o.mokaRef === 'INVUJI001'), o2 = st.orders.find((o) => o.mokaRef === 'INVUJI002'), o3 = st.orders.find((o) => o.mokaRef === 'INVUJI003');
-      check('order maklon dari Moka: qty dalam meter, isi otomatis nama file = customer nota, 1 file, area print = meter', o1 && o1.source === 'Moka' && o1.type === 'maklon' && o1.status === 'bayar' && o1.total === 46000 && o1.meter === 2 && o1.file === 'MK01 Uji' && o1.files === 1 && o1.filmM === 2 && /^SDP-\d{6}-\d{3,}$/.test(o1.id), o1);
+      check('order maklon dari Moka: qty dalam cm (200 = 2 m), isi otomatis nama file = customer nota, 1 file, area print = meter', o1 && o1.source === 'Moka' && o1.type === 'maklon' && o1.status === 'bayar' && o1.total === 46000 && o1.meter === 2 && o1.file === 'MK01 Uji' && o1.files === 1 && o1.filmM === 2 && /^SDP-\d{6}-\d{3,}$/.test(o1.id), o1);
       check('order retail dari Moka: ukuran DTF A, customer cocok lewat kode', o2 && o2.type === 'retail' && o2.items[0].name === 'DTF A' && o2.items[0].qty === 5 && o2.custCode === 'TK-0001' && o2.total === 50000, o2);
       check('customer Moka yang tidak ada di database tetap tercatat', o3 && o3.customer === 'Pelanggan Baru Moka' && o3.custCode === null && o3.meter === 1.5 && o3.file === 'Pelanggan Baru Moka');
       r = await pay(C.CS, o1.dbId, o1.total, { moka_ref: 'invuji001' });
@@ -192,7 +192,7 @@ async function main() {
         check('qty nota diubah di Moka: order dihitung ulang', n2.items[0].qty === 7 && n2.total === 70000 && n2.meter > o2.meter, n2);
         check('item "(int)" tanpa SKU dicocokkan lewat nama, bahan baku tidak jadi item order', n4 && n4.items.length === 2 && n4.items[0].name === 'DTF A' && n4.items[0].sku === 'SDP-DTF-FG-A' && n4.items[0].meter > 0 && n4.items[1].meter === 0 && /Ukuran item belum dikenal/.test(n4.note), n4);
         const n6 = st.orders.find((o) => o.mokaRef === 'INVUJI006');
-        check('MAKLON DTF bersatuan cm di Moka (Rp230/cm): qty 150 = 1,5 m', n6 && n6.meter === 1.5 && n6.filmM === 1.5 && n6.items[0].price === 23000, n6);
+        check('MAKLON DTF dari Moka dalam cm: qty 150 = 1,5 m', n6 && n6.meter === 1.5 && n6.filmM === 1.5 && n6.items[0].price === 23000, n6);
         check('ukuran tidak dikenal: area print 0', n5 && n5.filmM === 0 && n5.meter === 0, n5);
         check('area desain 0 ditolak', (await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0 })).status === 400);
         r = await post(C.CS, n5.dbId, 'complete', { file_ref: 'custom.pdf', design_m: 0.35 });

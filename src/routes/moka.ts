@@ -59,11 +59,10 @@ export function mokaSkuOf(line: { name?: string; sku?: string }, skus: { code: s
   const n = baseName(line.name);
   return (n && skus.find((k) => norm(k.name) === n)?.code) || null;
 }
-/** Satuan MAKLON DTF di Moka dikenali dari harga per qty: di bawah Rp2.000 per cm (mis. Rp230/cm), selain itu per meter. Satuan di Moka boleh diganti kapan saja. */
-export const CM_PRICE_MAX = 2000;
-export const maklonMeters = (qty: number, net: number) => (net > 0 && net / qty < CM_PRICE_MAX ? qty / 100 : qty);
+/** MAKLON DTF dinotakan di Moka dalam cm (500 = 5 m, Rp230/cm). Order menyimpan meter: qty / 100. Sama dengan mokaMaklonM_ di Code.gs. */
+export const maklonMeters = (qty: number) => qty / 100;
 type NoteLine = { name?: string; qty?: number; net?: number; refunded?: number; sku?: string };
-/** Item order dari baris DTF nota. MAKLON DTF: qty meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas. */
+/** Item order dari baris DTF nota. MAKLON DTF: qty cm (Moka: 500 = 5 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas. */
 export function mokaItems(lines: NoteLine[], skus?: { code: string; name: string }[]) {
   const items: { name: string; qty: number; unit: string; price: number; meter: number; sku?: string }[] = [];
   let maklon = false, unknown = 0;
@@ -71,7 +70,7 @@ export function mokaItems(lines: NoteLine[], skus?: { code: string; name: string
     const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = baseName(i.name);
     if (qty <= 0) continue;
     const sku = mokaSkuOf(i, skus);
-    if (sku === MAKLON_SKU || /MAKLON/.test(key)) { maklon = true; const m = r2(maklonMeters(qty, net)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU }); continue; }
+    if (sku === MAKLON_SKU || /MAKLON/.test(key)) { maklon = true; const m = r2(maklonMeters(qty)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU }); continue; }
     const size = sku ? SIZE_SKU[sku] : undefined, d = size ? RETAIL[size] : undefined;
     let meter = 0;
     if (d) { let best = Infinity; for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) { const per = Math.floor(CANVAS_CM / a); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l); } meter = best / 100; }
@@ -196,6 +195,13 @@ export async function mokaSync(db: Db) {
   }
   await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
   await db.prepare('UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL').run();
+  // Order maklon Moka yang belum dicetak dengan meter lama (qty cm terbaca meter): hitung ulang (qty cm / 100).
+  const stale = (await db.prepare("SELECT o.id, o.meter, n.payment_no, n.items, n.dtf_total FROM orders o JOIN moka_notes n ON n.payment_no = o.moka_ref WHERE o.source = 'Moka' AND o.type = 'maklon' AND o.status IN ('bayar', 'antrian') AND o.started_at IS NULL AND o.rework_m IS NULL").all<any>()).results;
+  const skuList = (await db.prepare('SELECT code, name FROM skus').all<{ code: string; name: string }>()).results;
+  for (const o of stale) {
+    const built = mokaItems(JSON.parse(o.items || '[]'), skuList), meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
+    if (built.type === 'maklon' && meter > 0 && Math.abs(meter - Number(o.meter)) > 1e-9) await mokaRecalc(db, o.id, o);
+  }
   // Order Moka yang sudah lunas tapi masih tertahan (aturan lama: menunggu file desain) dimasukkan ke antrian.
   await db.prepare(
     "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)",

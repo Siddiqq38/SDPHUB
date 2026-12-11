@@ -2665,18 +2665,16 @@ function mokaSkuOf_(line, skus) {
   var hit = n ? list.filter(function (k) { return mokaNorm_(k.name) === n; })[0] : null;
   return hit ? hit.code : null;
 }
-// Satuan MAKLON DTF di Moka dikenali dari harga per qty: di bawah Rp2.000 berarti per cm (mis. Rp230/cm), selain itu per meter (Rp23.000/m).
-// Jadi satuan item di Moka boleh diganti meter <-> cm kapan saja tanpa mengubah SDPHUB.
-var MOKA_CM_PRICE_MAX_ = 2000;
-function mokaMaklonM_(qty, net) { return net > 0 && net / qty < MOKA_CM_PRICE_MAX_ ? qty / 100 : qty; }
-// Item order dari baris DTF nota Moka. MAKLON DTF: qty dalam meter (Moka: 4 = 4 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas.
+// MAKLON DTF dinotakan di Moka dalam cm (500 = 5 m, Rp230/cm). Order SDPHUB menyimpan meter: qty / 100.
+function mokaMaklonM_(qty) { return qty / 100; }
+// Item order dari baris DTF nota Moka. MAKLON DTF: qty dalam cm (Moka: 500 = 5 meter). Ukuran retail: pcs, panjang film dari tata letak kanvas.
 function mokaItems_(lines, skus) {
   var items = [], maklon = false, unknown = 0;
   lines.forEach(function (i) {
     var qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = mokaBaseName_(i.name);
     if (qty <= 0) return;
     var sku = mokaSkuOf_(i, skus);
-    if (sku === MOKA_MAKLON_SKU_ || /MAKLON/.test(key)) { maklon = true; var m = round2_(mokaMaklonM_(qty, net)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MOKA_MAKLON_SKU_ }); return; }
+    if (sku === MOKA_MAKLON_SKU_ || /MAKLON/.test(key)) { maklon = true; var m = round2_(mokaMaklonM_(qty)); items.push({ name: 'DTF maklon per meter', qty: m, unit: 'meter', price: m ? Math.round(net / m) : 0, meter: m, sku: MOKA_MAKLON_SKU_ }); return; }
     var size = sku && MOKA_SIZE_SKU_[sku], d = size && RETAIL[size], meter = 0;
     if (d) { var best = Infinity; [[d.w, d.l], [d.l, d.w]].forEach(function (pp) { var per = Math.floor(CANVAS_CM / pp[0]); if (per > 0) best = Math.min(best, Math.ceil(qty / per) * pp[1]); }); meter = best / 100; }
     else unknown++;
@@ -2814,11 +2812,17 @@ function mokaRelease_(db) {
     var meter = round2_(built.items.reduce(function (a, i) { return a + i.meter; }, 0));
     db.update('orders', o, { items: JSON.stringify(built.items), type: built.type, meter: meter, files: 1, film_m: meter, file_ref: mokaFileName_(note) });
   });
+  // Order maklon Moka yang belum dicetak dengan meter lama (qty cm terbaca meter): hitung ulang (qty cm / 100).
+  db.filter('orders', function (o) { return o.type === 'maklon' && mokaOpen_(o) && notes[o.moka_ref]; }).forEach(function (o) {
+    var built = mokaItems_(JSON.parse(notes[o.moka_ref].items || '[]'), db.all('skus'));
+    var meter = round2_(built.items.reduce(function (a, i) { return a + i.meter; }, 0));
+    if (built.type === 'maklon' && meter > 0 && Math.abs(meter - o.meter) > 1e-9) mokaRecalc_(db, o, notes[o.moka_ref]);
+  });
   db.filter('orders', function (o) { return o.source === 'Moka' && o.status === 'bayar'; }).forEach(function (o) { if (release_(db, o)) n++; });
   return n;
 }
 // Terjual SKU jasa dan barang jadi dari order: hari ini dan bulan berjalan (WITA), dalam satuan SKU. Sama dengan src/lib/sold.ts.
-// MAKLON DTF dijual Moka per meter, di SDPHUB ditampilkan dalam cm (1 m = 100 cm). DTF LOGO/A-D: pcs dari item order retail. Order ditolak tidak dihitung.
+// MAKLON DTF dinotakan Moka dalam cm; order menyimpan meter, ditampilkan kembali dalam cm (1 m = 100 cm). DTF LOGO/A-D: pcs dari item order retail. Order ditolak tidak dihitung.
 var SOLD_SVC_ = { 'SDP-DTF-MKL-CM': 'dtf', 'SDP-SUB-MKL-M': 'sub' };
 function soldItems_(o) { try { var v = typeof o.items === 'string' ? JSON.parse(o.items || '[]') : o.items; return Array.isArray(v) ? v : []; } catch (e) { return []; } }
 function soldOf_(orders, skus, today, dayOf) {
@@ -2891,7 +2895,7 @@ function setup() {
   // Titik pengajuan awal tinta dan powder DTF (botol / pack). Nilai yang sudah diatur tidak ditimpa.
   db.all('skus').forEach(function (k) { if (k.reorder_pcs == null && REORDER_SEED_[k.code] != null) db.update('skus', k, { reorder_pcs: REORDER_SEED_[k.code] }); });
   SKU_FG_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4], kind: k[5] }); });
-  db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit !== 'cm') db.update('skus', k, { unit: 'cm' }); }); // Moka menjual per meter, SDPHUB mencatat dalam cm (1 m = 100 cm)
+  db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit !== 'cm') db.update('skus', k, { unit: 'cm' }); }); // Moka dan SDPHUB sama-sama mencatat dalam cm (1 m = 100 cm)
   db.all('skus').forEach(function (k) { if (k.pack_qty == null && PACK_SEED_[k.code]) db.update('skus', k, { pack_qty: PACK_SEED_[k.code] }); });
   if (db.find('skus', function (x) { return x.code === CC_SEED.sku_code; }) && !db.find('cc_baselines', function (x) { return x.sku_code === CC_SEED.sku_code; })) db.insert('cc_baselines', Object.assign({ updated_at: Date.now() }, CC_SEED));
   if (!db.all('bins').length) BIN_SEED.forEach(function (c) { db.insert('bins', { code: c, note: 'Rak A1', created_at: Date.now() }); });

@@ -1,5 +1,5 @@
 // Terjual SKU jasa dan barang jadi dari order: hari ini dan bulan berjalan (WITA), dalam satuan SKU. Sama dengan soldOf_ di Code.gs.
-// MAKLON DTF dijual Moka per meter, di SDPHUB ditampilkan dalam cm (1 m = 100 cm). DTF LOGO/A-D: pcs dari item order retail. Order ditolak tidak dihitung.
+// MAKLON DTF dinotakan Moka dalam cm; order menyimpan meter, ditampilkan kembali dalam cm (1 m = 100 cm). DTF LOGO/A-D: pcs dari item order retail. Order ditolak tidak dihitung.
 export const SOLD_SVC: Record<string, string> = { 'SDP-DTF-MKL-CM': 'dtf', 'SDP-SUB-MKL-M': 'sub' };
 /** SKU barang jadi DTF per ukuran retail (nama ukuran sama dengan RETAIL). */
 export const SIZE_SKU: Record<string, string> = { 'SDP-DTF-FG-LOGO': 'DTF Logo', 'SDP-DTF-FG-A': 'DTF A', 'SDP-DTF-FG-B': 'DTF B', 'SDP-DTF-FG-C': 'DTF C', 'SDP-DTF-FG-D': 'DTF D' };
