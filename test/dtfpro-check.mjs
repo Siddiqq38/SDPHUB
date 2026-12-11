@@ -97,13 +97,26 @@ assert.equal(by('DTF-261211-001').meter, 4);
 assert.equal(by('DTF-261211-002').status, 'selesai');
 assert.equal(by('DTF-261211-002').finished_at, tz('2026-12-11 09:30:00'));
 assert.equal(by('DTF-261211-004').status, 'antrian');
-// Order yang sudah dimulai di SDPHUB tidak dibatalkan / dikembalikan oleh DTF Pro.
+// DTF Pro pegangan utama (bawaan): perubahan di SDPHUB ditimpa kembali sesuai DTF Pro, dan aksi order ditolak.
 const db2 = g.makeStore_();
 db2.update('orders', db2.find('orders', (x) => x.order_no === 'DTF-261211-004'), { status: 'qc', started_at: Date.now() });
-orders = orders.map((row) => row[0] === 'DTF-261211-004' ? [...row.slice(0, 7), '2026-12-11 10:30:00', '', 'Proses', ...row.slice(10)] : row);
+orders = orders.map((row) => row[0] === 'DTF-261211-004' ? [...row.slice(0, 6), '2026-12-11 10:30:00', '', '', 'Proses', ...row.slice(10)] : row);
+r = g.sinkronDtfPro();
+assert.equal(by('DTF-261211-004').status, 'produksi');
+assert.equal(by('DTF-261211-004').started_at, tz('2026-12-11 10:30:00'));
+r = g.sinkronDtfPro();
+assert.equal(r.updated, 0, 'tanpa perubahan di DTF Pro tidak ada yang ditulis');
+const db4 = g.makeStore_(), spv = db4.find('users', () => true) || { id: 1, code: 'X', role: 'spv' };
+assert.throws(() => g.orderAction_({ db: db4, user: { ...spv, role: 'spv' } }, by('DTF-261211-004').id, 'finish', {}), /dikerjakan di DTF Pro/);
+console.log('  ok   DTF Pro pegangan utama: SDPHUB mengikuti DTF Pro dan tidak bisa mengubah ordernya');
+// DTFPRO_MASTER=0: status hanya maju, pekerjaan di SDPHUB menang.
+props.set('DTFPRO_MASTER', '0');
+const db5 = g.makeStore_();
+db5.update('orders', db5.find('orders', (x) => x.order_no === 'DTF-261211-004'), { status: 'qc' });
 r = g.sinkronDtfPro();
 assert.equal(by('DTF-261211-004').status, 'qc');
-console.log('  ok   sinkron: order baru masuk, status maju, tidak pernah mundur');
+props.delete('DTFPRO_MASTER');
+console.log('  ok   DTFPRO_MASTER=0: status tidak pernah mundur');
 
 // Order yang sama sudah masuk dari nota Moka tidak dihitung dua kali.
 const db3 = g.makeStore_();
