@@ -412,7 +412,7 @@ function activeJobs_(db) {
   var since = Date.now() - 864e5, paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
-    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.film_m || o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
+    return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.film_m || o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: o.source === 'DTF Pro' || (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
   }).sort(function (a, b) { return a.id - b.id; });
 }
 function effective_(start, end, c) {

@@ -180,8 +180,8 @@ const HOME={public:'masuk',master:'dashboard',manager:'dashboard',spv:'dashboard
 const home=()=>{const p=HOME[role()],ok=allowed();return ok.includes(p)?p:ok[0];};
 function goto(p){if(location.hash.slice(1)===p)render();else location.hash=p;}
 const meterOf=o=>o.reworkM||o.meter;
-const paidOf=o=>o.pay.reduce((a,p)=>a+p.amount,0);
-function payState(o){const v=paidOf(o);if(v>=o.total)return['Lunas','ok'];if(v>0)return['DP / sebagian','warn'];return['Belum bayar','bad'];}
+const paidOf=o=>o.source==='DTF Pro'?o.total:o.pay.reduce((a,p)=>a+p.amount,0);
+function payState(o){if(o.source==='DTF Pro')return['Lunas di DTF Pro','ok'];const v=paidOf(o);if(v>=o.total)return['Lunas','ok'];if(v>0)return['DP / sebagian','warn'];return['Belum bayar','bad'];}
 // Curing setelah selesai cetak (finished terisi) tidak memakai mesin: order berikutnya boleh mulai cetak.
 const busy=o=>o.status==='produksi'||(o.status==='curing'&&!o.finished);
 const svcTag=s=>h('span',{class:'tag '+s},s==='dtf'?'DTF':'Sublim');
