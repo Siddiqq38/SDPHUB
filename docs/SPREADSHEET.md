@@ -47,3 +47,18 @@ node --no-warnings test/gas-harness.mjs     # Code.gs dengan tiruan layanan Goog
 SHEETS=1 BASE_URL=http://127.0.0.1:8788 npm run test:e2e
 BASE_URL=http://127.0.0.1:8788 npm run test:migrasi   # setelah uji alur: ekspor, muat ke Postgres, periksa
 ```
+
+## Pindahan data dari DTF MANAGE PRO
+
+SDPHUB membaca langsung spreadsheet DTF Pro ("Database & Penjadwalan Produksi DTF"). Tidak perlu API, dan SDPHUB tidak menulis apa pun ke file DTF Pro.
+
+1. Bagikan file DTF Pro sebagai **Viewer** ke akun Google pemilik Apps Script SDPHUB.
+2. Script properties: `DTFPRO_SPREADSHEET_ID` = ID file DTF Pro (bagian `/d/<ID>/` di link).
+3. Jalankan `imporDtfPro()` sekali dari editor. Hasilnya tertulis di Execution log. Aman diulang, tidak dobel.
+   - Tab **Data Base** menjadi order sumber `DTF Pro` (nomor order = ID DTF Pro). Selesai, Dibatalkan, Antri, dan Proses menjadi selesai, ditolak, antrian, dan produksi.
+   - Tab **Customer Orders** memberi waktu request (dibuat), deadline, toko, catatan, dan item retail.
+   - Tab **Loss Sales** masuk ke Loss Sales SDPHUB (catatan "double input / input ulang" tidak dihitung).
+   - Nilai order adalah **estimasi** dari harga SDPHUB, karena DTF Pro tidak menyimpan harga.
+4. Selama toko masih input di DTF Pro, jalankan `pasangSinkronDtfPro()` sekali: tiap 15 menit order baru masuk, status hanya maju, dan order yang sudah dikerjakan lebih jauh di SDPHUB tidak ditimpa.
+5. Saat satu toko pindah ke nota Moka, isi `DTFPRO_CUTOVER`, contoh `Tigalapankaos BTP=2026-12-20, MAMU Gowa=2026-12-15`. Order toko itu yang diinput mulai tanggal tsb tidak ditarik lagi. Order DTF Pro yang sama dengan order dari nota Moka (customer sama, meter sama, selisih waktu di bawah 36 jam) juga dilewati.
+6. Setelah semua toko pindah: jalankan `hentikanSinkronDtfPro()`. Data yang sudah diimpor tetap ada.

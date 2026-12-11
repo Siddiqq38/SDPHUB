@@ -111,7 +111,7 @@ export function summarize(data: Data, range: { from: number; to: number }, now: 
   const sales = {
     service: group(['dtf', 'sub'], (o) => o.service),
     type: group(['retail', 'maklon'], (o) => o.type),
-    source: group(['WhatsApp', 'Datang langsung', 'Toko', 'Moka'], (o) => o.source),
+    source: group(['WhatsApp', 'Datang langsung', 'Toko', 'Moka', 'DTF Pro'], (o) => o.source),
     top: group(names, (o) => o.customer_name).sort((a, b) => b.value - a.value || (a.key < b.key ? -1 : 1)).slice(0, 10),
   };
 

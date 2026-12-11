@@ -175,6 +175,24 @@ function makeStore_() {
       rows.push(rec);
       return rec;
     },
+    // Banyak baris sekaligus dalam satu kali tulis (impor data lama).
+    insertMany: function (name, objs) {
+      if (!objs.length) return [];
+      var rows = store.all(name), cols = columns_(name), sh = sheet(name);
+      var next = cols[0].n === 'id' && cols[0].num ? rows.reduce(function (m, r) { return Math.max(m, r.id); }, 0) : null;
+      var at = sh.getLastRow() + 1, last = at + objs.length - 1;
+      if (last > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), last - sh.getMaxRows() + 500);
+      widen_(sh, cols.length);
+      var out = objs.map(function (obj, i) {
+        if (next !== null && obj.id == null) obj.id = ++next;
+        var rec = { _row: at + i };
+        cols.forEach(function (c) { rec[c.n] = obj[c.n] === undefined ? null : obj[c.n]; });
+        rows.push(rec);
+        return rec;
+      });
+      sh.getRange(at, 1, objs.length, cols.length).setNumberFormat('@').setValues(objs.map(function (obj) { return cols.map(function (c) { return cell_(obj[c.n]); }); }));
+      return out;
+    },
     update: function (name, row, patch) {
       var cols = columns_(name);
       Object.keys(patch).forEach(function (k) { row[k] = patch[k]; });
@@ -1210,7 +1228,7 @@ function summarize_(data, range, now, cfg) {
   var sales = {
     service: group(['dtf', 'sub'], function (o) { return o.service; }),
     type: group(['retail', 'maklon'], function (o) { return o.type; }),
-    source: group(['WhatsApp', 'Datang langsung', 'Toko', 'Moka'], function (o) { return o.source; }),
+    source: group(['WhatsApp', 'Datang langsung', 'Toko', 'Moka', 'DTF Pro'], function (o) { return o.source; }),
     top: group(unique(created.map(function (o) { return o.customer_name; })), function (o) { return o.customer_name; }).sort(function (a, b) { return b.value - a.value || (a.key < b.key ? -1 : 1); }).slice(0, 10)
   };
   var lost = data.logs.filter(function (l) { return l.type === 'Loss Sales' && l.counted && inside(l.at); });
@@ -2876,6 +2894,191 @@ function pasangSinkronMoka() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'sinkronMoka') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('sinkronMoka').timeBased().everyMinutes(15).create();
   sinkronMoka();
+}
+
+// ---------- Pindahan dari DTF MANAGE PRO (aplikasi lama, Apps Script + Spreadsheet) ----------
+// Tidak perlu API: SDPHUB membaca langsung spreadsheet DTF Pro (hanya baca, tidak menulis apa pun ke sana).
+// - imporDtfPro(): riwayat order produksi + Loss Sales. Aman dijalankan berulang (kunci unik per ID DTF Pro).
+// - pasangSinkronDtfPro(): tiap 15 menit menarik order baru dan perubahan status order yang sedang berjalan,
+//   sampai semua toko pindah ke nota Moka. hentikanSinkronDtfPro() mematikannya.
+// Script properties: DTFPRO_SPREADSHEET_ID (ID file DTF Pro), DTFPRO_CUTOVER (opsional, contoh
+// "Tigalapankaos BTP=2026-12-20, MAMU Gowa=2026-12-15": order toko itu yang diinput mulai tanggal tsb tidak ditarik lagi).
+var DTFPRO_SHEETS_ = { orders: 'Data Base', requests: 'Customer Orders', loss: 'Loss Sales' };
+var DTFPRO_STATUS_ = { 'Antri': 'antrian', 'Proses': 'produksi', 'Selesai': 'selesai', 'Dibatalkan': 'ditolak' };
+var DTFPRO_RANK_ = { antrian: 1, produksi: 2, curing: 3, qc: 4, packing: 5, siap: 6, selesai: 7 };
+function dtfproNum_(v) {
+  var s = String(v == null ? '' : v).replace(/[^0-9,.-]/g, '');
+  if (s.indexOf(',') >= 0) s = s.replace(/\./g, '').replace(',', '.'); // format Indonesia: 1.234,5
+  var n = Number(s);
+  return isFinite(n) ? n : 0;
+}
+// "2026-08-12 12:02:29" atau "12/08/2026 12:02:29" (WITA) -> milidetik. null bila kosong / tidak dikenal.
+function dtfproTime_(v, cal) {
+  var s = String(v == null ? '' : v).trim(), m;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(s))) m = [m[1], m[2], m[3], m[4], m[5], m[6]];
+  else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: (\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?$/.exec(s))) m = [m[3], m[2], m[1], m[4], m[5], m[6]];
+  else return null;
+  var p = function (x) { return ('0' + (x || 0)).slice(-2); };
+  var t = Date.parse(m[0] + '-' + p(m[1]) + '-' + p(m[2]) + 'T' + p(m[3]) + ':' + p(m[4]) + ':' + p(m[5]) + 'Z');
+  return isNaN(t) ? null : t - cal.offsetMin * 60000;
+}
+function dtfproDeadline_(v) {
+  var s = String(v == null ? '' : v).trim().replace('T', ' ').slice(0, 16);
+  return DEADLINE_RE.test(s) ? s : null;
+}
+function dtfproStore_(v) { return String(v || '').trim().replace(/^(CS|Leader|Admin)\s+/i, '').trim() || null; }
+// Baris sheet (dengan judul di baris 1) -> objek per nama kolom. Nilai tampilan dipakai agar tanggal dan angka konsisten.
+function dtfproRows_(ss, name) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) return [];
+  var values = sh.getDataRange().getDisplayValues(), heads = (values[0] || []).map(function (h) { return String(h).trim(); });
+  var out = [];
+  for (var i = 1; i < values.length; i++) {
+    if (values[i].every(function (x) { return x === ''; })) continue;
+    var o = {};
+    heads.forEach(function (h, j) { if (h) o[h] = String(values[i][j] == null ? '' : values[i][j]).trim(); });
+    out.push(o);
+  }
+  return out;
+}
+function dtfproCutover_(raw) {
+  var out = {};
+  String(raw || '').split(',').forEach(function (part) {
+    var kv = part.split('='), store = dtfproStore_(kv[0]), day = String(kv[1] || '').trim();
+    if (store && /^\d{4}-\d{2}-\d{2}$/.test(day)) out[store.toLowerCase()] = day;
+  });
+  return out;
+}
+// Item dan nilai order. DTF Pro tidak menyimpan harga, jadi nilai = estimasi dari harga SDPHUB (maklon per meter, retail per pcs).
+function dtfproItems_(req, meter, type, s) {
+  var list = [];
+  try { list = JSON.parse(req && req['Detail Item JSON'] || '[]'); } catch (e) { list = []; }
+  if (!Array.isArray(list)) list = [];
+  var retail = list.filter(function (x) { return x && RETAIL[x.jenis] && Number(x.qty) > 0; });
+  if (type === 'retail' && retail.length && retail.length === list.length) {
+    return retail.map(function (x) {
+      var n = Math.round(Number(x.qty)), d = RETAIL[x.jenis];
+      return { name: x.jenis, qty: n, unit: 'pcs', price: d.p[n <= 11 ? 0 : n <= 36 ? 1 : 2], meter: round2_((Number(x.panjangCm) || d.l) * n / 100) };
+    });
+  }
+  return [{ name: 'DTF maklon per meter', qty: meter, unit: 'meter', price: s.priceDtf || 0, meter: meter }];
+}
+// Satu baris "Data Base" DTF Pro -> isian order SDPHUB.
+function dtfproOrder_(row, req, s, cal) {
+  var id = row['ID Order'], meter = round2_(dtfproNum_(row['Panjang (m)']));
+  var jenis = row['Jenis Pesanan'] || (req && req['Jenis Pesanan']) || '';
+  var type = /retail|sticker/i.test(jenis) ? 'retail' : 'maklon';
+  var status = DTFPRO_STATUS_[row['Status']] || 'antrian';
+  var queued = dtfproTime_(row['Waktu Input'], cal);
+  var requested = req ? dtfproTime_(req['Waktu Input'], cal) : null;
+  var started = dtfproTime_(row['Jam Mulai'], cal), finished = dtfproTime_(row['Jam Selesai'], cal);
+  var items = dtfproItems_(req, meter, type, s);
+  var total = Math.round(items.reduce(function (a, i) { return a + i.price * i.qty; }, 0));
+  var note = [req && req['Catatan Customer'], req && req['Catatan CS'], 'Dari DTF Pro ' + id + (row['ID Request Customer'] ? ' / ' + row['ID Request Customer'] : '') + (jenis ? ' · ' + jenis : '') + ' · nilai estimasi']
+    .filter(function (x) { return x; }).join(' · ').slice(0, 500);
+  return {
+    order_no: id, type: type, service: 'dtf', customer_name: (row['Nama Pelanggan'] || (req && req['Nama Customer']) || 'Customer DTF Pro').slice(0, 150), wa: (req && req['No WhatsApp']) || '',
+    source: 'DTF Pro', store: dtfproStore_(req && (req['Nama Toko'] || req['Diterima Oleh'])), items: JSON.stringify(items), meter: meter, total: total,
+    file_ref: 'DTF Pro ' + id, deadline: req ? dtfproDeadline_(req['Deadline Customer']) : null, note: note, status: status, stage: 'dtf', priority: 0,
+    issue: status === 'ditolak' ? (row['Alasan Pembatalan'] || 'Dibatalkan di DTF Pro').slice(0, 300) : null,
+    created_by: 'DTFPRO', created_at: requested && queued && requested <= queued ? requested : (queued || requested || Date.now()),
+    approved_at: queued, started_at: status === 'antrian' ? null : started, finished_at: status === 'selesai' ? (finished || started || queued) : null,
+    handed_at: status === 'selesai' ? (finished || started || queued) : null, request_key: 'dtfpro:' + id, files: 1, film_m: meter
+  };
+}
+// Order yang sama sudah masuk dari nota Moka (customer sama, meter sama, waktu berdekatan) -> jangan dihitung dua kali.
+function dtfproMokaTwin_(mokaOrders, o) {
+  var n = mokaNorm_(o.customer_name);
+  return mokaOrders.filter(function (m) { return mokaNorm_(m.customer_name) === n && Math.abs((m.meter || 0) - o.meter) <= 0.05 && Math.abs(m.created_at - o.created_at) <= 36 * 3600000; })[0] || null;
+}
+function dtfproSync_(db, ss, opts) {
+  opts = opts || {};
+  var raw = settings_(db), s = numeric_(raw), cal = calendar_(raw);
+  var cut = dtfproCutover_(opts.cutover);
+  var reqs = {};
+  dtfproRows_(ss, DTFPRO_SHEETS_.requests).forEach(function (r) { if (r['ID Request']) reqs[r['ID Request']] = r; });
+  var have = {};
+  db.all('orders').forEach(function (o) { if (o.request_key && o.request_key.indexOf('dtfpro:') === 0) have[o.request_key] = o; });
+  var mokaOrders = db.filter('orders', function (o) { return o.source === 'Moka' && o.status !== 'ditolak'; });
+  var stores = {}; // "TigalapanKaos BTP" dan "Tigalapankaos BTP" disatukan
+  db.all('orders').forEach(function (o) { if (o.store && !stores[o.store.toLowerCase()]) stores[o.store.toLowerCase()] = o.store; });
+  var fresh = [], done = [], r = { added: 0, updated: 0, skippedCutover: 0, skippedMoka: [], loss: 0, read: 0 };
+  dtfproRows_(ss, DTFPRO_SHEETS_.orders).forEach(function (row) {
+    if (!/^[A-Z]+-\d{6}-\d+$/.test(row['ID Order'] || '')) return;
+    r.read++;
+    var req = reqs[row['ID Request Customer']] || null, v = dtfproOrder_(row, req, s, cal), cur = have[v.request_key];
+    if (v.store) v.store = stores[v.store.toLowerCase()] = stores[v.store.toLowerCase()] || v.store;
+    if (!cur) {
+      var day = cut[String(v.store || '').toLowerCase()];
+      if (day && localDay_(v.approved_at || v.created_at, cal) >= day) { r.skippedCutover++; return; }
+      var twin = dtfproMokaTwin_(mokaOrders, v);
+      if (twin) { r.skippedMoka.push(v.order_no + ' = ' + twin.order_no); return; }
+      var cu = mokaCustomer_(db, v.customer_name);
+      if (cu) { v.customer_id = cu.id; v.customer_name = cu.name; if (!v.wa) v.wa = cu.wa || ''; }
+      v.track_code = newResi_();
+      fresh.push(v);
+      return;
+    }
+    // Sudah ada: status hanya maju. Yang sudah dikerjakan lebih jauh di SDPHUB tidak ditimpa.
+    var next = v.status, now = cur.status, patch = null;
+    if (next === 'ditolak') { if (now === 'antrian' && !cur.started_at) patch = { status: 'ditolak', issue: v.issue }; }
+    else if (now !== 'ditolak' && (DTFPRO_RANK_[next] || 0) > (DTFPRO_RANK_[now] || 0)) {
+      patch = { status: next, started_at: cur.started_at || v.started_at };
+      if (next === 'selesai') { patch.finished_at = cur.finished_at || v.finished_at; patch.handed_at = cur.handed_at || v.handed_at; }
+    }
+    if (now === 'antrian' && !cur.started_at && (!patch || patch.status !== 'ditolak') && (cur.meter !== v.meter || cur.deadline !== v.deadline)) {
+      patch = patch || {};
+      patch.meter = v.meter; patch.film_m = v.meter; patch.items = v.items; patch.total = v.total; patch.deadline = v.deadline;
+    }
+    if (patch) { db.update('orders', cur, patch); r.updated++; if (patch.status === 'selesai') done.push(cur); }
+  });
+  var added = db.insertMany('orders', fresh);
+  r.added = added.length;
+  // Order selesai ikut statistik tepat waktu / lead time (dibaca dari catatan 'pack').
+  done = done.concat(added.filter(function (o) { return o.status === 'selesai'; }));
+  db.insertMany('audit_log', done.map(function (o) { return { at: o.handed_at, user_id: null, action: 'pack', entity: 'order', entity_id: String(o.id), detail: '"Impor DTF Pro"' }; }));
+  if (opts.loss) {
+    var seen = {};
+    db.all('logs').forEach(function (l) { if (l.type === 'Loss Sales') seen[l.order_no] = true; });
+    var rows = dtfproRows_(ss, DTFPRO_SHEETS_.loss).filter(function (l) { return /^LOSS-/.test(l['ID Loss'] || '') && !seen[l['ID Loss']]; }).map(function (l) {
+      // Alasan dibiarkan sama persis agar laporan bisa mengelompokkan; input ganda tidak dihitung (sama dengan 'Double input').
+      var dobel = /doub?le|dobel|input ulang|diinput ulang/i.test(l['Catatan'] || '');
+      return { order_no: l['ID Loss'], type: 'Loss Sales', reason: (dobel ? 'Double input' : l['Alasan Loss'] || 'Lainnya').slice(0, 300), value: Number(String(l['Potensi Rupiah'] || '').split(',')[0].replace(/[^0-9]/g, '')) || 0, counted: dobel ? 0 : 1, by_user: (l['Username'] || 'DTFPRO').slice(0, 40), at: dtfproTime_(l['Waktu Input'], cal) || Date.now() };
+    });
+    r.loss = db.insertMany('logs', rows).length;
+  }
+  return r;
+}
+function dtfproBook_() {
+  var id = PropertiesService.getScriptProperties().getProperty('DTFPRO_SPREADSHEET_ID');
+  if (!id) throw new Error('Isi Script property DTFPRO_SPREADSHEET_ID dengan ID spreadsheet DTF Pro.');
+  return SpreadsheetApp.openById(id);
+}
+function dtfproRun_(loss) {
+  var lock = LockService.getScriptLock(); lock.waitLock(25000);
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var r = dtfproSync_(makeStore_(), dtfproBook_(), { loss: loss, cutover: props.getProperty('DTFPRO_CUTOVER') });
+    SpreadsheetApp.flush();
+    props.setProperty('DTFPRO_SYNCED_AT', String(Date.now()));
+    console.log('DTF Pro: ' + r.read + ' order dibaca, ' + r.added + ' baru, ' + r.updated + ' diperbarui, ' + r.skippedCutover + ' dilewati (toko sudah pindah ke Moka), ' +
+      r.skippedMoka.length + ' dilewati (sudah ada dari nota Moka)' + (r.skippedMoka.length ? ': ' + r.skippedMoka.join(', ') : '') + (loss ? ', ' + r.loss + ' Loss Sales baru.' : '.'));
+    return r;
+  } finally { lock.releaseLock(); }
+}
+/** Jalankan sekali dari editor: impor riwayat order + Loss Sales DTF Pro. Aman diulang (tidak dobel). */
+function imporDtfPro() { return dtfproRun_(true); }
+/** Dijalankan pemicu waktu: order baru dan perubahan status dari DTF Pro. */
+function sinkronDtfPro() { return dtfproRun_(true); }
+/** Jalankan sekali dari editor: sinkron DTF Pro setiap 15 menit. */
+function pasangSinkronDtfPro() {
+  hentikanSinkronDtfPro();
+  ScriptApp.newTrigger('sinkronDtfPro').timeBased().everyMinutes(15).create();
+  sinkronDtfPro();
+}
+/** Jalankan bila semua toko sudah memakai nota Moka. Data yang sudah diimpor tetap ada. */
+function hentikanSinkronDtfPro() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'sinkronDtfPro') ScriptApp.deleteTrigger(t); });
 }
 
 // ---------- Dijalankan dari editor Apps Script ----------
