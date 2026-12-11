@@ -381,7 +381,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 29);
+  check('versi server dikirim', (await state(C.CS)).api === 30);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -507,6 +507,29 @@ async function main() {
   check('FAT boleh melihat Analysis', (await ana(C.FAT, 'month')).status === 200);
   check('CS tidak boleh melihat Analysis', (await ana(C.CS, 'day')).status === 403);
   check('tanggal tidak valid ditolak', (await ana(C.MGR, 'day', '2026-13-45')).status === 400);
+
+  console.log('# KPI dan Report');
+  r = await ana(C.MGR, 'month');
+  const kpi = r.data.kpi;
+  check('8 KPI dengan bobot usulan 100', kpi.items.length === 8 && kpi.weightTotal === 100 && kpi.items.map((i) => i.key).join() === 'revenue,outDtf,outSub,waste,reject,otd,complaint,accuracy', kpi.items.map((i) => i.key));
+  const kOf = (k, list = kpi.items) => list.find((i) => i.key === k);
+  check('nilai KPI sama dengan ringkasan', kOf('revenue').actual === r.data.current.summary.value && kOf('reject').actual === r.data.current.quality.rejectPct && kOf('otd').actual === r.data.current.ready.pct, kpi.items);
+  check('revenue tanpa target = belum diatur, komplain belum ada data', kOf('revenue').status === 'notarget' && kOf('complaint').status === 'nodata' && kOf('reject').target === 2, kpi.items);
+  check('tren periode lalu tersedia', Array.isArray(r.data.trendPrevious) && r.data.trendPrevious.length >= 28 && r.data.current.printMinPerM && r.data.current.stock);
+  check('bobot/target KPI tidak valid ditolak', (await call(master, 'PUT', '/api/admin/settings', { kpi: { reject: { target: 150, weight: 10 } } })).status === 400 && (await call(master, 'PUT', '/api/admin/settings', { kpi: { asal: { target: 1, weight: 1 } } })).status === 400);
+  check('target KPI tersimpan', (await call(master, 'PUT', '/api/admin/settings', { kpi: { revenue: { target: 2600000000, weight: 20 }, reject: { target: 50, weight: 15 } } })).status === 200 && (await state(C.MGR)).kpi.revenue.target === 2600000000);
+  r = await ana(C.MGR, 'month');
+  check('target bulanan disesuaikan hari kerja, status hijau/merah', kOf('revenue', r.data.kpi.items).target > 0 && kOf('revenue', r.data.kpi.items).target <= 2600000000 && ['ok', 'bad'].includes(kOf('revenue', r.data.kpi.items).status) && kOf('reject', r.data.kpi.items).status === 'ok' && r.data.kpi.score > 0, r.data.kpi.items.slice(0, 5));
+  check('catatan tindak lanjut tersimpan', (await call(C.SPV, 'POST', '/api/analytics/note', { period: 'month', date: today, kpi: 'reject', note: 'Cek suhu curing' })).status === 201 && kOf('reject', (await ana(C.MGR, 'month')).data.kpi.items).note?.text === 'Cek suhu curing');
+  check('catatan hanya untuk periode itu', kOf('reject', (await ana(C.MGR, 'week')).data.kpi.items).note === null);
+  check('CS tidak menulis catatan KPI', (await call(C.CS, 'POST', '/api/analytics/note', { period: 'month', date: today, kpi: 'reject', note: 'x' })).status === 403);
+  const rep = (cl, from, to = today) => call(cl, 'POST', '/api/report', { from, to });
+  r = await rep(C.MGR, today);
+  check('report hari ini: order, pembayaran, reject, bahan', r.status === 200 && r.data.orders.length >= day.summary.orders && r.data.payments.reduce((a, p) => a + p.amount, 0) === day.summary.paid && r.data.rejects.some((x) => x.meter === 3) && r.data.usage.length > 0, r.data && Object.keys(r.data));
+  check('report: nilai order sama dengan Analysis', r.data.orders.filter((o) => o.day === today && o.status !== 'ditolak').reduce((a, o) => a + o.total, 0) === day.summary.value);
+  check('report rentang > 92 hari ditolak', (await rep(C.MGR, '2020-01-01')).status === 400);
+  check('CS tidak membuka report penjualan', (await rep(C.CS, today)).status === 403);
+  check('FAT membuka report', (await rep(C.FAT, today)).status === 200);
 
   console.log('# Database customer');
   const find = async (cl, body = {}) => (await call(cl, 'POST', '/api/customers/search', body)).data;

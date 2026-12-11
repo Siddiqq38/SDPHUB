@@ -29,7 +29,8 @@ var SCHEMA = {
   audit_log: 'id#,at#,user_id#,action,entity,entity_id,detail',
   cc_baselines: 'sku_code,method,tare_g#,ref_qty#,ref_g#,note,updated_by,updated_at#',
   cycle_counts: 'id#,cc_no,scope,status,note,created_by,created_at#,closed_by,closed_at#',
-  cycle_lines: 'id#,cc_no,lot_code,sku_code,bin,system_qty#,gross_g#,counted_qty#,variance#,note,counted_by,counted_at#'
+  cycle_lines: 'id#,cc_no,lot_code,sku_code,bin,system_qty#,gross_g#,counted_qty#,variance#,note,counted_by,counted_at#',
+  kpi_notes: 'id#,period,start,kpi,note,by_user,at#'
 };
 
 var PBKDF2_ITER = 20000;               // tersimpan per akun; server Supabase memverifikasi hash yang sama
@@ -133,7 +134,7 @@ function makeStore_() {
     var sh = ss.getSheetByName(name);
     if (!sh) {
       // Tabel yang ditambahkan versi baru dibuat sendiri, tanpa menjalankan setup() lagi.
-      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
+      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads', 'kpi_notes'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
       sh = ss.insertSheet(name);
       var heads = columns_(name).map(function (c) { return c.n; });
       sh.getRange(1, 1, 1, heads.length).setNumberFormat('@').setValues([heads]).setFontWeight('bold');
@@ -1177,8 +1178,9 @@ function ranges_(period, date, cal) {
 }
 var FILM_INTERNAL_ = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak'];
 // Head to head PET film: print bagus dibanding semua pemakaian lain.
-function film_(data, range) {
-  var rows = data.ledger.filter(function (l) { return l.at >= range.from && l.at < range.to && data.filmSkus.indexOf(l.sku_code) >= 0 && ['Produksi', 'Test print', 'Reject', 'Refund', 'Waste', 'Habis', 'Opname'].concat(FILM_INTERNAL_).indexOf(l.type) >= 0 && (l.qty < 0 || l.type === 'Produksi'); });
+function film_(data, range, skus) {
+  skus = skus || data.filmSkus;
+  var rows = data.ledger.filter(function (l) { return l.at >= range.from && l.at < range.to && skus.indexOf(l.sku_code) >= 0 && ['Produksi', 'Test print', 'Reject', 'Refund', 'Waste', 'Habis', 'Opname'].concat(FILM_INTERNAL_).indexOf(l.type) >= 0 && (l.qty < 0 || l.type === 'Produksi'); });
   var total2 = function (list) { return round1_(list.reduce(function (a, l) { return a - l.qty; }, 0)); };
   var of = function (types) { return total2(rows.filter(function (l) { return types.indexOf(l.type) >= 0; })); };
   var good = of(['Produksi']), test = of(['Test print']), reject = of(['Reject']), refund = of(['Refund']), waste = of(['Waste']), other = of(['Habis', 'Opname']), internal = of(FILM_INTERNAL_);
@@ -1237,7 +1239,87 @@ function summarize_(data, range, now, cfg) {
     var list = lost.filter(function (l) { return reasonOf(l.reason) === reason; });
     return { reason: reason, count: list.length, value: sum(list, function (l) { return l.value || 0; }) };
   }).sort(function (a, b) { return b.value - a.value || (a.reason < b.reason ? -1 : 1); });
-  return { summary: summary, machines: machines, ready: ready, quality: quality, sales: sales, loss: { count: lost.length, value: sum(lost, function (l) { return l.value || 0; }), reasons: reasons }, film: film_(data, range) };
+  // Rata-rata menit cetak per meter (mulai sampai selesai cetak), termasuk order DTF Pro.
+  var timed = finished.filter(function (o) { return o.started_at && o.finished_at > o.started_at && o.meter > 0 && (o.finished_at - o.started_at) < 2 * 864e5; });
+  var perM = function (service) {
+    var list = timed.filter(function (o) { return o.service === service; }), m = sum(list, function (o) { return o.meter; });
+    return m > 0 ? round1_(sum(list, function (o) { return (o.finished_at - o.started_at) / 60000; }) / m) : null;
+  };
+  var counted = (data.cycle || []).filter(function (l) { return inside(l.at); });
+  var accurate = counted.filter(function (l) { var d = Math.abs(l.counted - l.system); return d < 1e-9 || (l.system > 0 && (d / l.system) * 100 <= 2 + 1e-9); }).length;
+  return { summary: summary, machines: machines, ready: ready, quality: quality, sales: sales, loss: { count: lost.length, value: sum(lost, function (l) { return l.value || 0; }), reasons: reasons }, film: film_(data, range),
+    printMinPerM: { dtf: perM('dtf'), sub: perM('sub') }, stock: { lines: counted.length, accurate: accurate, pct: pct_(accurate, counted.length) }, material: film_(data, range, data.meterSkus) };
+}
+
+// ---------- KPI (sama dengan src/lib/analytics.ts) ----------
+var KPI_DEFS = [
+  { key: 'revenue', name: 'Revenue', unit: 'rp', dir: 'up', target: null, weight: 20, monthly: true, formula: 'Total nilai order DTF + Sublim (semua sumber, termasuk Moka dan DTF Pro)' },
+  { key: 'outDtf', name: 'Output cetak DTF', unit: 'm', dir: 'up', target: null, weight: 15, monthly: true, formula: 'Total meter DTF selesai cetak' },
+  { key: 'outSub', name: 'Output cetak Sublim', unit: 'm', dir: 'up', target: null, weight: 10, monthly: true, formula: 'Total meter sublim selesai press' },
+  { key: 'waste', name: 'Material waste rate', unit: '%', dir: 'down', target: 8, weight: 15, formula: '(Bahan terpakai - bahan jadi produk) / bahan terpakai, PET film dan kertas' },
+  { key: 'reject', name: 'Internal reject rate', unit: '%', dir: 'down', target: 2, weight: 15, formula: 'Meter reject / total meter cetak' },
+  { key: 'otd', name: 'On-Time Delivery (OTD)', unit: '%', dir: 'up', target: 95, weight: 10, formula: 'Order siap sesuai janji (deadline atau SLA) / order siap' },
+  { key: 'complaint', name: 'Complaint / retur rate', unit: '%', dir: 'down', target: 1, weight: 5, formula: 'Order dikomplain / total order (butuh log komplain)' },
+  { key: 'accuracy', name: 'Stock Accuracy', unit: '%', dir: 'up', target: 95, weight: 10, formula: 'Roll / kemasan dengan selisih <= 2% / semua yang dihitung di Cycle Count' }
+];
+var WORKDAYS_PER_MONTH = 26;
+function kpiConfig_(raw) {
+  var saved = {};
+  try { saved = raw ? JSON.parse(raw) : {}; } catch (e) { saved = {}; }
+  var out = {};
+  KPI_DEFS.forEach(function (d) {
+    var x = saved && typeof saved === 'object' ? saved[d.key] : null;
+    var target = x && ('target' in x) ? (typeof x.target === 'number' && isFinite(x.target) && x.target >= 0 ? x.target : null) : d.target;
+    var weight = x && typeof x.weight === 'number' && isFinite(x.weight) && x.weight >= 0 ? x.weight : d.weight;
+    out[d.key] = { target: target, weight: weight };
+  });
+  return out;
+}
+function kpiCheck_(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw err_(400, 'Format KPI tidak valid');
+  var out = {};
+  Object.keys(v).forEach(function (k) {
+    var d = KPI_DEFS.filter(function (x) { return x.key === k; })[0], x = v[k];
+    if (!d) throw err_(400, 'KPI "' + k + '" tidak dikenal');
+    if (!x || typeof x !== 'object') throw err_(400, 'Format KPI tidak valid');
+    var t = x.target, w = x.weight;
+    if (t !== null && !(typeof t === 'number' && isFinite(t) && t >= 0 && t < 1e13)) throw err_(400, 'Target ' + d.name + ' harus angka 0 atau lebih, atau kosong');
+    if (d.unit === '%' && t !== null && t > 100) throw err_(400, 'Target ' + d.name + ' maksimal 100%');
+    if (!(typeof w === 'number' && isFinite(w) && w >= 0 && w <= 100)) throw err_(400, 'Bobot ' + d.name + ' diisi 0 sampai 100');
+    out[k] = { target: t, weight: w };
+  });
+  return JSON.stringify(out);
+}
+function workDays_(range, now, cal) {
+  var n = 0, end = Math.min(range.to, now);
+  for (var t = range.from; t < end; t += 864e5) {
+    var full = effective_(t, t + 864e5, cal);
+    if (full > 0) n += Math.min(1, effective_(t, Math.min(t + 864e5, end), cal) / full);
+  }
+  return Math.round(n * 100) / 100;
+}
+function kpis_(s, cfgKpi, days) {
+  var mach = function (m) { return s.machines.filter(function (x) { return x.machine === m; })[0]; };
+  var actual = { revenue: s.summary.value, outDtf: mach('dtf').meter, outSub: mach('cal').meter, waste: s.material.total > 0 ? round1_(100 - (s.material.yield || 0)) : null,
+    reject: s.quality.rejectPct, otd: s.ready.pct, complaint: null, accuracy: s.stock.pct };
+  var items = KPI_DEFS.map(function (d) {
+    var c = cfgKpi[d.key] || { target: d.target, weight: d.weight }, target = c.target, auto = false;
+    if (d.monthly && target !== null) target = Math.round((target / WORKDAYS_PER_MONTH) * days * 10) / 10;
+    if (target === null && (d.key === 'outDtf' || d.key === 'outSub')) {
+      var cap = mach(d.key === 'outDtf' ? 'dtf' : 'subp').capacity;
+      if (cap) { target = round1_((cap * TARGETS.utilMin) / 100); auto = true; }
+    }
+    if (d.unit === 'rp' && target !== null) target = Math.round(target);
+    var v = actual[d.key], status = 'nodata', score = null;
+    if (v !== null && v !== undefined) {
+      if (target === null) status = 'notarget';
+      else if (d.dir === 'up') { status = v >= target ? 'ok' : 'bad'; score = target > 0 ? Math.min(1, v / target) : 1; }
+      else { status = v <= target ? 'ok' : 'bad'; score = v <= target ? 1 : v > 0 ? Math.max(0, target / v) : 0; }
+    }
+    return { key: d.key, name: d.name, unit: d.unit, dir: d.dir, formula: d.formula, weight: c.weight, target: target, auto: auto, actual: v === undefined ? null : v, status: status, score: score === null ? null : Math.round(score * 1000) / 1000 };
+  });
+  var scored = items.filter(function (i) { return i.score !== null && i.weight > 0; }), w = scored.reduce(function (a, i) { return a + i.weight; }, 0);
+  return { items: items, score: w > 0 ? round1_((scored.reduce(function (a, i) { return a + i.weight * i.score; }, 0) / w) * 100) : null, weightUsed: w, weightTotal: items.reduce(function (a, i) { return a + i.weight; }, 0) };
 }
 // Kelompok waktu grafik: harian = 14 hari sampai tanggal itu; mingguan dan bulanan = per hari; tahunan = per bulan.
 function buckets_(period, date, cal) {
@@ -1261,30 +1343,96 @@ function trend_(data, list) {
     var finished = data.orders.filter(function (o) { return inside(o.finished_at); });
     var meter = function (service) { return round1_(sum(finished.filter(function (o) { return o.service === service; }), function (o) { return o.meter; })); };
     var f = film_(data, b);
-    return { filmGood: f.good, filmLoss: round1_(f.total - f.good), key: b.key, orders: created.length, value: sum(created, function (o) { return o.total; }), paid: sum(data.payments.filter(function (p) { return inside(p.at); }), function (p) { return p.amount; }), dtf: meter('dtf'), sub: meter('sub') };
+    var rejectM = round1_(sum(data.logs.filter(function (l) { return l.type === 'Reject' && inside(l.at); }), function (l) { var m = /([0-9]+(?:\.[0-9]+)?) m /.exec(l.reason); return m ? Number(m[1]) : 0; }));
+    return { filmGood: f.good, filmLoss: round1_(f.total - f.good), rejectM: rejectM, key: b.key, orders: created.length, value: sum(created, function (o) { return o.total; }), paid: sum(data.payments.filter(function (p) { return inside(p.at); }), function (p) { return p.amount; }), dtf: meter('dtf'), sub: meter('sub') };
   });
 }
 function report_(data, period, date, now, cfg) {
   var r = ranges_(period, date, cfg.cal);
-  return { period: period, date: date, targets: TARGETS,
+  var current = summarize_(data, r.current, now, cfg), previous = summarize_(data, r.previous, now, cfg), kc = data.kpi || kpiConfig_(null);
+  var kNow = kpis_(current, kc, workDays_(r.current, now, cfg.cal)), kBefore = kpis_(previous, kc, workDays_(r.previous, now, cfg.cal)), notes = data.notes || [];
+  var kpi = { score: kNow.score, previousScore: kBefore.score, weightUsed: kNow.weightUsed, weightTotal: kNow.weightTotal,
+    items: kNow.items.map(function (i) {
+      var p = kBefore.items.filter(function (x) { return x.key === i.key; })[0];
+      var n = notes.filter(function (x) { return x.kpi === i.key; }).sort(function (a, b) { return b.at - a.at; })[0];
+      var o = {}; Object.keys(i).forEach(function (k) { o[k] = i[k]; });
+      o.previous = p.actual; o.previousTarget = p.target; o.previousStatus = p.status; o.note = n ? { text: n.note, by: n.by, at: n.at } : null;
+      return o;
+    }) };
+  return { period: period, date: date, targets: TARGETS, kpi: kpi,
     from: localDay_(r.current.from, cfg.cal), to: localDay_(r.current.to - 1, cfg.cal), previousFrom: localDay_(r.previous.from, cfg.cal), previousTo: localDay_(r.previous.to - 1, cfg.cal),
-    current: summarize_(data, r.current, now, cfg), previous: summarize_(data, r.previous, now, cfg), trend: trend_(data, buckets_(period, date, cfg.cal)) };
+    current: current, previous: previous, trend: trend_(data, buckets_(period, date, cfg.cal)),
+    trendPrevious: period === 'day' ? null : trend_(data, buckets_(period, localDay_(r.previous.from, cfg.cal), cfg.cal)) };
 }
 function analytics_(ctx, b) {
   allow_(ctx, ['manager', 'spv', 'fat'], 'analysis');
   var db = ctx.db, period = one_(b, 'period', ['day', 'week', 'month', 'year']), date = str_(b, 'date', 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid');
-  var cfg = planConfig_(settings_(db));
+  var raw = settings_(db), cfg = planConfig_(raw);
+  var start = localDay_(ranges_(period, date, cfg.cal).current.from, cfg.cal);
+  var ccPosted = {};
+  db.all('cycle_counts').forEach(function (cc) { if (cc.status === 'diposting') ccPosted[cc.cc_no] = cc.closed_at; });
   var data = {
+    kpi: kpiConfig_(raw.kpi),
+    notes: db.filter('kpi_notes', function (n) { return n.period === period && n.start === start; }).map(function (n) { return { kpi: n.kpi, note: n.note || '', by: n.by_user, at: n.at }; }),
+    cycle: db.filter('cycle_lines', function (l) { return ccPosted[l.cc_no] && l.counted_qty !== null && l.counted_qty !== '' && l.system_qty !== null && l.system_qty !== ''; }).map(function (l) { return { at: ccPosted[l.cc_no], system: Number(l.system_qty), counted: Number(l.counted_qty) }; }),
     orders: db.all('orders').slice().sort(function (a, c) { return a.id - c.id; }),
     payments: db.all('payments'), logs: db.all('logs'),
     ledger: db.all('stock_ledger').map(function (l) { return { sku_code: l.sku_code, type: l.type, qty: l.qty || 0, at: l.at, note: l.note }; }),
     filmSkus: db.filter('skus', function (k) { return isMaterial_(k) && k.machine === 'dtf' && k.unit === 'meter'; }).map(function (k) { return k.code; }),
     meterSkus: db.filter('skus', function (k) { return isMaterial_(k) && k.unit === 'meter' && PACKAGE_SKUS.indexOf(k.code) < 0; }).map(function (k) { return k.code; }),
     ready: db.filter('audit_log', function (a) { return a.action === 'pack' || a.action === 'packed'; }).map(function (a) { return { id: Number(a.entity_id), at: a.at }; })
+      // Order DTF Pro tidak lewat tombol kemas di SDPHUB: siap = selesai di DTF Pro.
+      .concat(db.filter('orders', function (o) { return o.source === 'DTF Pro' && o.finished_at; }).map(function (o) { return { id: o.id, at: o.finished_at }; }))
   };
   data.firstOrderAt = data.orders.length ? data.orders.reduce(function (m, o) { return Math.min(m, o.created_at); }, Infinity) : null;
   return { status: 200, data: report_(data, period, date, Date.now(), cfg) };
+}
+// Catatan penyebab / tindak lanjut satu KPI pada satu periode (sama dengan src/routes/analytics.ts).
+function analyticsNote_(ctx, b) {
+  allow_(ctx, ['manager', 'spv', 'fat'], 'analysis');
+  var period = one_(b, 'period', ['day', 'week', 'month', 'year']), date = str_(b, 'date', 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid');
+  var kpi = one_(b, 'kpi', KPI_DEFS.map(function (d) { return d.key; })), note = opt_(b, 'note', 500) || '';
+  var cfg = planConfig_(settings_(ctx.db)), start = localDay_(ranges_(period, date, cfg.cal).current.from, cfg.cal);
+  ctx.db.insert('kpi_notes', { period: period, start: start, kpi: kpi, note: note, by_user: ctx.user.code, at: Date.now() });
+  audit_(ctx, 'kpi_note', 'kpi', kpi, { period: period, start: start });
+  return { status: 201, data: { ok: true } };
+}
+
+// ---------- Report rentang tanggal (sama dengan src/routes/report.ts) ----------
+var REPORT_MAX_DAYS = 92;
+function rangeReport_(ctx, b) {
+  allow_(ctx, ['manager', 'spv', 'fat'], 'laporan');
+  var db = ctx.db;
+  function day_(k) { var d = str_(b, k, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid'); return d; }
+  var first = day_('from'), last = day_('to');
+  var length = (Date.parse(last + 'T00:00:00Z') - Date.parse(first + 'T00:00:00Z')) / 864e5 + 1;
+  if (length < 1 || length > REPORT_MAX_DAYS) throw err_(400, 'Rentang tanggal 1 sampai ' + REPORT_MAX_DAYS + ' hari, tanggal akhir tidak boleh sebelum tanggal awal');
+  var cal = calendar_(settings_(db)), from = Date.parse(first + 'T00:00:00Z') - cal.offsetMin * 60000, to = from + length * 864e5;
+  var inside = function (t) { return t !== null && t !== undefined && t !== '' && t >= from && t < to; };
+  var dayOf = function (t) { return localDay_(t, cal); };
+  var meterOf = function (r) { var m = /([0-9]+(?:\.[0-9]+)?) m /.exec(r); return m ? Number(m[1]) : 0; };
+  var orders = db.filter('orders', function (o) { return inside(o.created_at) || inside(o.finished_at); }).sort(function (a, c) { return a.created_at - c.created_at || a.id - c.id; });
+  var byId = {}, byNo = {};
+  db.all('orders').forEach(function (o) { byId[o.id] = o; });
+  orders.forEach(function (o) { byNo[o.order_no] = o; });
+  var paid = {};
+  db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + (p.amount || 0); });
+  var pays = db.filter('payments', function (p) { return inside(p.at) && byId[p.order_id]; }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
+  var logs = db.filter('logs', function (l) { return inside(l.at); }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
+  var skus = {};
+  db.all('skus').forEach(function (k) { skus[k.code] = k; });
+  var usage = db.filter('stock_ledger', function (l) { var k = skus[l.sku_code]; return inside(l.at) && k && isMaterial_(k) && ((l.qty || 0) < 0 || l.type === 'Produksi'); }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
+  return { status: 200, data: {
+    from: first, to: last,
+    orders: orders.map(function (o) { return { no: o.order_no, day: dayOf(o.created_at), created: o.created_at, started: o.started_at || null, finished: o.finished_at || null, doneDay: o.finished_at ? dayOf(o.finished_at) : null,
+      status: o.status, service: o.service, type: o.type, source: o.source, store: o.store || '-', customer: o.customer_name, meter: o.meter, total: o.total, paid: o.source === 'DTF Pro' ? o.total : (paid[o.id] || 0) }; }),
+    payments: pays.map(function (p) { var o = byId[p.order_id]; return { day: dayOf(p.at), at: p.at, amount: p.amount, order: o.order_no, service: o.service, store: o.store || '-', source: o.source }; }),
+    rejects: logs.filter(function (l) { return l.type === 'Reject'; }).map(function (l) { var o = byNo[l.order_no]; return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf(l.reason), service: o ? o.service : null, store: (o && o.store) || '-' }; }),
+    loss: logs.filter(function (l) { return l.type === 'Loss Sales' && l.counted; }).map(function (l) { return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value || 0 }; }),
+    usage: usage.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, qty: Math.round(-(l.qty || 0) * 1000) / 1000 }; })
+  } };
 }
 
 // ---------- Laporan Harian (sama dengan src/routes/daily.ts) ----------
@@ -2218,7 +2366,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 29, features: ['putawayMany'], shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 30, features: ['putawayMany', 'report', 'kpi'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2370,6 +2518,8 @@ function route_(req, holder) {
   if (method === 'POST' && (m = /^\/api\/orders\/(\d+)\/([a-z-]+)$/.exec(path))) return orderAction_(ctx, Number(m[1]), m[2], b);
 
   if (method === 'POST' && path === '/api/analytics') return analytics_(ctx, b);
+  if (method === 'POST' && path === '/api/analytics/note') return analyticsNote_(ctx, b);
+  if (method === 'POST' && path === '/api/report') return rangeReport_(ctx, b);
   if (method === 'POST' && (m = /^\/api\/customers\/(pick|search|bulk|update)$/.exec(path))) return customers_(ctx, m[1], b);
   if (method === 'POST' && (path === '/api/daily' || path === '/api/daily/submit')) return daily_(ctx, path === '/api/daily/submit', b);
   if (method === 'POST' && (m = /^\/api\/capacity\/(check|loss|overtime|shift)$/.exec(path))) return capacityRoute_(ctx, m[1], b);
@@ -2586,7 +2736,8 @@ function route_(req, holder) {
     if (!keys.length) throw err_(400, 'Tidak ada perubahan');
     keys.forEach(function (key2) {
       var v = b[key2];
-      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (key2 === 'kpi') { b.kpi = kpiCheck_(v); return; }
       if (key2 === 'shift2_start') { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw err_(400, 'Jam mulai shift 2 ditulis seperti 16:30'); return; }
       if (key2 === 'work_blocks') { if (typeof v !== 'string' || !validBlocks_(v)) throw err_(400, 'Jam produksi ditulis seperti 09:00-12:00,13:00-21:30'); return; }
       if (key2 === 'capPct' && v !== null && v > 100) throw err_(400, 'Persen kapasitas maksimal 100');

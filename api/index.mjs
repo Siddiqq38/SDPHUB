@@ -34188,6 +34188,282 @@ orderRoutes.post("/:id/handover", async (c) => {
   }));
 });
 
+// src/lib/analytics.ts
+var TARGETS = { ontimeMin: 95, rejectMax: 2, wasteMax: 3, utilMin: 70, utilMax: 90 };
+var DAY3 = 864e5;
+var KPI_DEFS = [
+  { key: "revenue", name: "Revenue", unit: "rp", dir: "up", target: null, weight: 20, monthly: true, formula: "Total nilai order DTF + Sublim (semua sumber, termasuk Moka dan DTF Pro)" },
+  { key: "outDtf", name: "Output cetak DTF", unit: "m", dir: "up", target: null, weight: 15, monthly: true, formula: "Total meter DTF selesai cetak" },
+  { key: "outSub", name: "Output cetak Sublim", unit: "m", dir: "up", target: null, weight: 10, monthly: true, formula: "Total meter sublim selesai press" },
+  { key: "waste", name: "Material waste rate", unit: "%", dir: "down", target: 8, weight: 15, formula: "(Bahan terpakai - bahan jadi produk) / bahan terpakai, PET film dan kertas" },
+  { key: "reject", name: "Internal reject rate", unit: "%", dir: "down", target: 2, weight: 15, formula: "Meter reject / total meter cetak" },
+  { key: "otd", name: "On-Time Delivery (OTD)", unit: "%", dir: "up", target: 95, weight: 10, formula: "Order siap sesuai janji (deadline atau SLA) / order siap" },
+  { key: "complaint", name: "Complaint / retur rate", unit: "%", dir: "down", target: 1, weight: 5, formula: "Order dikomplain / total order (butuh log komplain)" },
+  { key: "accuracy", name: "Stock Accuracy", unit: "%", dir: "up", target: 95, weight: 10, formula: "Roll / kemasan dengan selisih <= 2% / semua yang dihitung di Cycle Count" }
+];
+var WORKDAYS_PER_MONTH = 26;
+function kpiConfig(raw2) {
+  let saved = {};
+  try {
+    saved = raw2 ? JSON.parse(raw2) : {};
+  } catch {
+    saved = {};
+  }
+  const out = {};
+  for (const d of KPI_DEFS) {
+    const s = saved && typeof saved === "object" ? saved[d.key] : null;
+    const target = s && "target" in s ? typeof s.target === "number" && Number.isFinite(s.target) && s.target >= 0 ? s.target : null : d.target;
+    const weight = s && typeof s.weight === "number" && Number.isFinite(s.weight) && s.weight >= 0 ? s.weight : d.weight;
+    out[d.key] = { target, weight };
+  }
+  return out;
+}
+function kpiCheck(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "Format KPI tidak valid" };
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    const d = KPI_DEFS.find((d2) => d2.key === k);
+    if (!d) return { error: `KPI "${k}" tidak dikenal` };
+    if (!x || typeof x !== "object") return { error: "Format KPI tidak valid" };
+    const t = x.target, w = x.weight;
+    if (t !== null && !(typeof t === "number" && Number.isFinite(t) && t >= 0 && t < 1e13)) return { error: `Target ${d.name} harus angka 0 atau lebih, atau kosong` };
+    if (d.unit === "%" && t !== null && t > 100) return { error: `Target ${d.name} maksimal 100%` };
+    if (!(typeof w === "number" && Number.isFinite(w) && w >= 0 && w <= 100)) return { error: `Bobot ${d.name} diisi 0 sampai 100` };
+    out[k] = { target: t, weight: w };
+  }
+  return JSON.stringify(out);
+}
+var round1 = (n) => Math.round(n * 10) / 10;
+var pct = (a, b) => b > 0 ? round1(a / b * 100) : null;
+var dayStart2 = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
+var iso = (t) => new Date(t).toISOString().slice(0, 10);
+function ranges(period, date, cal) {
+  const base = Date.parse(date + "T00:00:00Z");
+  const d = new Date(base);
+  let first = date, next, previous;
+  if (period === "day") {
+    next = iso(base + DAY3);
+    let p = base - DAY3;
+    for (let i = 0; i < 14 && !effectiveSeconds(dayStart2(iso(p), cal), dayStart2(iso(p), cal) + DAY3, cal); i++) p -= DAY3;
+    previous = iso(p);
+  } else if (period === "week") {
+    const monday = base - (d.getUTCDay() + 6) % 7 * DAY3;
+    first = iso(monday);
+    next = iso(monday + 7 * DAY3);
+    previous = iso(monday - 7 * DAY3);
+  } else if (period === "month") {
+    first = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+    next = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    previous = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));
+  } else {
+    first = `${d.getUTCFullYear()}-01-01`;
+    next = `${d.getUTCFullYear() + 1}-01-01`;
+    previous = `${d.getUTCFullYear() - 1}-01-01`;
+  }
+  const current = { from: dayStart2(first, cal), to: dayStart2(next, cal) };
+  const prev = period === "day" ? { from: dayStart2(previous, cal), to: dayStart2(previous, cal) + DAY3 } : { from: dayStart2(previous, cal), to: current.from };
+  return { current, previous: prev };
+}
+var INTERNAL = ["Cek nozzle", "Test print QC", "Test PET film baru", "Margin akhir roll", "Margin cetak"];
+function film(data, range, skus = data.filmSkus) {
+  const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && skus.includes(l.sku_code) && ["Produksi", "Test print", ...INTERNAL, "Reject", "Refund", "Waste", "Habis", "Opname"].includes(l.type) && (l.qty < 0 || l.type === "Produksi"));
+  const of = (...types2) => round1(rows.filter((l) => types2.includes(l.type)).reduce((a, l) => a - l.qty, 0));
+  const good = of("Produksi"), test = of("Test print"), reject = of("Reject"), refund = of("Refund"), waste = of("Waste"), other = of("Habis", "Opname"), internal = of(...INTERNAL);
+  const total = round1(good + test + internal + reject + refund + waste + other);
+  const keys = [...new Set(rows.filter((l) => l.type !== "Produksi").map((l) => l.type + "|" + (l.note || "Tanpa keterangan")))];
+  const reasons = keys.map((k) => {
+    const [type, reason] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
+    return { type, reason, meter: of2(rows.filter((l) => l.type === type && (l.note || "Tanpa keterangan") === reason)) };
+  }).sort((a, b) => b.meter - a.meter || (a.type + a.reason < b.type + b.reason ? -1 : 1)).slice(0, 20);
+  return { total, good, test, internal, reject, refund, waste, other, yield: pct(good, total), reasons };
+}
+var of2 = (list) => round1(list.reduce((a, l) => a - l.qty, 0));
+function summarize(data, range, now2, cfg) {
+  const inside = (t) => t != null && t >= range.from && t < range.to;
+  const sum = (list, f) => list.reduce((a, x) => a + f(x), 0);
+  const created = data.orders.filter((o) => inside(o.created_at) && o.status !== "ditolak");
+  const value = sum(created, (o) => o.total);
+  const summary = {
+    orders: created.length,
+    meter: round1(sum(created, (o) => o.meter)),
+    value,
+    paid: sum(data.payments.filter((p) => inside(p.at)), (p) => p.amount),
+    aov: created.length ? Math.round(value / created.length) : 0
+  };
+  const finished = data.orders.filter((o) => inside(o.finished_at));
+  const meterOf3 = (service) => sum(finished.filter((o) => o.service === service), (o) => o.meter);
+  const end = Math.min(range.to, now2);
+  const begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart2(localDay(data.firstOrderAt, cfg.cal), cfg.cal));
+  const machines = ["dtf", "subp", "cal"].map((m) => {
+    const meter = round1(meterOf3(m === "dtf" ? "dtf" : "sub"));
+    const norm3 = cfg.norms[m];
+    const capacity = norm3 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm3) : null;
+    return { machine: m, meter, capacity, util: capacity ? pct(meter, capacity) : null };
+  });
+  const byId = new Map(data.orders.map((o) => [o.id, o]));
+  const done = data.ready.filter((r) => inside(r.at) && byId.has(r.id) && r.at >= byId.get(r.id).created_at).map((r) => ({ o: byId.get(r.id), at: r.at }));
+  const onTime = done.filter(({ o, at }) => at <= (o.deadline ? deadlineTime(o.deadline, cfg.cal) : slaDue(o.approved_at ?? o.created_at, cfg.cal))).length;
+  const leads = done.filter(({ o }) => o.approved_at).map(({ o, at }) => (at - o.approved_at) / 36e5);
+  const ready = { count: done.length, ontime: onTime, pct: pct(onTime, done.length), leadHours: leads.length ? round1(sum(leads, (x) => x) / leads.length) : null };
+  const produced = round1(sum(finished, (o) => o.meter));
+  const rejectM = round1(sum(data.logs.filter((l) => l.type === "Reject" && inside(l.at)), (l) => Number(/([0-9]+(?:\.[0-9]+)?) m /.exec(l.reason)?.[1] ?? 0)));
+  const used = data.ledger.filter((l) => inside(l.at) && (l.qty < 0 || l.type === "Produksi") && data.meterSkus.includes(l.sku_code) && ["Produksi", "Test print", "Reject", "Refund", "Waste"].includes(l.type));
+  const usedOf = (type) => round1(sum(used.filter((l) => !type || l.type === type), (l) => -l.qty));
+  const quality = { produced, rejectM, rejectPct: pct(rejectM, produced), usedM: usedOf(), testM: usedOf("Test print"), wasteM: usedOf("Waste"), wastePct: pct(usedOf("Waste"), usedOf()) };
+  const group = (keys, of) => keys.map((key) => {
+    const list = created.filter((o) => of(o) === key);
+    return { key, orders: list.length, meter: round1(sum(list, (o) => o.meter)), value: sum(list, (o) => o.total) };
+  });
+  const names = [...new Set(created.map((o) => o.customer_name))];
+  const sales = {
+    service: group(["dtf", "sub"], (o) => o.service),
+    type: group(["retail", "maklon"], (o) => o.type),
+    source: group(["WhatsApp", "Datang langsung", "Toko", "Moka", "DTF Pro"], (o) => o.source),
+    top: group(names, (o) => o.customer_name).sort((a, b) => b.value - a.value || (a.key < b.key ? -1 : 1)).slice(0, 10)
+  };
+  const lost = data.logs.filter((l) => l.type === "Loss Sales" && l.counted && inside(l.at));
+  const reasonOf = (r) => r.startsWith("Kapasitas penuh") ? "Kapasitas penuh" : r;
+  const reasons = [...new Set(lost.map((l) => reasonOf(l.reason)))].map((reason) => {
+    const list = lost.filter((l) => reasonOf(l.reason) === reason);
+    return { reason, count: list.length, value: sum(list, (l) => l.value ?? 0) };
+  }).sort((a, b) => b.value - a.value || (a.reason < b.reason ? -1 : 1));
+  const loss = { count: lost.length, value: sum(lost, (l) => l.value ?? 0), reasons };
+  const timed = finished.filter((o) => o.started_at && o.finished_at > o.started_at && o.meter > 0 && o.finished_at - o.started_at < 2 * DAY3);
+  const perM = (service) => {
+    const list = timed.filter((o) => o.service === service);
+    const m = sum(list, (o) => o.meter);
+    return m > 0 ? round1(sum(list, (o) => (o.finished_at - o.started_at) / 6e4) / m) : null;
+  };
+  const printMinPerM = { dtf: perM("dtf"), sub: perM("sub") };
+  const counted = (data.cycle ?? []).filter((l) => inside(l.at));
+  const accurate = counted.filter((l) => {
+    const d = Math.abs(l.counted - l.system);
+    return d < 1e-9 || l.system > 0 && d / l.system * 100 <= 2 + 1e-9;
+  }).length;
+  const stock = { lines: counted.length, accurate, pct: pct(accurate, counted.length) };
+  const material = film(data, range, data.meterSkus);
+  return { summary, machines, ready, quality, sales, loss, film: film(data, range), printMinPerM, stock, material };
+}
+function workDays(range, now2, cal) {
+  let n = 0;
+  const end = Math.min(range.to, now2);
+  for (let t = range.from; t < end; t += DAY3) {
+    const full = effectiveSeconds(t, t + DAY3, cal);
+    if (full > 0) n += Math.min(1, effectiveSeconds(t, Math.min(t + DAY3, end), cal) / full);
+  }
+  return Math.round(n * 100) / 100;
+}
+function kpis(s, cfgKpi, days2, utilMin = TARGETS.utilMin) {
+  const actual = {
+    revenue: s.summary.value,
+    outDtf: s.machines.find((m) => m.machine === "dtf").meter,
+    outSub: s.machines.find((m) => m.machine === "cal").meter,
+    waste: s.material.total > 0 ? round1(100 - (s.material.yield ?? 0)) : null,
+    reject: s.quality.rejectPct,
+    otd: s.ready.pct,
+    complaint: null,
+    accuracy: s.stock.pct
+  };
+  const items = KPI_DEFS.map((d) => {
+    const c = cfgKpi[d.key] ?? { target: d.target, weight: d.weight };
+    let target = c.target, auto = false;
+    if (d.monthly && target !== null) target = Math.round(target / WORKDAYS_PER_MONTH * days2 * 10) / 10;
+    if (target === null && (d.key === "outDtf" || d.key === "outSub")) {
+      const cap = s.machines.find((m) => m.machine === (d.key === "outDtf" ? "dtf" : "subp")).capacity;
+      if (cap) {
+        target = round1(cap * utilMin / 100);
+        auto = true;
+      }
+    }
+    if (d.unit === "rp" && target !== null) target = Math.round(target);
+    const v = actual[d.key];
+    let status = "nodata", score = null;
+    if (v !== null && v !== void 0) {
+      if (target === null) status = "notarget";
+      else if (d.dir === "up") {
+        status = v >= target ? "ok" : "bad";
+        score = target > 0 ? Math.min(1, v / target) : 1;
+      } else {
+        status = v <= target ? "ok" : "bad";
+        score = v <= target ? 1 : v > 0 ? Math.max(0, target / v) : 0;
+      }
+    }
+    return { key: d.key, name: d.name, unit: d.unit, dir: d.dir, formula: d.formula, weight: c.weight, target, auto, actual: v ?? null, status, score: score === null ? null : Math.round(score * 1e3) / 1e3 };
+  });
+  const scored = items.filter((i) => i.score !== null && i.weight > 0);
+  const w = scored.reduce((a, i) => a + i.weight, 0);
+  return { items, score: w > 0 ? round1(scored.reduce((a, i) => a + i.weight * i.score, 0) / w * 100) : null, weightUsed: w, weightTotal: items.reduce((a, i) => a + i.weight, 0) };
+}
+function buckets(period, date, cal) {
+  const { from, to } = ranges(period, date, cal).current;
+  const out = [];
+  if (period === "year") {
+    const year = Number(date.slice(0, 4));
+    for (let m = 0; m < 12; m++) {
+      const first = iso(Date.UTC(year, m, 1));
+      out.push({ key: first.slice(0, 7), from: dayStart2(first, cal), to: dayStart2(iso(Date.UTC(year, m + 1, 1)), cal) });
+    }
+  } else {
+    for (let t = period === "day" ? from - 13 * DAY3 : from; t < to; t += DAY3) out.push({ key: localDay(t, cal), from: t, to: t + DAY3 });
+  }
+  return out;
+}
+function trend(data, list) {
+  const sum = (items, f) => items.reduce((a, x) => a + f(x), 0);
+  return list.map((b) => {
+    const inside = (t) => t != null && t >= b.from && t < b.to;
+    const created = data.orders.filter((o) => inside(o.created_at) && o.status !== "ditolak");
+    const finished = data.orders.filter((o) => inside(o.finished_at));
+    const meter = (service) => round1(sum(finished.filter((o) => o.service === service), (o) => o.meter));
+    const f = film(data, b);
+    const rejectM = round1(sum(data.logs.filter((l) => l.type === "Reject" && inside(l.at)), (l) => Number(/([0-9]+(?:\.[0-9]+)?) m /.exec(l.reason)?.[1] ?? 0)));
+    return {
+      filmGood: f.good,
+      filmLoss: round1(f.total - f.good),
+      rejectM,
+      key: b.key,
+      orders: created.length,
+      value: sum(created, (o) => o.total),
+      paid: sum(data.payments.filter((p) => inside(p.at)), (p) => p.amount),
+      dtf: meter("dtf"),
+      sub: meter("sub")
+    };
+  });
+}
+function report(data, period, date, now2, cfg) {
+  const r = ranges(period, date, cfg.cal);
+  const current = summarize(data, r.current, now2, cfg), previous = summarize(data, r.previous, now2, cfg);
+  const kc = data.kpi ?? kpiConfig(null);
+  const kpiNow = kpis(current, kc, workDays(r.current, now2, cfg.cal)), kpiBefore = kpis(previous, kc, workDays(r.previous, now2, cfg.cal));
+  const notes = data.notes ?? [];
+  const kpi = {
+    score: kpiNow.score,
+    previousScore: kpiBefore.score,
+    weightUsed: kpiNow.weightUsed,
+    weightTotal: kpiNow.weightTotal,
+    items: kpiNow.items.map((i) => {
+      const p = kpiBefore.items.find((x) => x.key === i.key);
+      const n = notes.filter((x) => x.kpi === i.key).sort((a, b) => b.at - a.at)[0];
+      return { ...i, previous: p.actual, previousTarget: p.target, previousStatus: p.status, note: n ? { text: n.note, by: n.by, at: n.at } : null };
+    })
+  };
+  return {
+    period,
+    date,
+    targets: TARGETS,
+    kpi,
+    from: localDay(r.current.from, cfg.cal),
+    to: localDay(r.current.to - 1, cfg.cal),
+    previousFrom: localDay(r.previous.from, cfg.cal),
+    previousTo: localDay(r.previous.to - 1, cfg.cal),
+    current,
+    previous,
+    trend: trend(data, buckets(period, date, cfg.cal)),
+    // Tren periode pembanding, per urutan hari/bulan yang sama (untuk garis "periode lalu").
+    trendPrevious: period === "day" ? null : trend(data, buckets(period, localDay(r.previous.from, cfg.cal), cfg.cal))
+  };
+}
+
 // src/routes/ops.ts
 var opsRoutes = new Hono3();
 opsRoutes.use("*", authn);
@@ -34350,13 +34626,19 @@ var validBlocks = (v) => {
   });
 };
 var FILM_CUT_KEYS = ["filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm"];
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
   const stmts = [];
   for (const [k, v] of Object.entries(b)) {
     if (!SETTING_KEYS.includes(k)) throw bad(`Pengaturan "${k}" tidak dikenal`);
+    if (k === "kpi") {
+      const saved = kpiCheck(v);
+      if (typeof saved !== "string") throw bad(saved.error);
+      stmts.push(c.env.DB.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(k, saved));
+      continue;
+    }
     if (k === "shift2_start") {
       if (typeof v !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw bad("Jam mulai shift 2 ditulis seperti 16:30");
     } else if (k === "work_blocks") {
@@ -34685,14 +34967,15 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany"],
-    api: 29,
+    features: ["putawayMany", "report", "kpi"],
+    api: 30,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw2)),
     calendar: calendarOf(raw2),
     settings: numericSettings(raw2),
+    kpi: kpiConfig(raw2.kpi),
     orders: [],
     customers: [],
     skus: [],
@@ -35089,156 +35372,6 @@ publicRoutes.get("/track/:code", async (c) => {
   });
 });
 
-// src/lib/analytics.ts
-var TARGETS = { ontimeMin: 95, rejectMax: 2, wasteMax: 3, utilMin: 70, utilMax: 90 };
-var DAY3 = 864e5;
-var round1 = (n) => Math.round(n * 10) / 10;
-var pct = (a, b) => b > 0 ? round1(a / b * 100) : null;
-var dayStart2 = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
-var iso = (t) => new Date(t).toISOString().slice(0, 10);
-function ranges(period, date, cal) {
-  const base = Date.parse(date + "T00:00:00Z");
-  const d = new Date(base);
-  let first = date, next, previous;
-  if (period === "day") {
-    next = iso(base + DAY3);
-    let p = base - DAY3;
-    for (let i = 0; i < 14 && !effectiveSeconds(dayStart2(iso(p), cal), dayStart2(iso(p), cal) + DAY3, cal); i++) p -= DAY3;
-    previous = iso(p);
-  } else if (period === "week") {
-    const monday = base - (d.getUTCDay() + 6) % 7 * DAY3;
-    first = iso(monday);
-    next = iso(monday + 7 * DAY3);
-    previous = iso(monday - 7 * DAY3);
-  } else if (period === "month") {
-    first = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
-    next = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
-    previous = iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1));
-  } else {
-    first = `${d.getUTCFullYear()}-01-01`;
-    next = `${d.getUTCFullYear() + 1}-01-01`;
-    previous = `${d.getUTCFullYear() - 1}-01-01`;
-  }
-  const current = { from: dayStart2(first, cal), to: dayStart2(next, cal) };
-  const prev = period === "day" ? { from: dayStart2(previous, cal), to: dayStart2(previous, cal) + DAY3 } : { from: dayStart2(previous, cal), to: current.from };
-  return { current, previous: prev };
-}
-var INTERNAL = ["Cek nozzle", "Test print QC", "Test PET film baru", "Margin akhir roll", "Margin cetak"];
-function film(data, range) {
-  const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && data.filmSkus.includes(l.sku_code) && ["Produksi", "Test print", ...INTERNAL, "Reject", "Refund", "Waste", "Habis", "Opname"].includes(l.type) && (l.qty < 0 || l.type === "Produksi"));
-  const of = (...types2) => round1(rows.filter((l) => types2.includes(l.type)).reduce((a, l) => a - l.qty, 0));
-  const good = of("Produksi"), test = of("Test print"), reject = of("Reject"), refund = of("Refund"), waste = of("Waste"), other = of("Habis", "Opname"), internal = of(...INTERNAL);
-  const total = round1(good + test + internal + reject + refund + waste + other);
-  const keys = [...new Set(rows.filter((l) => l.type !== "Produksi").map((l) => l.type + "|" + (l.note || "Tanpa keterangan")))];
-  const reasons = keys.map((k) => {
-    const [type, reason] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
-    return { type, reason, meter: of2(rows.filter((l) => l.type === type && (l.note || "Tanpa keterangan") === reason)) };
-  }).sort((a, b) => b.meter - a.meter || (a.type + a.reason < b.type + b.reason ? -1 : 1)).slice(0, 20);
-  return { total, good, test, internal, reject, refund, waste, other, yield: pct(good, total), reasons };
-}
-var of2 = (list) => round1(list.reduce((a, l) => a - l.qty, 0));
-function summarize(data, range, now2, cfg) {
-  const inside = (t) => t != null && t >= range.from && t < range.to;
-  const sum = (list, f) => list.reduce((a, x) => a + f(x), 0);
-  const created = data.orders.filter((o) => inside(o.created_at) && o.status !== "ditolak");
-  const value = sum(created, (o) => o.total);
-  const summary = {
-    orders: created.length,
-    meter: round1(sum(created, (o) => o.meter)),
-    value,
-    paid: sum(data.payments.filter((p) => inside(p.at)), (p) => p.amount),
-    aov: created.length ? Math.round(value / created.length) : 0
-  };
-  const finished = data.orders.filter((o) => inside(o.finished_at));
-  const meterOf2 = (service) => sum(finished.filter((o) => o.service === service), (o) => o.meter);
-  const end = Math.min(range.to, now2);
-  const begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart2(localDay(data.firstOrderAt, cfg.cal), cfg.cal));
-  const machines = ["dtf", "subp", "cal"].map((m) => {
-    const meter = round1(meterOf2(m === "dtf" ? "dtf" : "sub"));
-    const norm3 = cfg.norms[m];
-    const capacity = norm3 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm3) : null;
-    return { machine: m, meter, capacity, util: capacity ? pct(meter, capacity) : null };
-  });
-  const byId = new Map(data.orders.map((o) => [o.id, o]));
-  const done = data.ready.filter((r) => inside(r.at) && byId.has(r.id) && r.at >= byId.get(r.id).created_at).map((r) => ({ o: byId.get(r.id), at: r.at }));
-  const onTime = done.filter(({ o, at }) => at <= (o.deadline ? deadlineTime(o.deadline, cfg.cal) : slaDue(o.approved_at ?? o.created_at, cfg.cal))).length;
-  const leads = done.filter(({ o }) => o.approved_at).map(({ o, at }) => (at - o.approved_at) / 36e5);
-  const ready = { count: done.length, ontime: onTime, pct: pct(onTime, done.length), leadHours: leads.length ? round1(sum(leads, (x) => x) / leads.length) : null };
-  const produced = round1(sum(finished, (o) => o.meter));
-  const rejectM = round1(sum(data.logs.filter((l) => l.type === "Reject" && inside(l.at)), (l) => Number(/([0-9]+(?:\.[0-9]+)?) m /.exec(l.reason)?.[1] ?? 0)));
-  const used = data.ledger.filter((l) => inside(l.at) && (l.qty < 0 || l.type === "Produksi") && data.meterSkus.includes(l.sku_code) && ["Produksi", "Test print", "Reject", "Refund", "Waste"].includes(l.type));
-  const usedOf = (type) => round1(sum(used.filter((l) => !type || l.type === type), (l) => -l.qty));
-  const quality = { produced, rejectM, rejectPct: pct(rejectM, produced), usedM: usedOf(), testM: usedOf("Test print"), wasteM: usedOf("Waste"), wastePct: pct(usedOf("Waste"), usedOf()) };
-  const group = (keys, of) => keys.map((key) => {
-    const list = created.filter((o) => of(o) === key);
-    return { key, orders: list.length, meter: round1(sum(list, (o) => o.meter)), value: sum(list, (o) => o.total) };
-  });
-  const names = [...new Set(created.map((o) => o.customer_name))];
-  const sales = {
-    service: group(["dtf", "sub"], (o) => o.service),
-    type: group(["retail", "maklon"], (o) => o.type),
-    source: group(["WhatsApp", "Datang langsung", "Toko", "Moka"], (o) => o.source),
-    top: group(names, (o) => o.customer_name).sort((a, b) => b.value - a.value || (a.key < b.key ? -1 : 1)).slice(0, 10)
-  };
-  const lost = data.logs.filter((l) => l.type === "Loss Sales" && l.counted && inside(l.at));
-  const reasonOf = (r) => r.startsWith("Kapasitas penuh") ? "Kapasitas penuh" : r;
-  const reasons = [...new Set(lost.map((l) => reasonOf(l.reason)))].map((reason) => {
-    const list = lost.filter((l) => reasonOf(l.reason) === reason);
-    return { reason, count: list.length, value: sum(list, (l) => l.value ?? 0) };
-  }).sort((a, b) => b.value - a.value || (a.reason < b.reason ? -1 : 1));
-  const loss = { count: lost.length, value: sum(lost, (l) => l.value ?? 0), reasons };
-  return { summary, machines, ready, quality, sales, loss, film: film(data, range) };
-}
-function buckets(period, date, cal) {
-  const { from, to } = ranges(period, date, cal).current;
-  const out = [];
-  if (period === "year") {
-    const year = Number(date.slice(0, 4));
-    for (let m = 0; m < 12; m++) {
-      const first = iso(Date.UTC(year, m, 1));
-      out.push({ key: first.slice(0, 7), from: dayStart2(first, cal), to: dayStart2(iso(Date.UTC(year, m + 1, 1)), cal) });
-    }
-  } else {
-    for (let t = period === "day" ? from - 13 * DAY3 : from; t < to; t += DAY3) out.push({ key: localDay(t, cal), from: t, to: t + DAY3 });
-  }
-  return out;
-}
-function trend(data, list) {
-  const sum = (items, f) => items.reduce((a, x) => a + f(x), 0);
-  return list.map((b) => {
-    const inside = (t) => t != null && t >= b.from && t < b.to;
-    const created = data.orders.filter((o) => inside(o.created_at) && o.status !== "ditolak");
-    const finished = data.orders.filter((o) => inside(o.finished_at));
-    const meter = (service) => round1(sum(finished.filter((o) => o.service === service), (o) => o.meter));
-    const f = film(data, b);
-    return {
-      filmGood: f.good,
-      filmLoss: round1(f.total - f.good),
-      key: b.key,
-      orders: created.length,
-      value: sum(created, (o) => o.total),
-      paid: sum(data.payments.filter((p) => inside(p.at)), (p) => p.amount),
-      dtf: meter("dtf"),
-      sub: meter("sub")
-    };
-  });
-}
-function report(data, period, date, now2, cfg) {
-  const r = ranges(period, date, cfg.cal);
-  return {
-    period,
-    date,
-    targets: TARGETS,
-    from: localDay(r.current.from, cfg.cal),
-    to: localDay(r.current.to - 1, cfg.cal),
-    previousFrom: localDay(r.previous.from, cfg.cal),
-    previousTo: localDay(r.previous.to - 1, cfg.cal),
-    current: summarize(data, r.current, now2, cfg),
-    previous: summarize(data, r.previous, now2, cfg),
-    trend: trend(data, buckets(period, date, cfg.cal))
-  };
-}
-
 // src/routes/analytics.ts
 var analyticsRoutes = new Hono3();
 analyticsRoutes.use("*", authn);
@@ -35249,13 +35382,16 @@ analyticsRoutes.post("/", async (c) => {
   const date = reqStr(b, "date", 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
   const db = c.env.DB;
-  const cfg = planConfig(await loadSettings(db));
+  const raw2 = await loadSettings(db);
+  const cfg = planConfig(raw2);
   const since = Math.min(ranges(period, date, cfg.cal).previous.from, buckets(period, date, cfg.cal)[0].from);
   const all = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
   const ready = (await all("SELECT entity_id, at FROM audit_log WHERE action IN ('packed','pack') AND at >= ?", since)).map((r) => ({ id: Number(r.entity_id), at: r.at }));
+  ready.push(...(await all("SELECT id, finished_at FROM orders WHERE source = 'DTF Pro' AND finished_at >= ?", since)).map((o) => ({ id: o.id, at: o.finished_at })));
+  const start = localDay(ranges(period, date, cfg.cal).current.from, cfg.cal);
   const data = {
     orders: await all(
-      `SELECT id, service, type, source, status, stage, customer_name, meter, total, deadline, created_at, approved_at, finished_at FROM orders
+      `SELECT id, service, type, source, status, stage, customer_name, meter, total, deadline, created_at, approved_at, started_at, finished_at FROM orders
        WHERE created_at >= ? OR finished_at >= ? OR id IN (SELECT entity_id::bigint FROM audit_log WHERE action IN ('packed','pack') AND at >= ?) ORDER BY id`,
       since,
       since,
@@ -35267,10 +35403,111 @@ analyticsRoutes.post("/", async (c) => {
     filmSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND machine = 'dtf' AND unit = 'meter' ORDER BY code")).map((k) => k.code),
     meterSkus: (await all("SELECT code FROM skus WHERE kind = 'rm' AND unit = 'meter' ORDER BY code")).map((k) => k.code).filter((k) => !PACKAGE_SKUS.includes(k)),
     ready,
-    firstOrderAt: (await all("SELECT MIN(created_at) AS t FROM orders"))[0].t
+    firstOrderAt: (await all("SELECT MIN(created_at) AS t FROM orders"))[0].t,
+    cycle: await all(
+      `SELECT c.closed_at AS at, l.system_qty AS system, l.counted_qty AS counted FROM cycle_lines l JOIN cycle_counts c ON c.cc_no = l.cc_no
+       WHERE c.status = 'diposting' AND c.closed_at >= ? AND l.counted_qty IS NOT NULL AND l.system_qty IS NOT NULL`,
+      since
+    ),
+    notes: await all("SELECT kpi, note, by_user AS by, at FROM kpi_notes WHERE period = ? AND start = ? ORDER BY id", period, start),
+    kpi: kpiConfig(raw2.kpi)
   };
   c.header("Cache-Control", "private, no-store");
   return c.json(report(data, period, date, now(), cfg));
+});
+analyticsRoutes.post("/note", async (c) => {
+  await allow(c, ["manager", "spv", "fat"], "analysis");
+  const b = await readJson(c);
+  const period = oneOf(b, "period", ["day", "week", "month", "year"]);
+  const date = reqStr(b, "date", 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
+  const kpi = oneOf(b, "kpi", KPI_DEFS.map((d) => d.key));
+  const note = optStr(b, "note", 500) ?? "";
+  const db = c.env.DB;
+  const cfg = planConfig(await loadSettings(db));
+  const start = localDay(ranges(period, date, cfg.cal).current.from, cfg.cal);
+  const u = c.get("user");
+  await db.prepare("INSERT INTO kpi_notes (period, start, kpi, note, by_user, at) VALUES (?,?,?,?,?,?)").bind(period, start, kpi, note, u.code, now()).run();
+  await audit(db, u.id, "kpi_note", "kpi", kpi, { period, start });
+  return c.json({ ok: true }, 201);
+});
+
+// src/routes/report.ts
+var REPORT_MAX_DAYS = 92;
+var reportRoutes = new Hono3();
+reportRoutes.use("*", authn);
+var meterOf2 = (reason) => Number(/([0-9]+(?:\.[0-9]+)?) m /.exec(reason)?.[1] ?? 0);
+reportRoutes.post("/", async (c) => {
+  await allow(c, ["manager", "spv", "fat"], "laporan");
+  const b = await readJson(c);
+  const day = (k) => {
+    const d = reqStr(b, k, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || Number.isNaN(Date.parse(d + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
+    return d;
+  };
+  const first = day("from"), last = day("to");
+  const length = (Date.parse(last + "T00:00:00Z") - Date.parse(first + "T00:00:00Z")) / 864e5 + 1;
+  if (length < 1 || length > REPORT_MAX_DAYS) throw bad(`Rentang tanggal 1 sampai ${REPORT_MAX_DAYS} hari, tanggal akhir tidak boleh sebelum tanggal awal`);
+  const db = c.env.DB;
+  const cal = calendarOf(await loadSettings(db));
+  const from = Date.parse(first + "T00:00:00Z") - cal.offsetMin * 6e4, to = from + length * 864e5;
+  const all = async (sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
+  const orders = await all(
+    `SELECT id, order_no, created_at, started_at, finished_at, status, service, type, source, store, customer_name, meter, total FROM orders
+     WHERE (created_at >= ? AND created_at < ?) OR (finished_at >= ? AND finished_at < ?) ORDER BY created_at, id`,
+    from,
+    to,
+    from,
+    to
+  );
+  const pays = await all(
+    `SELECT p.amount, p.at, o.order_no, o.service, o.store, o.source FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.at >= ? AND p.at < ? ORDER BY p.at, p.id`,
+    from,
+    to
+  );
+  const paidBy = await all(
+    `SELECT order_id, SUM(amount) AS paid FROM payments WHERE order_id IN (SELECT id FROM orders WHERE (created_at >= ? AND created_at < ?) OR (finished_at >= ? AND finished_at < ?)) GROUP BY order_id`,
+    from,
+    to,
+    from,
+    to
+  );
+  const paid = new Map(paidBy.map((p) => [Number(p.order_id), Number(p.paid)]));
+  const byNo = new Map(orders.map((o) => [o.order_no, o]));
+  const logs = await all("SELECT order_no, type, reason, value, counted, at FROM logs WHERE at >= ? AND at < ? ORDER BY at, id", from, to);
+  const usage = await all(
+    `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.qty, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
+     WHERE l.at >= ? AND l.at < ? AND s.kind = 'rm' AND (l.qty < 0 OR l.type = 'Produksi') ORDER BY l.at, l.id`,
+    from,
+    to
+  );
+  const dayOf2 = (t) => localDay(t, cal);
+  c.header("Cache-Control", "private, no-store");
+  return c.json({
+    from: first,
+    to: last,
+    orders: orders.map((o) => ({
+      no: o.order_no,
+      day: dayOf2(o.created_at),
+      created: o.created_at,
+      started: o.started_at ?? null,
+      finished: o.finished_at ?? null,
+      doneDay: o.finished_at ? dayOf2(o.finished_at) : null,
+      status: o.status,
+      service: o.service,
+      type: o.type,
+      source: o.source,
+      store: o.store || "-",
+      customer: o.customer_name,
+      meter: o.meter,
+      total: o.total,
+      paid: o.source === "DTF Pro" ? o.total : paid.get(Number(o.id)) ?? 0
+    })),
+    payments: pays.map((p) => ({ day: dayOf2(p.at), at: p.at, amount: p.amount, order: p.order_no, service: p.service, store: p.store || "-", source: p.source })),
+    rejects: logs.filter((l) => l.type === "Reject").map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf2(l.reason), service: byNo.get(l.order_no)?.service ?? null, store: byNo.get(l.order_no)?.store || "-" })),
+    loss: logs.filter((l) => l.type === "Loss Sales" && l.counted).map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value ?? 0 })),
+    usage: usage.map((u) => ({ day: dayOf2(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1e3) / 1e3 }))
+  });
 });
 
 // src/routes/customers.ts
@@ -35442,6 +35679,7 @@ function createApp(getEnv) {
   app2.route("/api/supply", supplyRoutes);
   app2.route("/api/analytics", analyticsRoutes);
   app2.route("/api/daily", dailyRoutes);
+  app2.route("/api/report", reportRoutes);
   app2.route("/api/customers", customerRoutes);
   app2.route("/api/cycle", cycleRoutes);
   app2.route("/api/moka", mokaRoutes);

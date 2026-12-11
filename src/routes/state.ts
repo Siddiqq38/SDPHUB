@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { localDay } from '../lib/calendar.ts';
+import { kpiConfig } from '../lib/analytics.ts';
 import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
@@ -25,13 +26,14 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    features: ['putawayMany'],
-    api: 29, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    features: ['putawayMany', 'report', 'kpi'],
+    api: 30, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
     calendar: calendarOf(raw),
     settings: numericSettings(raw),
+    kpi: kpiConfig(raw.kpi),
     orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {},
   };
 

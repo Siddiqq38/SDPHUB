@@ -3,9 +3,10 @@
 // pemeriksaan di sini hanya untuk tampilan. Data dinamis dirender lewat textContent.
 const ROLES={master:'Master Akun',manager:'Manager',spv:'SPV SDP',cs:'CS (DTF + Sublim)',crm:'CRM',store:'Store Head',op:'Operator Produksi',qc:'QC',gudang:'Gudang',fat:'FAT / Finance'};
 const PAGES={masuk:'Masuk',dashboard:'Dashboard',input:'Input Order',cs:'Customer Service Desk',cekfile:'Cek File',toko:'Order',produksi:'Production Board',qc:'QC',serah:'Goods Issue',bayar:'Payment',papan:'Capacity Board',
-pelanggan:'Database Customer',stok:'SKU & Inventory',cycle:'Cycle Count',loss:'Loss Sales & Log QC',harian:'Laporan Harian',laporan:'Report',analysis:'Analysis',layanan:'Layanan & Harga',lacak:'Tracking',atur:'Pengaturan',pengguna:'Pengguna',akses:'Hak Akses',data:'Kelola Data',akun:'Akun Saya'};
-const GROUPS=[['Ringkasan',['dashboard','papan','harian','laporan','analysis']],['Order',['input','cs','toko','pelanggan','lacak']],['Produksi',['produksi','qc','serah']],['Keuangan dan data',['bayar','stok','cycle','loss']],['Referensi',['layanan']],['Admin',['atur','pengguna','akses','data']],['Akun',['masuk','akun']]];
+pelanggan:'Database Customer',stok:'SKU & Inventory',cycle:'Cycle Count',loss:'Loss Sales & Log QC',harian:'Report: produksi per shift dan QC pagi',laporan:'Report',analysis:'Analysis',layanan:'Layanan & Harga',lacak:'Tracking',atur:'Pengaturan',pengguna:'Pengguna',akses:'Hak Akses',data:'Kelola Data',akun:'Akun Saya'};
+const GROUPS=[['Ringkasan',['dashboard','papan','laporan','analysis']],['Order',['input','cs','toko','pelanggan','lacak']],['Produksi',['produksi','qc','serah']],['Keuangan dan data',['bayar','stok','cycle','loss']],['Referensi',['layanan']],['Admin',['atur','pengguna','akses','data']],['Akun',['masuk','akun']]];
 const GRANTABLE=['dashboard','harian','laporan','analysis','input','cs','toko','pelanggan','produksi','qc','serah','bayar','stok','loss','layanan','lacak','papan','cycle'];
+const GRANT_LABEL={laporan:'Report: penjualan, pembayaran, bahan',harian:'Report: produksi per shift dan QC pagi'};
 const STAFF_ROLES=Object.keys(ROLES).filter(r=>r!=='master');
 // Konstanta berikut harus sama dengan src/domain.ts (server yang menentukan harga dan aturan).
 // Panjang film (cm) untuk q lembar satu ukuran, sama dengan filmCm di server (lebar cetak 58 cm).
@@ -56,7 +57,7 @@ function eye(input){const btn=h('button',{type:'button','aria-label':'Tampilkan 
 let me=null,S=null,PUB=null;
 // Backend: kosong = server Vercel + Supabase; berisi URL Apps Script = Google Spreadsheet (sementara).
 const SHEETS=(window.SDP_CONFIG&&window.SDP_CONFIG.sheetsUrl)||'';
-const API_LATEST=29; // versi kontrak server terbaru (apps-script/Code.gs dan src/routes/state.ts)
+const API_LATEST=30; // versi kontrak server terbaru (apps-script/Code.gs dan src/routes/state.ts)
 const SHEETS_MAX=8*1024*1024,BIG_MAX=50*1024*1024,PART=3*1024*1024; // berkas desain hingga 50 MB dikirim per potongan 3 MB
 let token='';try{token=sessionStorage.getItem('sdp-token')||'';}catch(e){}
 const setToken=t=>{token=t;try{t?sessionStorage.setItem('sdp-token',t):sessionStorage.removeItem('sdp-token');}catch(e){}};
@@ -175,7 +176,8 @@ const upload=async(kind,file)=>(await uploadFile(kind,file)).key;
 // ---------- Bantuan data ----------
 const role=()=>me?.role||'public';
 const is=(...r)=>role()==='master'||r.includes(role());
-const allowed=()=>S?S.pages:me?['akun']:['masuk','layanan','lacak'];
+// Laporan Harian sudah digabung ke Report: hak 'harian' saja cukup untuk membuka Report (bagian produksi).
+const allowed=()=>S?(S.pages.includes('harian')&&!S.pages.includes('laporan')?[...S.pages,'laporan']:S.pages):me?['akun']:['masuk','layanan','lacak'];
 const HOME={public:'masuk',master:'dashboard',manager:'dashboard',spv:'dashboard',cs:'cs',crm:'pelanggan',store:'toko',op:'produksi',qc:'qc',gudang:'stok',fat:'bayar'};
 const home=()=>{const p=HOME[role()],ok=allowed();return ok.includes(p)?p:ok[0];};
 function goto(p){if(location.hash.slice(1)===p)render();else location.hash=p;}
@@ -590,8 +592,6 @@ V.dashboard=()=>{const from=since(),orders=S.orders.filter(o=>o.created>=from),n
    rows.length?table([['No. Order',o=>o.id],['Pelanggan',o=>o.customer],['Layanan',o=>svcTag(o.service)],['Rincian',detailText],['Status',stTag],['Perkiraan selesai',o=>est[o.id]?dt(est[o.id]):'Norma belum diatur'],['Deadline',o=>o.deadline?h('span',{},dlText(o.deadline),' ',lateTag(o,est[o.id])):'-']],rows)
     :h('div',{class:'state'},h('span',{class:'ico plain'},icon('layers')),h('h3',{},'Belum ada antrian produksi'),h('p',{class:'muted'},'Order yang siap diproses akan tampil di sini.'))),
   (()=>{const done=orders.filter(o=>o.status==='selesai').sort((a,b)=>(b.handed||b.created)-(a.handed||a.created));return card(h('div',{class:'row'},h('h2',{},'Order selesai'),h('span',{class:'tag ok'},done.length+' order · '+num(sumOf(done,meterOf))+' m')),done.length?table([['No. Order',o=>o.id+(o.giNo?' · '+o.giNo:'')],['Pelanggan',o=>o.customer],['Layanan',o=>svcTag(o.service)],['Rincian',detailText],['Selesai',o=>o.handed?dt(o.handed):'-']],done.slice(0,50)):h('p',{class:'muted'},'Belum ada order selesai pada periode ini.'));})()];};
-V.laporan=()=>{const group=(title,keys,get)=>card(h('h2',{},title),table([[title,k=>k[1]],['Order',k=>live().filter(o=>get(o)===k[0]).length],['Meter',k=>num(sumOf(live().filter(o=>get(o)===k[0]),o=>o.meter))],['Nilai order',k=>money(sumOf(live().filter(o=>get(o)===k[0]),o=>o.total))],['Dibayar',k=>money(sumOf(live().filter(o=>get(o)===k[0]),paidOf))]],keys));
- return[h('h1',{},'Report'),h('p',{class:'muted'},'Mencakup semua order berjalan dan 300 order selesai atau ditolak terakhir. Nilai order, pembayaran, dan loss sales dipisah.'),group('Layanan',[['dtf','DTF'],['sub','Sublim']],o=>o.service),group('Jenis customer',[['retail','Retail'],['maklon','B2B Maklon']],o=>o.type),group('Sumber order',[['WhatsApp','WhatsApp'],['Datang langsung','Datang langsung'],['Toko','Toko'],['Moka','Moka'],['DTF Pro','DTF Pro']],o=>o.source)];};
 
 // ---------- Analysis: rekap per periode dari server, dibandingkan periode sebelumnya ----------
 const ANA_PERIODS=[['day','Daily'],['week','Weekly'],['month','Monthly'],['year','Yearly']];
@@ -617,7 +617,7 @@ function se(tag,attrs,...kids){const e=document.createElementNS(S_NS,tag);for(co
 // Batang dengan ujung data membulat dan alas rata.
 const barPath=(x,y,w,hh,r)=>{r=Math.min(r,w/2,hh);return'M'+x+' '+(y+hh)+'V'+(y+r)+'q0 '+-r+' '+r+' '+-r+'H'+(x+w-r)+'q'+r+' 0 '+r+' '+r+'V'+(y+hh)+'Z';};
 /** Grafik batang per waktu. series: [{key,name,cls}], stacked menumpuk, selain itu berdampingan. Satu sumbu. */
-function columnChart(rows,series,{stacked=false,format=num,axis=compact,label}){
+function columnChart(rows,series,{stacked=false,format=num,axis=compact,label,name=bucketName}){
  const tip=h('div',{class:'ctip',hidden:true}),plot=h('div',{class:'plot'}),box=h('div',{class:'chart'},h('div',{class:'legend'},series.map(s=>h('span',{},h('i',{class:s.cls}),s.name))),plot,tip);
  const total=r=>stacked?series.reduce((a,s)=>a+r[s.key],0):Math.max(...series.map(s=>r[s.key]));
  let drawn=0;
@@ -629,10 +629,10 @@ function columnChart(rows,series,{stacked=false,format=num,axis=compact,label}){
   rows.forEach((r,i)=>{const x=L+i*step,gap=Math.min(8,step*.25),inner=Math.max(2,step-gap);
    if(stacked){let acc=0;const parts=series.filter(s=>r[s.key]>0);parts.forEach((s,j)=>{const w=Math.min(24,inner),y1=y(acc+r[s.key]),y0=y(acc)-(j?2:0),hh=Math.max(1,y0-y1);svg.append(se('path',{d:barPath(x+(step-w)/2,y1,w,hh,j===parts.length-1?4:0),class:s.cls}));acc+=r[s.key];});}
    else{const w=Math.max(1,Math.min(18,(inner-2*(series.length-1))/series.length)),all=w*series.length+2*(series.length-1);series.forEach((s,j)=>{if(r[s.key]>0){const yy=y(r[s.key]);svg.append(se('path',{d:barPath(x+(step-all)/2+j*(w+2),yy,w,Math.max(1,y(0)-yy),4),class:s.cls}));}});}
-   if(i%every===0)svg.append(se('text',{x:x+step/2,y:H-6,'text-anchor':'middle'},bucketName(r.key)));
-   const text=bucketName(r.key,true)+': '+series.map(s=>s.name+' '+format(r[s.key])).join(', ');
+   if(i%every===0)svg.append(se('text',{x:x+step/2,y:H-6,'text-anchor':'middle'},name(r.key)));
+   const text=name(r.key,true)+': '+series.map(s=>s.name+' '+format(r[s.key])).join(', ');
    const hit=se('rect',{x,y:T,width:step,height:H-T-B,class:'hit',tabindex:0,'aria-label':text});
-   const show=()=>{tip.replaceChildren(h('b',{},bucketName(r.key,true)),...series.map(s=>h('span',{},h('i',{class:s.cls}),s.name+': ',h('b',{},format(r[s.key])))));tip.hidden=false;
+   const show=()=>{tip.replaceChildren(h('b',{},name(r.key,true)),...series.map(s=>h('span',{},h('i',{class:s.cls}),s.name+': ',h('b',{},format(r[s.key])))));tip.hidden=false;
     const half=tip.offsetWidth/2;tip.style.left=Math.max(half,Math.min(W-half,x+step/2))+'px';};
    for(const ev of['pointerenter','focus','click'])hit.addEventListener(ev,show);for(const ev of['pointerleave','blur'])hit.addEventListener(ev,()=>tip.hidden=true);
    svg.append(hit);});
@@ -654,12 +654,12 @@ const share=(v,total)=>total>0?num(Math.round(v/total*1000)/10)+'%':'-';
 function filmCards(r){const f=r.current.film,p=r.previous.film;if(!f)return null;
  return[h('h2',{class:'mt'},'Yield PET film DTF'),h('div',{class:'metrics'},metric('Total film terpakai',num(f.total)+' m',delta(f.total,p.total,false)),metric('Print bagus',num(f.good)+' m',delta(f.good,p.good)),metric('Yield',f.yield==null?'Belum ada data':num(f.yield)+'%',delta(f.yield,p.yield),h('span',{class:'small muted'},'print bagus dibagi total terpakai')),metric('Di luar print bagus',num(Math.round((f.total-f.good)*10)/10)+' m',h('span',{class:'small muted'},share(f.total-f.good,f.total)+' dari total'))),
   r.trend?card(h('h2',{},'Head to head per waktu'),columnChart(r.trend,[{key:'filmGood',name:'Print bagus',cls:'c-paid'},{key:'filmLoss',name:'Reject, refund, test, waste, lainnya',cls:'c-value'}],{stacked:true,format:v=>num(v)+' m',label:'Grafik pemakaian PET film: print bagus dibanding lainnya'}),numbers([['Waktu',x=>bucketName(x.key,true)],['Print bagus (m)',x=>num(x.filmGood)],['Lainnya (m)',x=>num(x.filmLoss)]],r.trend)):null,
-  card(h('h2',{},'Rekap pemakaian'),barList(filmParts().map(([k,name])=>({name,value:f[k],note:share(f[k],f.total)})),{format:v=>num(v)+' m',empty:'Belum ada pemakaian PET film pada periode ini'}),table([['Kategori',x=>x[1]],['Periode ini',x=>num(f[x[0]])+' m'],['Porsi',x=>share(f[x[0]],f.total)],['Periode lalu',x=>num(p[x[0]])+' m'],['Porsi lalu',x=>share(p[x[0]],p.total)]],FILM_PARTS)),
+  card(h('h2',{},'Rekap pemakaian'),barList(filmParts().map(([k,name])=>({name,value:f[k],note:share(f[k],f.total)})),{format:v=>num(v)+' m',empty:'Belum ada pemakaian PET film pada periode ini'}),table([['Kategori',x=>x[1]],['Periode ini',x=>num(f[x[0]])+' m'],['Porsi',x=>share(f[x[0]],f.total)],['Periode lalu',x=>num(p[x[0]])+' m'],['Porsi lalu',x=>share(p[x[0]],p.total)]],filmParts())),
   card(h('h2',{},'Rincian alasan di luar print bagus'),table([['Jenis',x=>x.type],['Keterangan',x=>x.reason],['Meter',x=>num(x.meter)+' m']],f.reasons,'Belum ada catatan.'))];}
 
 /** Baris rekap yang sama dipakai untuk layar dan unduhan Excel. */
 function anaSheets(r){const c=r.current,p=r.previous,t=r.targets,u=v=>v??'';
- return[['Ringkasan',['Ukuran','Periode ini','Periode lalu'],[['Order',c.summary.orders,p.summary.orders],['Meter',c.summary.meter,p.summary.meter],['Nilai order (Rp)',c.summary.value,p.summary.value],['Pembayaran diterima (Rp)',c.summary.paid,p.summary.paid],['Rata-rata per order (Rp)',c.summary.aov,p.summary.aov]]],
+ return[...(r.kpi?[['KPI (skor '+u(r.kpi.score)+')',['KPI','Arah','Bobot (%)','Target','Aktual','Status','Periode lalu','Catatan'],r.kpi.items.map(k=>[k.name,k.dir==='up'?'Naik':'Turun',k.weight,u(k.target),u(k.actual),KPI_STATUS[k.status][0].replace(/^[✓✕] /,''),u(k.previous),k.note?.text||''])]]:[]),['Ringkasan',['Ukuran','Periode ini','Periode lalu'],[['Order',c.summary.orders,p.summary.orders],['Meter',c.summary.meter,p.summary.meter],['Nilai order (Rp)',c.summary.value,p.summary.value],['Pembayaran diterima (Rp)',c.summary.paid,p.summary.paid],['Rata-rata per order (Rp)',c.summary.aov,p.summary.aov]]],
   ['Produksi',['Mesin','Meter','Kapasitas (m)','Utilisasi (%)'],c.machines.map(m=>[MACHINES[m.machine].n,m.meter,u(m.capacity),u(m.util)])],
   ['Mutu dan waktu',['Ukuran','Periode ini','Periode lalu','Target'],[['Order siap',c.ready.count,p.ready.count,''],['Tepat waktu (%)',u(c.ready.pct),u(p.ready.pct),'minimal '+t.ontimeMin],['Lead time lunas ke siap (jam)',u(c.ready.leadHours),u(p.ready.leadHours),''],['Reject (m)',c.quality.rejectM,p.quality.rejectM,''],['Reject (%)',u(c.quality.rejectPct),u(p.quality.rejectPct),'maksimal '+t.rejectMax],['Test print (m)',c.quality.testM,p.quality.testM,''],['Waste (m)',c.quality.wasteM,p.quality.wasteM,''],['Waste (%)',u(c.quality.wastePct),u(p.quality.wastePct),'maksimal '+t.wasteMax]]],
   ...[['Per layanan',c.sales.service],['Per jenis customer',c.sales.type],['Per sumber order',c.sales.source],['10 customer terbesar',c.sales.top]].map(([n,list])=>[n,['Nama','Order','Meter','Nilai (Rp)'],list.map(x=>[SALES_NAME[x.key]||x.key,x.orders,x.meter,x.value])]),
@@ -675,18 +675,20 @@ function anaBody(r){const c=r.current,p=r.previous,t=r.targets,q=c.quality;
  const bars=list=>barList(list.map(x=>({name:SALES_NAME[x.key]||x.key,value:x.value,note:x.orders+' order · '+num(x.meter)+' m'})),{format:money,empty:'Belum ada order pada periode ini'});
  const sales=(title,list)=>card(h('h2',{},title),bars(list),numbers([['Nama',x=>SALES_NAME[x.key]||x.key],['Order',x=>x.orders],['Meter',x=>num(x.meter)],['Nilai order',x=>money(x.value)]],list));
  return[h('p',{},h('b',{},anaRange(r.from,r.to)),h('span',{class:'muted'},' · dibandingkan '+anaRange(r.previousFrom,r.previousTo))),
+  kpiSection(r),
   h('h2',{class:'mt'},'Ringkasan'),h('div',{class:'metrics'},metric('Order',c.summary.orders,delta(c.summary.orders,p.summary.orders)),metric('Meter',num(c.summary.meter)+' m',delta(c.summary.meter,p.summary.meter)),metric('Nilai order',money(c.summary.value),delta(c.summary.value,p.summary.value)),metric('Pembayaran diterima',money(c.summary.paid),delta(c.summary.paid,p.summary.paid)),metric('Rata-rata per order',money(c.summary.aov),delta(c.summary.aov,p.summary.aov))),
-  trendCards(r),
+  compareCards(r),
   h('h2',{class:'mt'},'Produksi dan mutu'),h('div',{class:'metrics'},metric('Tepat waktu',pctText(c.ready.pct),targetTag(c.ready.pct,c.ready.pct>=t.ontimeMin,'target minimal '+t.ontimeMin+'%'),h('span',{class:'small muted'},c.ready.ontime+' dari '+c.ready.count+' order siap')),
    metric('Lead time lunas ke siap',c.ready.leadHours==null?'Belum ada data':num(c.ready.leadHours)+' jam',delta(c.ready.leadHours,p.ready.leadHours,false)),
    metric('Reject',pctText(q.rejectPct),targetTag(q.rejectPct,q.rejectPct<=t.rejectMax,'target maksimal '+t.rejectMax+'%'),h('span',{class:'small muted'},num(q.rejectM)+' m dari '+num(q.produced)+' m')),
    metric('Waste bahan',pctText(q.wastePct),targetTag(q.wastePct,q.wastePct<=t.wasteMax,'target maksimal '+t.wasteMax+'%'),h('span',{class:'small muted'},'waste '+num(q.wasteM)+' m · test print '+num(q.testM)+' m'))),
   card(h('h2',{},'Utilisasi mesin'),table([['Mesin',m=>MACHINES[m.machine].n],['Meter selesai',m=>num(m.meter)],['Kapasitas periode',m=>m.capacity!=null?num(m.capacity)+' m':S.settings[MACHINES[m.machine].norm]?'Belum beroperasi':'Norma belum diatur'],['Utilisasi',m=>m.util==null?'-':h('div',{class:'capcell'},h('span',{},num(m.util)+'%'),h('span',{class:'bar'+(m.util>t.utilMax?' full':m.util<t.utilMin?' high':''),role:'img','aria-label':num(m.util)+'% utilisasi'},h('i',{style:'width:'+Math.min(100,m.util)+'%'})))],['Penilaian',m=>m.util==null?'-':h('span',{class:'tag '+(m.util>t.utilMax?'bad':m.util<t.utilMin?'warn':'ok')},m.util>t.utilMax?'Terlalu padat':m.util<t.utilMin?'Di bawah target':'Sesuai target')]],c.machines),h('p',{class:'small muted'},'Target utilisasi '+t.utilMin+' sampai '+t.utilMax+'%. Kapasitas dihitung dari jam efektif sejak order pertama sampai sekarang. Meter dihitung saat tahap akhir selesai; print sublim mengikuti press.')),
+  supportCards(r),
   filmCards(r),
-  h('h2',{class:'mt'},'Penjualan'),h('p',{class:'small muted'},'Panjang batang menunjukkan nilai order.'),h('div',{class:'grid'},sales('Per layanan',c.sales.service),sales('Per jenis customer',c.sales.type),sales('Per sumber order',c.sales.source)),
+  h('h2',{class:'mt'},'Penjualan'),salesDonuts(c),
   sales('10 customer terbesar',c.sales.top),
   card(h('h2',{},'Loss sales per alasan'),h('div',{class:'row'},h('span',{class:'total'},money(c.loss.value)),h('span',{class:'muted'},c.loss.count+' kejadian'),delta(c.loss.value,p.loss.value,false)),barList(c.loss.reasons.map(x=>({name:x.reason,value:x.value,note:x.count+' kejadian'})),{format:money,empty:'Tidak ada loss sales pada periode ini'}),numbers([['Alasan',x=>x.reason],['Kejadian',x=>x.count],['Nilai',x=>money(x.value)]],c.loss.reasons,'Tidak ada loss sales pada periode ini'))];}
-V.analysis=()=>{const head=h('div',{},h('h1',{},'Analysis'),h('p',{class:'muted'},'Rekap Daily, Weekly (Senin sampai Sabtu), Monthly, dan Yearly dari seluruh data.'));
+V.analysis=()=>{const head=h('div',{},h('h1',{},'Analysis'),h('p',{class:'muted'},'Tindak lanjut menuju KPI: capaian dibanding target (hijau tercapai, merah belum), dibanding periode lalu, plus catatan penyebab dan tindak lanjut. Weekly = Senin sampai Sabtu.'));
  if(!(S.api>=7))return[head,card(h('p',{},'Analysis aktif setelah Code.gs diperbarui.'))];
  if(!ana.date)ana.date=S.today;
  if(ana.key!==ana.period+ana.date)loadAnalysis();
@@ -701,7 +703,7 @@ const dailyKey=()=>daily.from+'_'+daily.to;
 async function loadDaily(){const key=dailyKey();daily={...daily,loading:true,error:'',key};
  try{const data=await api('POST','/api/daily',S.api>=11?{from:daily.from,to:daily.to}:{date:daily.from});if(daily.key!==key)return;daily={...daily,data,loading:false};}
  catch(e){if(daily.key!==key)return;daily={...daily,data:null,loading:false,error:e.message};}
- if(location.hash==='#harian')render();}
+ if(location.hash==='#laporan')render();}
 const clock=t=>new Date(t).toLocaleTimeString('id-ID',{timeZone:'Asia/Makassar',hour:'2-digit',minute:'2-digit'});
 const longDate=d=>new Date(d+'T12:00:00+08:00').toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 const greet=()=>{const j=Number(new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Makassar'}).slice(0,2));return'Selamat '+(j<11?'pagi':j<15?'siang':j<18?'sore':'malam')+' Pak';};
@@ -741,18 +743,6 @@ function rangeView(d){const all=recapOf(d),dates=[...new Set(all.map(x=>x.day))]
 function downloadDaily(d){const all=recapOf(d);downloadSheets('SDP-laporan-harian-'+daily.from+'_'+daily.to+'.csv',['SDP Print Hub - Laporan Harian','Periode '+daily.from+' s/d '+daily.to],[
  ['Rekap per customer',['Customer','Jumlah order','Total meter','No. order'],byCustomer(all).map(c=>[c.customer,c.orders.length,c.meter,c.orders.join(', ')])],
  ['Rincian per order',['Tanggal','Shift','Layanan','No. order','Customer','Meter','Hasil QC','Reject (m)'],all.map(x=>[x.day||daily.from,x.shift,x.service==='dtf'?'DTF':'Sublim',x.order_no,x.customer,x.meter,RESULT[x.result][0],x.rejectM||0])]]);}
-V.harian=()=>{const head=h('div',{},h('h1',{},'Laporan Harian'),h('p',{class:'muted'},'Terisi otomatis dari produksi dan QC: order selesai, customer, dan meter per shift. Pilih satu hari atau rentang tanggal (maksimal 31 hari).'));
- if(!(S.api>=9))return[head,card(h('p',{},'Laporan Harian aktif setelah Code.gs diperbarui.'))];
- const range=S.api>=11;if(!daily.from)daily.from=daily.to=S.today;
- if(daily.key!==dailyKey())loadDaily();
- const pickDate=(key,label)=>h('input',{type:'date',value:daily[key],'aria-label':label,style:'width:auto',onchange:e=>{if(!e.target.value)return;daily[key]=e.target.value;if(!range||daily.to<daily.from)daily[key==='from'?'to':'from']=e.target.value;render();}});
- const back=n=>{const t=new Date(Date.parse(S.today+'T00:00:00Z')-(n-1)*864e5).toISOString().slice(0,10);daily.from=t;daily.to=S.today;render();};
- const d=daily.data,single=daily.from===daily.to;
- const body=daily.loading?spinner('Mengambil laporan…'):daily.error?card(h('p',{class:'err',role:'alert'},daily.error),h('button',{class:'pri',onclick:()=>{daily.key='';render();}},'Coba Lagi')):!d?null:!single?[h('h2',{class:'mt'},longDate(daily.from)+' sampai '+longDate(daily.to)),rangeView(d)]:[h('h2',{class:'mt'},longDate(d.date)),
-  dayTotal(d),
-  d.morning.length?d.morning.map(r=>morningCard(r,d.date)):card(h('p',{class:'muted'},'Belum ada laporan QC pagi pada tanggal ini.')),
-  ['dtf','sub'].filter(svc=>svc==='dtf'||recapOf(d).some(x=>x.service===svc)||d.submissions.some(x=>x.service===svc)).map(svc=>[1,2].map(shift=>shiftCard(d,svc,shift)))];
- return[head,h('div',{class:'row noprint'},range?[h('span',{},'Dari'),pickDate('from','Dari tanggal'),h('span',{},'sampai'),pickDate('to','Sampai tanggal'),h('button',{onclick:()=>back(1)},'Hari ini'),h('button',{onclick:()=>back(7)},'7 hari')]:pickDate('from','Tanggal laporan harian'),h('button',{onclick:()=>{daily.key='';render();}},icon('refresh'),'Muat ulang laporan'),d&&!daily.loading?h('button',{onclick:()=>downloadDaily(d)},'Unduh Excel (CSV)'):null,h('button',{onclick:()=>print()},'Cetak / PDF')),body];};
 
 // Order yang dibuat otomatis dari nota Moka dan belum punya file desain.
 // Sejak api 26 order Moka yang lunas langsung masuk antrian; file desain tetap bisa dilengkapi CS sebelum cetak.
@@ -1351,10 +1341,207 @@ function filmReportView(){if(!(S.api>=17))return card(h('p',{},'Laporan PET film
    table(cols,R.batches,'Belum ada roll PET film. Lakukan GR dengan nomor batch.')),
   filmBatch?card(h('h2',{},'Roll batch '+filmBatch),table([['ID roll',r=>h('b',{},r.lot)],['Lokasi',r=>r.status==='running'?h('span',{class:'tag ok'},'Mesin DTF'):r.place],['GR',r=>m(r.initial)],['Yield',r=>m(r.yield)],['Internal usage',r=>m(r.internal)],['Reject',r=>m(r.reject)],['Selisih',r=>m(r.selisih)],['Sisa',r=>m(r.left)],['Yield %',r=>r.yieldPct==null?'-':num(r.yieldPct)+'%']],rolls),
    types.length?table([['Jenis',t=>t],...rolls.map(r=>[r.lot,t=>r.types[t]?cmText(r.types[t]):'-'])],types):null):null];}
-{const lap=V.laporan;V.laporan=()=>{const r=lap(),list=Array.isArray(r)?r:[r];return S.api>=17?[...list,filmReportView()]:list;};}
+// ---------- Grafik tambahan: garis dengan pembanding, donat, dan batang target ----------
+/** Grafik garis: periode ini (garis tebal) dibanding periode lalu (garis putus-putus), satu sumbu, crosshair dan tooltip. */
+function lineChart(rows,prev,{key,format=num,axis=compact,label,name=bucketName,prevName='Periode lalu',curName='Periode ini'}){
+ const tip=h('div',{class:'ctip',hidden:true}),plot=h('div',{class:'plot'}),box=h('div',{class:'chart'},h('div',{class:'legend'},h('span',{},h('i',{class:'c-value'}),curName),prev?h('span',{},h('i',{class:'c-prev'}),prevName):null),plot,tip);
+ let drawn=0;
+ function draw(){const W=Math.floor(plot.clientWidth)||640;if(W===drawn)return;drawn=W;
+  const H=220,L=54,R=10,B=24,T=10,n=Math.max(rows.length,prev?prev.length:0),vals=[...rows.map(r=>r[key]),...(prev||[]).map(r=>r[key])];
+  const max=niceMax(Math.max(0,...vals)),x=i=>L+(n<=1?(W-L-R)/2:i*(W-L-R)/(n-1)),y=v=>T+(H-T-B)*(1-v/max);
+  const svg=se('svg',{width:W,height:H,viewBox:'0 0 '+W+' '+H,role:'img','aria-label':label});
+  for(let i=0;i<=4;i++){const v=max*i/4,yy=y(v);svg.append(se('line',{x1:L,x2:W-R,y1:yy,y2:yy,class:i?'grid-line':'base-line'}),se('text',{x:L-8,y:yy+4,'text-anchor':'end'},axis(v)));}
+  const path=list=>list.map((r,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(r[key]).toFixed(1)).join('');
+  if(prev&&prev.length)svg.append(se('path',{d:path(prev),class:'ln prev'}));
+  if(rows.length){svg.append(se('path',{d:'M'+x(0)+' '+y(0)+path(rows).replace(/^M/,'L')+'L'+x(rows.length-1)+' '+y(0)+'Z',class:'area'}),se('path',{d:path(rows),class:'ln cur'}));
+   const last=rows.length-1;svg.append(se('circle',{cx:x(last),cy:y(rows[last][key]),r:4,class:'dot'}));}
+  const every=Math.max(1,Math.ceil(46/((W-L-R)/Math.max(1,n))));
+  rows.forEach((r,i)=>{if(i%every===0||i===rows.length-1&&n<=16)svg.append(se('text',{x:x(i),y:H-6,'text-anchor':i===0?'start':i===n-1?'end':'middle'},name(r.key)));});
+  const cross=se('line',{y1:T,y2:H-B,class:'cross',visibility:'hidden'}),mark=se('circle',{r:5,class:'dot',visibility:'hidden'});svg.append(cross,mark);
+  const hit=se('rect',{x:L,y:T,width:W-L-R,height:H-T-B,class:'hit lnhit',tabindex:0,'aria-label':label});
+  const at=i=>{i=Math.max(0,Math.min(n-1,i));const r=rows[i],p=prev?.[i];cross.setAttribute('x1',x(i));cross.setAttribute('x2',x(i));cross.setAttribute('visibility','visible');
+   if(r){mark.setAttribute('cx',x(i));mark.setAttribute('cy',y(r[key]));mark.setAttribute('visibility','visible');}else mark.setAttribute('visibility','hidden');
+   tip.replaceChildren(r?h('b',{},name(r.key,true)):null,r?h('span',{},h('i',{class:'c-value'}),curName+': ',h('b',{},format(r[key]))):null,p?h('span',{},h('i',{class:'c-prev'}),prevName+(p.key?' ('+name(p.key,true)+')':'')+': ',h('b',{},format(p[key]))):null);
+   tip.hidden=false;const half=tip.offsetWidth/2;tip.style.left=Math.max(half,Math.min(W-half,x(i)))+'px';};
+  let idx=rows.length-1;
+  hit.addEventListener('pointermove',e=>{const b=svg.getBoundingClientRect();idx=Math.round((e.clientX-b.left-L)/((W-L-R)/Math.max(1,n-1)));at(idx);});
+  hit.addEventListener('focus',()=>at(idx));hit.addEventListener('keydown',e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();idx=Math.max(0,Math.min(n-1,idx+(e.key==='ArrowRight'?1:-1)));at(idx);}});
+  for(const ev of['pointerleave','blur'])hit.addEventListener(ev,()=>{tip.hidden=true;cross.setAttribute('visibility','hidden');mark.setAttribute('visibility','hidden');});
+  svg.append(hit);plot.replaceChildren(svg);}
+ setTimeout(draw,0);if(window.ResizeObserver)new ResizeObserver(draw).observe(plot);
+ return box;}
+/** Donat porsi (maksimal 6 bagian + Lainnya), dengan total di tengah dan legenda bernilai. Warna mengikuti nama, bukan urutan. */
+const DONUT_SLOTS=['k1','k2','k3','k4','k5','k6'];
+function donutChart(items,{format=num,center='Total',colorOf}){
+ const list=items.filter(i=>i.value>0).sort((a,b)=>b.value-a.value);if(!list.length)return h('p',{class:'muted'},'Belum ada data');
+ const top=list.length>6?[...list.slice(0,5),{name:'Lainnya',value:list.slice(5).reduce((a,i)=>a+i.value,0),other:true}]:list;
+ const total=top.reduce((a,i)=>a+i.value,0),R=70,r=46,C=80,tip=h('div',{class:'ctip',hidden:true});
+ const cls=(it,i)=>it.other?'k-other':colorOf?colorOf(it.name):DONUT_SLOTS[i%6];
+ const svg=se('svg',{width:160,height:160,viewBox:'0 0 160 160',role:'img','aria-label':center+' '+format(total)});
+ let a0=-Math.PI/2;
+ top.forEach((it,i)=>{const frac=it.value/total,a1=a0+frac*Math.PI*2,big=frac>.5?1:0,pt=(rad,ang)=>(C+rad*Math.cos(ang)).toFixed(2)+' '+(C+rad*Math.sin(ang)).toFixed(2);
+  const d=frac>=.9999?'M'+pt(R,0)+'A'+R+' '+R+' 0 1 1 '+pt(R,Math.PI)+'A'+R+' '+R+' 0 1 1 '+pt(R,0)+'M'+pt(r,0)+'A'+r+' '+r+' 0 1 0 '+pt(r,Math.PI)+'A'+r+' '+r+' 0 1 0 '+pt(r,0)+'Z'
+   :'M'+pt(R,a0)+'A'+R+' '+R+' 0 '+big+' 1 '+pt(R,a1)+'L'+pt(r,a1)+'A'+r+' '+r+' 0 '+big+' 0 '+pt(r,a0)+'Z';
+  const seg=se('path',{d,class:'seg-d '+cls(it,i),tabindex:0,'aria-label':it.name+': '+format(it.value)+' ('+share(it.value,total)+')'});
+  const show=()=>{tip.replaceChildren(h('b',{},it.name),h('span',{},format(it.value)+' · '+share(it.value,total)));tip.hidden=false;tip.style.left='80px';};
+  for(const ev of['pointerenter','focus'])seg.addEventListener(ev,show);for(const ev of['pointerleave','blur'])seg.addEventListener(ev,()=>tip.hidden=true);
+  svg.append(seg);a0=a1;});
+ svg.append(se('text',{x:C,y:C-4,'text-anchor':'middle',class:'dc-label'},center),se('text',{x:C,y:C+16,'text-anchor':'middle',class:'dc-value'},compact(total)));
+ return h('div',{class:'donut'},h('div',{class:'chart dwrap'},svg,tip),h('ul',{class:'dlegend'},top.map((it,i)=>h('li',{},h('i',{class:cls(it,i)}),h('span',{class:'name'},it.name),h('b',{},format(it.value)),h('small',{},share(it.value,total))))));}
+/** Batang capaian: isi = nilai, garis = target. */
+function bulletBar(actual,target,dir){if(actual==null)return h('div',{class:'bullet empty'});const max=Math.max(actual,target||0)*1.15||1;
+ return h('div',{class:'bullet',role:'img','aria-label':'Capaian '+num(actual)+(target!=null?' dari target '+num(target):'')},h('i',{class:'fill'+(target==null?'':(dir==='up'?actual>=target:actual<=target)?' ok':' bad'),style:'width:'+Math.min(100,actual/max*100)+'%'}),target!=null?h('b',{class:'target',style:'left:'+Math.min(100,target/max*100)+'%'}):null);}
+
+// ---------- KPI ----------
+const KPI_STATUS={ok:['✓ Tercapai','ok'],bad:['✕ Belum tercapai','bad'],notarget:['Target belum diatur','warn'],nodata:['Belum ada data','']};
+const kpiFmt=(unit,v)=>v==null?'-':unit==='rp'?money(v):unit==='m'?num(v)+' m':num(v)+'%';
+let kpiEdit='';
+function kpiCard(k,r){const st=KPI_STATUS[k.status],can=is('manager','spv','fat');
+ const editing=kpiEdit===k.key,box=h('textarea',{rows:2,maxlength:500,placeholder:'Penyebab dan tindak lanjut, contoh: suhu curing turun, servis heater Senin','aria-label':'Catatan '+k.name},k.note?.text||'');
+ const save=ev=>act(ev,async()=>{await api('POST','/api/analytics/note',{period:r.period,date:r.date,kpi:k.key,note:box.value.trim()||undefined});kpiEdit='';ana.key='';},'Catatan KPI tersimpan.');
+ return h('div',{class:'kcard '+(k.status==='ok'?'is-ok':k.status==='bad'?'is-bad':'')},
+  h('div',{class:'row'},h('b',{class:'kname'},k.name),h('span',{class:'tag '+st[1]},st[0])),
+  h('div',{class:'kval'},kpiFmt(k.unit,k.actual)),
+  bulletBar(k.actual,k.target,k.dir),
+  h('div',{class:'small muted'},'Target '+(k.dir==='up'?'minimal ':'maksimal ')+(k.target==null?'belum diatur':kpiFmt(k.unit,k.target))+(k.auto?' (70% kapasitas)':'')+' · bobot '+num(k.weight)+'%'),
+  h('div',{class:'small'},k.previous==null?h('span',{class:'muted'},'Periode lalu: -'):[h('span',{class:'muted'},'Periode lalu '+kpiFmt(k.unit,k.previous)+' '),k.previous?delta(k.actual,k.previous,k.dir==='up'):null]),
+  h('details',{class:'kformula'},h('summary',{},'Rumus'),h('p',{class:'small muted'},k.formula)),
+  editing?h('div',{class:'knote'},box,h('div',{class:'row'},h('button',{class:'pri',onclick:save},'Simpan catatan'),h('button',{onclick:()=>{kpiEdit='';render();}},'Batal')))
+   :k.note?.text?h('div',{class:'knote'},h('div',{class:'small'},h('b',{},'Catatan: '),k.note.text),h('div',{class:'small muted'},k.note.by+' · '+dt(k.note.at)),can?h('button',{class:'noprint link',onclick:()=>{kpiEdit=k.key;render();}},'Ubah catatan'):null)
+   :can&&(k.status==='bad'||k.status==='ok')?h('button',{class:'noprint link',onclick:()=>{kpiEdit=k.key;render();}},k.status==='bad'?'Tulis penyebab dan tindak lanjut':'Tulis catatan'):null);}
+function kpiSection(r){const K=r.kpi;if(!K)return card(h('p',{class:'muted'},'KPI aktif setelah Code.gs diperbarui.'));
+ const hit=K.items.filter(i=>i.status==='ok').length,miss=K.items.filter(i=>i.status==='bad').length;
+ return[h('h2',{class:'mt'},'KPI'),
+  h('div',{class:'kpihead'},h('div',{class:'metric score'},h('div',{class:'small muted'},'Skor KPI berbobot'),h('div',{class:'kpi big'},K.score==null?'-':num(K.score)),delta(K.score,K.previousScore),h('span',{class:'small muted'},'dari 100 · '+hit+' tercapai, '+miss+' belum'+(K.weightUsed<K.weightTotal?' · bobot terhitung '+num(K.weightUsed)+' dari '+num(K.weightTotal)+'% (sisanya belum ada data atau target)':''))),
+   card(h('h3',{},'Capaian per KPI'),barList(K.items.filter(i=>i.score!=null).map(i=>({name:i.name,value:Math.round(i.score*1000)/10,note:'bobot '+num(i.weight)+'%'})),{format:v=>num(v)+'%',empty:'Belum ada KPI dengan target dan data'}),h('p',{class:'small muted'},'Capaian = nilai dibanding target (maksimal 100%). Skor = rata-rata capaian dikali bobot. Target dan bobot diubah di Pengaturan.'))),
+  h('div',{class:'kgrid'},K.items.map(k=>kpiCard(k,r)))];}
+
+// ---------- Analysis ----------
+function compareCards(r){if(!r.trend)return trendCards(r);
+ if(r.period==='day')return trendCards(r);
+ const prev=r.trendPrevious,label={week:'minggu lalu',month:'bulan lalu',year:'tahun lalu'}[r.period];
+ const out=r.trend.filter(x=>x.key<=S.today.slice(0,x.key.length)).map(x=>({...x,meter:Math.round((x.dtf+x.sub)*10)/10})),before=prev?prev.map(x=>({...x,meter:Math.round((x.dtf+x.sub)*10)/10})):null;
+ const cum=(list,k)=>{let a=0;return list.map(x=>({key:x.key,[k]:a+=x[k]}));};
+ return[h('div',{class:'grid2'},card(h('h2',{},'Nilai order kumulatif'),h('p',{class:'small muted'},'Dibanding '+label+' pada hari/bulan yang sama.'),lineChart(cum(out,'value'),before&&cum(before,'value'),{key:'value',format:money,label:'Nilai order kumulatif dibanding '+label,prevName:label[0].toUpperCase()+label.slice(1)})),
+   card(h('h2',{},'Meter selesai kumulatif'),h('p',{class:'small muted'},'DTF + Sublim, dibanding '+label+'.'),lineChart(cum(out,'meter'),before&&cum(before,'meter'),{key:'meter',format:v=>num(Math.round(v*10)/10)+' m',label:'Meter selesai kumulatif dibanding '+label,prevName:label[0].toUpperCase()+label.slice(1)}))),
+  trendCards(r)];}
+function supportCards(r){const c=r.current,p=r.previous;if(!c.printMinPerM)return null;
+ return[h('h2',{class:'mt'},'Indikator pendukung'),h('div',{class:'metrics'},
+  metric('Waktu cetak DTF per meter',c.printMinPerM.dtf==null?'Belum ada data':num(c.printMinPerM.dtf)+' menit',delta(c.printMinPerM.dtf,p.printMinPerM.dtf,false),h('span',{class:'small muted'},'mulai cetak sampai selesai, ÷ meter')),
+  metric('Waktu cetak Sublim per meter',c.printMinPerM.sub==null?'Belum ada data':num(c.printMinPerM.sub)+' menit',delta(c.printMinPerM.sub,p.printMinPerM.sub,false)),
+  metric('Yield PET film',c.film?.yield==null?'Belum ada data':num(c.film.yield)+'%',delta(c.film?.yield,p.film?.yield)),
+  metric('Akurasi stok (Cycle Count)',pctText(c.stock.pct),h('span',{class:'small muted'},c.stock.accurate+' dari '+c.stock.lines+' roll/kemasan dalam toleransi 2%')))];}
+function salesDonuts(c){const by=list=>list.map(x=>({name:SALES_NAME[x.key]||x.key,value:x.value}));
+ return h('div',{class:'grid3'},card(h('h3',{},'Per layanan'),donutChart(by(c.sales.service),{format:money,center:'Nilai order',colorOf:n=>n==='DTF'?'c-dtf':'c-sub'})),card(h('h3',{},'Per jenis customer'),donutChart(by(c.sales.type),{format:money,center:'Nilai order'})),card(h('h3',{},'Per sumber order'),donutChart(by(c.sales.source),{format:money,center:'Nilai order',colorOf:sourceColor})));}
+const SOURCE_SLOT={'DTF Pro':'k1',Moka:'k2',WhatsApp:'k3','Datang langsung':'k4',Toko:'k5'};
+const sourceColor=n=>SOURCE_SLOT[n]||'k6';
+
+// ---------- Report: satu tempat untuk apa yang terjadi (gabungan Laporan Harian) ----------
+let rep={from:'',to:'',svc:'all',store:'all',data:null,error:'',loading:false,key:''};
+const repKey=()=>rep.from+'_'+rep.to;
+const repFull=()=>is()||S.pages.includes('laporan');
+const repProd=()=>is()||S.pages.includes('harian');
+async function loadReport(){const key=repKey();rep={...rep,loading:true,error:'',key};
+ try{const data=await api('POST','/api/report',{from:rep.from,to:rep.to});if(rep.key!==key)return;rep={...rep,data,loading:false};}
+ catch(e){if(rep.key!==key)return;rep={...rep,data:null,loading:false,error:e.message};}
+ if(location.hash==='#laporan')render();}
+const ymdAdd=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*864e5).toISOString().slice(0,10);
+const daysOf=(a,b)=>{const out=[];for(let d=a;d<=b&&out.length<400;d=ymdAdd(d,1))out.push(d);return out;};
+const USE_GROUP=t=>t==='Produksi'?'Produksi (bagus)':['Cek nozzle','Test print QC','Test PET film baru','Margin akhir roll','Margin cetak','Pakai per m film','Internal'].includes(t)?'Internal usage':t==='Test print'?'Test print':t==='Reject'?'Reject':t==='Waste'?'Waste':'Lainnya';
+const USE_COLS=['Produksi (bagus)','Internal usage','Test print','Reject','Waste','Lainnya'];
+function repView(D){const f=o=>(rep.svc==='all'||o.service===rep.svc)&&(rep.store==='all'||o.store===rep.store);
+ const inRange=d=>d&&d>=D.from&&d<=D.to,orders=D.orders.filter(f),created=orders.filter(o=>inRange(o.day)&&o.status!=='ditolak'),done=orders.filter(o=>inRange(o.doneDay));
+ const pays=D.payments.filter(f),rejects=D.rejects.filter(x=>(rep.svc==='all'||x.service===rep.svc)&&(rep.store==='all'||x.store===rep.store));
+ const usage=D.usage.filter(u=>rep.svc==='all'||(rep.svc==='dtf'?u.machine==='dtf':u.machine!=='dtf')),loss=rep.store==='all'?D.loss:[];
+ const meter=list=>Math.round(sumOf(list,o=>o.meter)*100)/100,doneM=meter(done),rejectM=Math.round(sumOf(rejects,x=>x.meter)*10)/10;
+ const single=D.from===D.to;
+ // Per hari (atau per jam bila satu hari).
+ const hourOf=t=>new Date(t).toLocaleTimeString('en-GB',{timeZone:'Asia/Makassar',hour:'2-digit'});
+ const keys=single?Array.from({length:15},(_,i)=>String(i+8).padStart(2,'0')):daysOf(D.from,D.to);
+ const kOf=single?(o,t)=>hourOf(t):(o,d)=>d;
+ const rows=keys.map(k=>({key:k,value:sumOf(created.filter(o=>kOf(o,single?o.created:o.day)===k),o=>o.total),paid:sumOf(pays.filter(p=>kOf(p,single?p.at:p.day)===k),p=>p.amount),
+  dtf:Math.round(sumOf(done.filter(o=>o.service==='dtf'&&kOf(o,single?o.finished:o.doneDay)===k),o=>o.meter)*10)/10,sub:Math.round(sumOf(done.filter(o=>o.service==='sub'&&kOf(o,single?o.finished:o.doneDay)===k),o=>o.meter)*10)/10}));
+ const nameOfKey=single?(k,long)=>long?'Pukul '+k+'.00 - '+k+'.59':k+'.00':bucketName;
+ const group=(list,get)=>{const m=new Map();for(const o of list){const k=get(o)||'-',x=m.get(k)||m.set(k,{name:k,value:0,orders:0,meter:0}).get(k);x.value+=o.total;x.orders++;x.meter=Math.round((x.meter+o.meter)*100)/100;}return[...m.values()].sort((a,b)=>b.value-a.value);};
+ const bySku=new Map();for(const u of usage){const x=bySku.get(u.sku)||bySku.set(u.sku,{sku:u.sku,name:u.name,unit:u.unit,total:0,...Object.fromEntries(USE_COLS.map(c=>[c,0]))}).get(u.sku);const g=USE_GROUP(u.type);x[g]=Math.round((x[g]+u.qty)*1000)/1000;x.total=Math.round((x.total+u.qty)*1000)/1000;}
+ const skus=[...bySku.values()].sort((a,b)=>a.sku<b.sku?-1:1),unitName=u=>u==='meter'?'m':u;
+ const per=x=>x.orders+' order · '+num(x.meter)+' m';
+ return{created,done,pays,rejects,skus,loss,rows,
+  view:[h('div',{class:'stats rep'},
+   stat('plusbox','Order masuk',num(created.length),num(meter(created))+' m dipesan'),stat('coins','Nilai order',money(sumOf(created,o=>o.total)),'DTF '+money(sumOf(created.filter(o=>o.service==='dtf'),o=>o.total))),
+   stat('wallet','Pembayaran diterima',money(sumOf(pays,p=>p.amount)),pays.length+' pembayaran (DTF Pro dianggap lunas)'),stat('layers','Meter selesai produksi',num(doneM)+' m','DTF '+num(meter(done.filter(o=>o.service==='dtf')))+' m · Sublim '+num(meter(done.filter(o=>o.service==='sub')))+' m'),
+   stat('alert','Reject',num(rejectM)+' m',doneM?share(rejectM,doneM)+' dari meter selesai':'Belum ada produksi'),stat('trend','Loss sales',money(sumOf(loss,l=>l.value)),loss.length+' kejadian')),
+   h('div',{class:'grid2'},card(h('h2',{},'Nilai order dan pembayaran'),h('p',{class:'small muted'},single?'Per jam pada '+longDate(D.from)+'.':'Per hari.'),columnChart(rows,[{key:'value',name:'Nilai order',cls:'c-value'},{key:'paid',name:'Pembayaran diterima',cls:'c-paid'}],{format:money,label:'Nilai order dan pembayaran',name:nameOfKey})),
+    card(h('h2',{},'Meter selesai produksi'),h('p',{class:'small muted'},single?'Per jam.':'Per hari, dalam meter.'),columnChart(rows,[{key:'dtf',name:'DTF',cls:'c-dtf'},{key:'sub',name:'Sublim',cls:'c-sub'}],{stacked:true,format:v=>num(v)+' m',label:'Meter selesai DTF dan Sublim',name:nameOfKey}))),
+   h('div',{class:'grid3'},card(h('h3',{},'Nilai order per sumber'),donutChart(group(created,o=>o.source),{format:money,center:'Nilai order',colorOf:sourceColor})),
+    card(h('h3',{},'Nilai order per toko'),donutChart(group(created,o=>o.store==='-'?'Tanpa toko':o.store),{format:money,center:'Nilai order'})),
+    card(h('h3',{},'10 customer terbesar'),barList(group(created,o=>o.customer).slice(0,10).map(x=>({...x,note:per(x)})),{format:money,empty:'Belum ada order'}))),
+   card(h('div',{class:'row'},h('h2',{},'Daftar order'),h('span',{class:'tag'},created.length+' masuk · '+done.length+' selesai')),h('p',{class:'small muted'},'Order yang masuk atau selesai pada rentang ini. Menampilkan 200 terbaru; semua baris ada di unduhan CSV.'),
+    table([['No. order',o=>o.no],['Masuk',o=>dt(o.created)],['Customer',o=>o.customer],['Toko',o=>o.store],['Sumber',o=>o.source],['Layanan',o=>svcTag(o.service)],['Meter',o=>num(o.meter)],['Nilai',o=>money(o.total)],['Dibayar',o=>o.paid>=o.total?h('span',{class:'tag ok'},'Lunas'):money(o.paid)],['Status',o=>stTag(o)]],orders.slice().reverse().slice(0,200),'Belum ada order pada rentang ini.')),
+   card(h('h2',{},'Pemakaian bahan'),barList(skus.map(x=>({name:x.name,value:x.total,note:share(x['Produksi (bagus)'],x.total)+' jadi produk'})),{format:v=>num(v),empty:'Belum ada pemakaian bahan baku pada rentang ini'}),
+    table([['SKU',x=>h('span',{},h('b',{},x.name),h('br'),h('span',{class:'small muted'},x.sku))],...USE_COLS.map(c=>[c,x=>x[c]?num(x[c])+' '+unitName(x.unit):'-']),['Total',x=>h('b',{},num(x.total)+' '+unitName(x.unit))]],skus,'Belum ada pemakaian.'),
+    h('p',{class:'small muted'},'Internal usage = cek nozzle, test print QC, test film baru, margin cetak dan akhir roll, serta tinta/powder per meter. Order DTF Pro belum memotong PET film di SDPHUB selama masa peralihan.')),
+   card(h('h2',{},'Reject'),table([['Waktu',x=>dt(x.at)],['Order',x=>x.order],['Toko',x=>x.store],['Meter',x=>num(x.meter)+' m'],['Keterangan',x=>x.reason]],rejects,'Tidak ada reject pada rentang ini.')),
+   loss.length?card(h('h2',{},'Loss sales'),table([['Waktu',x=>dt(x.at)],['Order',x=>x.order],['Alasan',x=>x.reason],['Nilai',x=>money(x.value)]],loss)):null]};}
+function repDownload(D,calc){const s=rep.svc==='all'?'Semua layanan':rep.svc==='dtf'?'DTF':'Sublim',t=rep.store==='all'?'Semua toko':'Toko '+rep.store;
+ const daily2=daily.data&&daily.key===dailyKey()?recapOf(daily.data).filter(x=>rep.svc==='all'||x.service===rep.svc):null;
+ downloadSheets('SDP-report-'+D.from+'_'+D.to+'.csv',['SDP Print Hub - Report','Periode '+D.from+' s/d '+D.to+' · '+s+' · '+t],[
+  ...(calc?[['Ringkasan',['Ukuran','Nilai'],[['Order masuk',calc.created.length],['Meter dipesan',Math.round(sumOf(calc.created,o=>o.meter)*100)/100],['Nilai order (Rp)',sumOf(calc.created,o=>o.total)],['Pembayaran diterima (Rp)',sumOf(calc.pays,p=>p.amount)],['Meter selesai produksi',Math.round(sumOf(calc.done,o=>o.meter)*100)/100],['Reject (m)',Math.round(sumOf(calc.rejects,x=>x.meter)*10)/10],['Loss sales (Rp)',sumOf(calc.loss,l=>l.value)]]],
+   ['Per '+(D.from===D.to?'jam':'hari'),['Waktu','Nilai order (Rp)','Pembayaran (Rp)','DTF selesai (m)','Sublim selesai (m)'],calc.rows.map(x=>[x.key,x.value,x.paid,x.dtf,x.sub])],
+   ['Daftar order',['No. order','Tanggal masuk','Tanggal selesai','Customer','Toko','Sumber','Layanan','Jenis','Meter','Nilai (Rp)','Dibayar (Rp)','Status'],D.orders.filter(o=>(rep.svc==='all'||o.service===rep.svc)&&(rep.store==='all'||o.store===rep.store)).map(o=>[o.no,o.day,o.doneDay||'',o.customer,o.store,o.source,o.service==='dtf'?'DTF':'Sublim',o.type,o.meter,o.total,o.paid,(STATUS[o.status]||[o.status])[0]])],
+   ['Pembayaran',['Tanggal','Order','Toko','Sumber','Jumlah (Rp)'],calc.pays.map(p=>[p.day,p.order,p.store,p.source,p.amount])],
+   ['Pemakaian bahan',['SKU','Nama','Satuan',...USE_COLS,'Total'],calc.skus.map(x=>[x.sku,x.name,x.unit,...USE_COLS.map(c=>x[c]),x.total])],
+   ['Reject',['Tanggal','Order','Toko','Meter','Keterangan'],calc.rejects.map(x=>[x.day,x.order,x.store,x.meter,x.reason])],
+   ['Loss sales',['Tanggal','Order','Alasan','Nilai (Rp)'],calc.loss.map(x=>[x.day,x.order,x.reason,x.value])]]:[]),
+  ...(daily2?[['Produksi per customer',['Customer','Jumlah order','Total meter','No. order'],byCustomer(daily2).map(c=>[c.customer,c.orders.length,c.meter,c.orders.join(', ')])],
+   ['Produksi per order (shift)',['Tanggal','Shift','Layanan','No. order','Customer','Meter','Hasil QC','Reject (m)'],daily2.map(x=>[x.day||daily.from,x.shift,x.service==='dtf'?'DTF':'Sublim',x.order_no,x.customer,x.meter,RESULT[x.result][0],x.rejectM||0])]]:[])]);}
+/** Bagian produksi per shift dan QC pagi (dulu menu Laporan Harian). */
+function prodSection(){if(!(S.api>=9))return card(h('p',{},'Laporan produksi per shift aktif setelah Code.gs diperbarui.'));
+ const len=daysOf(rep.from,rep.to).length;if(len>31)return card(h('h2',{},'Produksi per shift dan QC pagi'),h('p',{class:'muted'},'Pilih rentang sampai 31 hari untuk melihat rincian per shift dan QC pagi.'));
+ daily.from=rep.from;daily.to=S.api>=11?rep.to:rep.from;if(daily.key!==dailyKey()&&!daily.loading)loadDaily();
+ const raw=daily.data;if(daily.loading||!raw)return daily.error?card(h('p',{class:'err',role:'alert'},daily.error),h('button',{class:'pri',onclick:()=>{daily.key='';render();}},'Coba Lagi')):spinner('Mengambil laporan produksi…');
+ const keep=x=>rep.svc==='all'||x.service===rep.svc,d={...raw,items:recapOf(raw).filter(keep),checks:raw.checks.filter(keep),submissions:raw.submissions.filter(keep)};
+ const single=daily.from===daily.to;
+ return[h('h2',{class:'mt'},'Produksi per shift dan QC pagi'),h('p',{class:'small muted'},'Terisi otomatis dari produksi dan QC: order selesai, customer, dan meter per shift. Tombol Salin untuk WA tetap ada.'+(rep.store!=='all'?' Filter toko tidak berlaku di bagian ini.':'')),
+  single?[dayTotal(d),d.morning.length?d.morning.map(r=>morningCard(r,d.date)):card(h('p',{class:'muted'},'Belum ada laporan QC pagi pada tanggal ini.')),
+   ['dtf','sub'].filter(svc=>keep({service:svc})&&(svc==='dtf'||d.items.some(x=>x.service===svc)||d.submissions.some(x=>x.service===svc))).map(svc=>[1,2].map(shift=>shiftCard(d,svc,shift)))]:rangeView(d)];}
+V.laporan=()=>{const full=repFull(),prod=repProd();if(!rep.from)rep.from=rep.to=S.today;
+ const head=h('div',{},h('h1',{},'Report'),h('p',{class:'muted'},'Satu tempat untuk melihat apa yang terjadi: order, nilai, pembayaran, produksi per shift, reject, dan pemakaian bahan. Untuk target dan KPI buka Analysis.'));
+ const canRange=full||S.api>=11;
+ if(full&&!(S.api>=30))return[head,card(h('p',{},'Report baru aktif setelah Code.gs diperbarui (versi 30).')),prod?prodSection():null];
+ if(full&&rep.key!==repKey())loadReport();
+ const pick=(k,label)=>h('input',{type:'date',value:rep[k],max:S.today,'aria-label':label,style:'width:auto',onchange:e=>{if(!e.target.value)return;rep[k]=e.target.value;if(!canRange||rep.to<rep.from)rep[k==='from'?'to':'from']=e.target.value;render();}});
+ const set=(a,b)=>{rep.from=a;rep.to=b;render();},t=S.today,m1=t.slice(0,8)+'01',pm=new Date(Date.UTC(+t.slice(0,4),+t.slice(5,7)-2,1)).toISOString().slice(0,10);
+ const presets=[['Hari ini',t,t],['Kemarin',ymdAdd(t,-1),ymdAdd(t,-1)],['7 hari',ymdAdd(t,-6),t],['Bulan ini',m1,t],['Bulan lalu',pm,ymdAdd(m1,-1)]].filter(x=>canRange||x[1]===x[2]);
+ const D=full?rep.data:null,stores=D?[...new Set(D.orders.map(o=>o.store))].filter(x=>x&&x!=='-').sort():[];
+ if(rep.store!=='all'&&D&&!stores.includes(rep.store))rep.store='all';
+ const calc=D&&!rep.loading?repView(D):null;
+ const sel=(v,opts,on,label)=>h('select',{style:'width:auto','aria-label':label,onchange:e=>on(e.target.value)},opts.map(([k,n])=>h('option',{value:k,selected:k===v},n)));
+ const bar=h('div',{class:'filters noprint'},
+  h('div',{class:'row'},h('div',{class:'tabs seg'},presets.map(([n,a,b])=>h('button',{'aria-pressed':String(rep.from===a&&rep.to===b),onclick:()=>set(a,b)},n))),
+   h('span',{},'Dari'),pick('from','Dari tanggal'),canRange?[h('span',{},'sampai'),pick('to','Sampai tanggal')]:null),
+  h('div',{class:'row'},sel(rep.svc,[['all','Semua layanan'],['dtf','DTF'],['sub','Sublim']],v=>{rep.svc=v;render();},'Layanan'),
+   full?sel(rep.store,[['all','Semua toko'],...stores.map(x=>[x,x])],v=>{rep.store=v;render();},'Toko'):null,
+   h('button',{onclick:()=>{rep.key='';daily.key='';render();}},icon('refresh'),'Muat ulang'),
+   h('button',{class:'pri',onclick:()=>repDownload(D||{from:rep.from,to:rep.to,orders:[]},calc)},'Unduh Excel (CSV)'),h('button',{onclick:()=>print()},'Cetak / PDF')));
+ const title=h('h2',{class:'mt'},rep.from===rep.to?longDate(rep.from):longDate(rep.from)+' sampai '+longDate(rep.to));
+ const body=!full?null:rep.loading?spinner('Menyusun report…'):rep.error?card(h('p',{class:'err',role:'alert'},rep.error),h('button',{class:'pri',onclick:()=>{rep.key='';render();}},'Coba Lagi')):calc?calc.view:null;
+ return[head,bar,title,body,prod?prodSection():null,full&&S.api>=17?filmReportView():null];};
+// Menu Laporan Harian sudah digabung: tautan lama #harian membuka Report.
+V.harian=()=>V.laporan();
+
 
 V.loss=()=>[h('h1',{},'Loss sales dan Log QC (FRM-OPR-005)'),card(table([['Waktu',l=>dt(l.at)],['Order',l=>l.id],['Jenis',l=>l.type],['Alasan',l=>l.reason],['Nilai',l=>l.type==='Reject'?'-':money(l.value)],['Dihitung',l=>l.type==='Reject'?'Mutu':l.count?'Ya':'Tidak']],S.loss,'Belum ada catatan.'))];
 
+/** Target dan bobot KPI (rencana KPI SDP). Revenue dan output diisi per bulan; kosong = belum diatur (output kosong = 70% kapasitas). */
+const KPI_FORM=[['revenue','Revenue','Rp per bulan','Naik'],['outDtf','Output cetak DTF','meter per bulan','Naik'],['outSub','Output cetak Sublim','meter per bulan','Naik'],['waste','Material waste rate','%','Turun'],['reject','Internal reject rate','%','Turun'],['otd','On-Time Delivery (OTD)','%','Naik'],['complaint','Complaint / retur rate','%','Turun'],['accuracy','Stock Accuracy','%','Naik']];
+function kpiSettings(){if(!(S.api>=30)||!S.kpi)return null;const inp={},total=h('b',{});
+ const sum=()=>{const v=KPI_FORM.reduce((a,[k])=>a+(Number(inp[k].w.value)||0),0);total.textContent=num(v)+'%';total.className=v===100?'up':'down';};
+ const rows=KPI_FORM.map(([k,n,unit,dir])=>{inp[k]={t:h('input',{type:'number',min:0,step:'any',value:S.kpi[k]?.target??'',placeholder:k.startsWith('out')?'Kosong = 70% kapasitas':'Belum diatur','aria-label':'Target '+n}),w:h('input',{type:'number',min:0,max:100,step:'any',value:S.kpi[k]?.weight??0,'aria-label':'Bobot '+n,oninput:sum})};return{k,n,unit,dir};});
+ sum();
+ return card(h('h2',{},'Target dan bobot KPI'),h('p',{class:'small muted'},'Dipakai di Analysis untuk status hijau/merah dan skor berbobot. Revenue dan output diisi target per bulan (26 hari kerja); Analysis menyesuaikan dengan hari kerja periode yang dipilih. Bobot usulan 20/15/10/15/15/10/5/10 sampai bobot final ditetapkan.'),
+  h('div',{class:'tw'},h('table',{class:'rt kset'},h('thead',{},h('tr',{},['KPI','Arah','Target','Satuan','Bobot (%)'].map(x=>h('th',{},x)))),h('tbody',{},rows.map(r=>h('tr',{},h('td',{},r.n),h('td',{},r.dir),h('td',{},inp[r.k].t),h('td',{class:'small muted'},r.unit),h('td',{},inp[r.k].w)))))),
+  h('div',{class:'row mt'},h('span',{},'Total bobot: '),total,h('button',{class:'pri',onclick:ev=>act(ev,()=>api('PUT','/api/admin/settings',{kpi:Object.fromEntries(KPI_FORM.map(([k])=>[k,{target:inp[k].t.value===''?null:Number(inp[k].t.value),weight:Number(inp[k].w.value)||0}]))}),'Target dan bobot KPI tersimpan.')},'Simpan KPI')));}
 V.atur=()=>{const cap=S.api>=3,keys=['priceDtf','priceSub120','priceSub160','priceSub180','normDtf','normSubPrint','normPress',...(cap?['capPct','holdMin','finDtf','finSub']:[]),...(S.api>=24?['cureDtf']:[]),...(S.api>=15?['filmGapCm','filmNameCm']:[]),...(S.api>=17?['filmNozzleCm','filmQcCm','filmNewCm','filmEndCm']:[])],inputs={},f=(k,t)=>lab(t,inputs[k]=h('input',{id:'s-'+k,type:'number',value:S.settings[k]??'',placeholder:'Belum diatur'}));
  const blocks=h('input',{id:'s-blocks',value:S.workBlocks??''}),shift2=h('input',{id:'s-shift2',type:'time',value:S.shift2Start??''});
  return[h('h1',{},'Pengaturan'),card(h('h2',{},'Harga per meter (Rp)'),h('div',{class:'f'},f('priceDtf','DTF maklon'),WIDTHS.map(([k,t])=>f(k,'Sublim, '+t.toLowerCase()))),h('h2',{class:'mt'},'Norma waktu (detik per meter)'),h('div',{class:'f'},f('normDtf','DTF'),f('normSubPrint','Print sublim'),f('normPress','Press')),
@@ -1362,7 +1549,7 @@ V.atur=()=>{const cap=S.api>=3,keys=['priceDtf','priceSub120','priceSub160','pri
   S.api>=15?[h('h2',{class:'mt'},'Margin PET film DTF (cm)'),h('div',{class:'f'},f('filmGapCm','Spasi antar file, per file'),f('filmNameCm','Ruang nama customer, per order')),h('p',{class:'small muted'},'Film terpakai = meter order + (jumlah file x spasi + nama customer) / 100. Contoh 1 m dengan 3 file: 1 + (3 x 2 + 2) / 100 = 1,08 m. Isi 0 bila tidak dipakai. Angka ini dipakai di jadwal kapasitas dan rekomendasi roll agar sama dengan SO PET film.')]:null,
   S.api>=17?[h('h2',{class:'mt'},'Potongan PET film harian (cm)'),h('div',{class:'f'},f('filmNozzleCm','Cek nozzle, per kali'),f('filmQcCm','Test print QC'),f('filmNewCm','Test PET film baru'),f('filmEndCm','Margin akhir roll')),h('p',{class:'small muted'},'Bawaan 20, 10, 45, dan 45 cm. Tombol di Production Board memotong angka ini dari roll terpasang; operator tetap bisa mengisi cm aktual.')]:null,
   h('div',{class:'mt'},h('button',{class:'pri',onclick:ev=>act(ev,()=>api('PUT','/api/admin/settings',{...Object.fromEntries(keys.map(k=>[k,inputs[k].value===''?null:Number(inputs[k].value)])),...(cap?{work_blocks:blocks.value.trim()}:{}),...(S.api>=9&&shift2.value?{shift2_start:shift2.value}:{})}),'Pengaturan tersimpan. Harga baru berlaku untuk order baru.')},'Simpan')),
-  h('p',{class:'small muted'},'Norma DTF 240 detik (4 menit) per meter. Jam efektif 09:00-12:00 dan 13:00-21:30 menghasilkan 172,5 m per hari sebelum batas jual. Angka finishing masih estimasi sampai norma finishing dibuat. Norma print sublim (180 detik) dan press (120 detik) per meter adalah estimasi umum sampai diukur; isi angka aktual di atas bila sudah ada.'))];};
+  h('p',{class:'small muted'},'Norma DTF 240 detik (4 menit) per meter. Jam efektif 09:00-12:00 dan 13:00-21:30 menghasilkan 172,5 m per hari sebelum batas jual. Angka finishing masih estimasi sampai norma finishing dibuat. Norma print sublim (180 detik) dan press (120 detik) per meter adalah estimasi umum sampai diukur; isi angka aktual di atas bila sudah ada.')),kpiSettings()];};
 
 V.masuk=()=>{const code=h('input',{id:'u',autocomplete:'username',autocapitalize:'characters'}),pass=h('input',{id:'p',type:'password',autocomplete:'current-password'}),err=h('div',{class:'err',role:'alert'}),go=h('button',{class:'pri big',type:'submit'},'Masuk');
  const form=h('form',{class:'f',onsubmit:async e=>{e.preventDefault();err.replaceChildren();go.disabled=true;go.classList.add('wait');
@@ -1381,13 +1568,14 @@ V.pengguna=()=>{const code=h('input',{id:'nu-code'}),name=h('input',{id:'nu-name
  card(h('div',{class:'row'},eye(reset)),table([['Kode',u=>u.code],['Nama',nameOf],['Peran',u=>ROLES[u.role]+(u.store?' · '+u.store:'')],['Status',u=>h('span',{class:'tag '+(u.active?'ok':'bad')},u.active?'Aktif':'Nonaktif')],['Aksi',u=>u.code===me.code?h('span',{class:'muted small'},'Akun Anda'):h('div',{class:'row'},h('button',{onclick:patch(u,()=>({active:!u.active}),'Status akun diubah, sesi dicabut.')},u.active?'Nonaktifkan':'Aktifkan'),h('button',{onclick:patch(u,()=>({new_password:reset.value}),'Password direset, sesi dicabut.')},'Reset password'),h('button',{onclick:ev=>{const nama=prompt('Nama pengguna',nameOf(u));if(nama)patch(u,()=>({name:nama}),'Nama diubah, sesi dicabut.')(ev);}},'Ubah nama'),sel('Peran '+u.code,Object.entries(ROLES),{style:'width:auto',value:u.role,onchange:ev=>patch(u,()=>({role:ev.target.value}),'Peran diubah, sesi dicabut.')(null)}),h('button',{class:'d',onclick:del('/api/manage/users/'+u.id,'Hapus akun '+u.code+'?','Akun dihapus.')},'Hapus'))]],S.users))];};
 
 V.akses=()=>[h('h1',{},'Hak akses'),h('p',{class:'muted'},'Centang menu yang boleh dibuka tiap peran. Master Akun selalu memegang semua menu. Mencabut menu juga mencabut tindakannya. Membuka menu tidak memberi hak tindakan baru: pembayaran dicatat CS dan Store Head; cek file dan produksi oleh Operator dan SPV; QC oleh Operator, QC, atau SPV; persetujuan QC pagi oleh SPV.'),
- card(table([['Menu',k=>PAGES[k]],...STAFF_ROLES.map(r=>[ROLES[r],k=>h('input',{type:'checkbox','aria-label':PAGES[k]+' untuk '+ROLES[r],checked:S.access[r].includes(k),onchange:e=>{const on=e.target.checked,next=on?[...S.access[r],k]:S.access[r].filter(x=>x!==k);if(!next.length){e.target.checked=true;return toast('Setiap peran butuh minimal satu menu.');}act(null,()=>api('PUT','/api/admin/access',{role:r,pages:next}),'Hak akses '+ROLES[r]+' diperbarui.');}})])],GRANTABLE),h('div',{class:'mt'},h('button',{onclick:ev=>act(ev,()=>api('DELETE','/api/admin/access'),'Hak akses kembali ke bawaan.')},'Kembalikan bawaan')))];
+ card(table([['Menu',k=>GRANT_LABEL[k]||PAGES[k]],...STAFF_ROLES.map(r=>[ROLES[r],k=>h('input',{type:'checkbox','aria-label':PAGES[k]+' untuk '+ROLES[r],checked:S.access[r].includes(k),onchange:e=>{const on=e.target.checked,next=on?[...S.access[r],k]:S.access[r].filter(x=>x!==k);if(!next.length){e.target.checked=true;return toast('Setiap peran butuh minimal satu menu.');}act(null,()=>api('PUT','/api/admin/access',{role:r,pages:next}),'Hak akses '+ROLES[r]+' diperbarui.');}})])],GRANTABLE),h('div',{class:'mt'},h('button',{onclick:ev=>act(ev,()=>api('DELETE','/api/admin/access'),'Hak akses kembali ke bawaan.')},'Kembalikan bawaan')))];
 
 let shownPage='';
 function render(){
  if(broken)return showFail();
  const parts=location.hash.slice(1).split('/'),ok=allowed();let p=parts[0];
  if(p==='lacak'&&parts[1])trackArg=parts[1];
+ if(p==='harian')p='laporan';
  if(!ok.includes(p))p=home();
  const out=async()=>{try{await api('POST','/api/auth/logout',{});}catch(e){}me=null;S=null;setToken('');if(await connect()){goto('masuk');toast('Anda sudah keluar.');}};
  document.getElementById('who').replaceChildren(...(me?[h('div',{class:'id'},h('span',{class:'avatar'},icon('user')),h('div',{},h('b',{},nameOf(me)),h('span',{},ROLES[me.role]+' · '+me.code)),themeBtn()),h('div',{class:'acts'},S?h('button',{onclick:ev=>act(ev,async()=>{},'Data dimuat ulang.')},icon('refresh'),'Muat ulang'):null,h('button',{onclick:out},icon('logout'),'Keluar'))]
@@ -1405,7 +1593,7 @@ addEventListener('hashchange',render);
 document.addEventListener('click',async e=>{const a=e.target.closest&&e.target.closest('a[href^="/api/files/"]');if(!SHEETS||!a)return;e.preventDefault();
  try{const href=a.getAttribute('href'),f=await api('GET',href);const pieces=[];if(f.parts){for(let i=0;i<f.parts;i++){const p=await api('GET',href+'/part/'+i);pieces.push(Uint8Array.from(atob(p.data),c=>c.charCodeAt(0)));}}else pieces.push(Uint8Array.from(atob(f.data),c=>c.charCodeAt(0)));const url=URL.createObjectURL(new Blob(pieces,{type:f.content_type}));const link=h('a',{href:url,download:f.file_name});document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);}catch(x){oops(x);}});
 // Penyegaran otomatis hanya di halaman pantauan, agar isian formulir tidak hilang.
-setInterval(()=>{if(S&&!broken&&!document.hidden&&['#dashboard','#laporan','#toko'].includes(location.hash))load(true).then(render).catch(e=>netBar('Data belum diperbarui. '+e.message));},30000);
+setInterval(()=>{if(S&&!broken&&!document.hidden&&['#dashboard','#toko'].includes(location.hash))load(true).then(render).catch(e=>netBar('Data belum diperbarui. '+e.message));},30000);
 // Antrian Produksi: hitungan berjalan tiap detik; data server diambil ulang tiap 30 detik tanpa menghapus isian formulir.
 setInterval(()=>{if(S&&!broken&&!document.hidden&&location.hash==='#produksi')ticker.forEach(f=>f());},1000);
 setInterval(()=>{if(S&&!broken&&!document.hidden&&location.hash==='#produksi')load(true).then(paintLive).catch(e=>netBar('Data belum diperbarui. '+e.message));},30000);
