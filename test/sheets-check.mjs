@@ -58,26 +58,48 @@ for (const [m, steps] of Object.entries(MORNING)) {
 console.log('  ok   aturan Code.gs sama dengan server');
 {
   const { isDtfLine } = await import('../src/routes/moka.ts');
-  for (const [item_name, category_name] of [['MAKLON DTF', 'MAKLON DTF'], ['DTF A', 'STICKER'], ['DTF LOGO', 'STICKER'], ['DEFECT DTF', 'REJECT'], ['BUNDLING DEFECT DTF', 'Bundle_Package'], ['KAOS HITAM L', 'COMBED 24S'], ['COMBED 24S PDK A DTF', 'REJECT+DTF'], ['DTFX', 'X']])
+  for (const [item_name, category_name] of [['MAKLON DTF', 'MAKLON DTF'], ['DTF A', 'STICKER'], ['DTF LOGO', 'STICKER'], ['DEFECT DTF', 'REJECT'], ['BUNDLING DEFECT DTF', 'Bundle_Package'], ['KAOS HITAM L', 'COMBED 24S'], ['COMBED 24S PDK A DTF', 'REJECT+DTF'], ['DTFX', 'X'],
+    ['TINTA DTF BLACK', 'DTF RAW MATERIAL'], ['PET FILM DTF 60 CM', 'X'], ['CAIRAN CLEANING DTF', 'X'], ['DTF A (int)', 'STICKER'], ['DTF CUSTOM (int)', 'STICKER CUSTOM'], ['MAKLON DTF', 'DTF JASA']])
     assert.equal(g.mokaIsDtf_({ item_name, category_name }), isDtfLine({ item_name, category_name }), item_name);
+  for (const c of [{ item_name: 'Barang X', sku: 'SDP-DTF-FG-A' }, { item_name: 'Barang Y', sku: 'SDP-DTF-INK-WH' }, { item_name: 'Kaos', sku: 'KAOS-01' }])
+    assert.equal(g.mokaIsDtf_(c), isDtfLine(c), JSON.stringify(c));
+  assert.equal(isDtfLine({ item_name: 'TINTA DTF BLACK', category_name: 'DTF RAW MATERIAL', sku: 'SDP-DTF-INK-BK' }), false);
+  assert.equal(isDtfLine({ item_name: 'Barang X', sku: 'SDP-DTF-FG-A' }), true);
   console.log('  ok   saringan item DTF Moka Code.gs sama dengan server');
   const { mokaItems, mokaPaid } = await import('../src/routes/moka.ts');
   const lines = [{ name: 'MAKLON DTF', qty: 235, net: 54050 }, { name: 'DTF A', qty: 13, net: 117000 }, { name: 'dtf logo', qty: 40, net: 180000 }, { name: 'DTF D', qty: 3, net: 135000, refunded: 1 }, { name: 'DTF HURUF', qty: 7, net: 14000 }, { name: 'DTF B', qty: 2, net: 0, refunded: 2 }];
   assert.deepEqual(plain(g.mokaItems_(lines)), mokaItems(lines));
+  {
+    // Item Moka ke SKU: kolom SKU di Moka, lalu nama tanpa "(int)"; SKU tambahan dari Master SKU ikut dikenali.
+    const skus = [{ code: 'SDP-DTF-MKL-CM', name: 'MAKLON DTF' }, { code: 'SDP-DTF-FG-A', name: 'DTF A' }, { code: 'SDP-DTF-FG-LOGO', name: 'DTF LOGO' }, { code: 'SDP-DTF-FG-HRF', name: 'DTF HURUF' }];
+    const l2 = [{ name: 'DTF A (int)', qty: 3, net: 21000 }, { name: 'Logo kecil', qty: 4, net: 20000, sku: 'SDP-DTF-FG-LOGO' }, { name: 'DTF HURUF (INT)', qty: 2, net: 14000 }, { name: 'DTF CUSTOM (int)', qty: 1, net: 30000 }, { name: 'Jasa', qty: 2.5, net: 57500, sku: 'SDP-DTF-MKL-CM' }];
+    const want = mokaItems(l2, skus);
+    assert.deepEqual(plain(g.mokaItems_(l2, skus)), want);
+    assert.deepEqual(want.items.map((i) => [i.name, i.sku ?? null, i.meter > 0]), [['DTF A', 'SDP-DTF-FG-A', true], ['DTF Logo', 'SDP-DTF-FG-LOGO', true], ['DTF HURUF (INT)', 'SDP-DTF-FG-HRF', false], ['DTF CUSTOM (int)', null, false], ['DTF maklon per meter', 'SDP-DTF-MKL-CM', true]]);
+    assert.equal(want.unknown, 2); assert.equal(want.type, 'maklon');
+    // MAKLON DTF di Moka dalam cm: qty 250 = 2,5 m, harga per meter = net / meter.
+    for (const l of [[{ name: 'MAKLON DTF', qty: 250, net: 57500, sku: 'SDP-DTF-MKL-CM' }], [{ name: 'MAKLON DTF', qty: 500, net: 115000 }], [{ name: 'MAKLON DTF', qty: 3, net: 0 }]]) assert.deepEqual(plain(g.mokaItems_(l, skus)), mokaItems(l, skus));
+    assert.deepEqual(mokaItems([{ name: 'MAKLON DTF', qty: 250, net: 57500 }], skus).items[0], { name: 'DTF maklon per meter', qty: 2.5, unit: 'meter', price: 23000, meter: 2.5, sku: 'SDP-DTF-MKL-CM' });
+
+    console.log('  ok   item Moka ke SKU (kolom SKU, nama tanpa "(int)") Code.gs sama dengan server');
+  }
   for (const p of [{ total_collected: 100, payment_type: 'cash' }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }] }, { total_collected: 100, payment_type: 'invoice', invoice_payment_records: [{ amount_received: 60 }, { amount_received: 40 }] }, { total_collected: 0 }, { total_collected: 100, is_refunded: true }])
     assert.equal(g.mokaPaid_(p), mokaPaid(p), JSON.stringify(p));
   console.log('  ok   item order dan status lunas Moka Code.gs sama dengan server');
   {
-    // setup(): order Moka lama (qty dibaca cm, tanpa file) dihitung ulang dalam meter, terisi otomatis, dan yang lunas masuk antrian.
+    // setup(): order Moka lama (tanpa file) dihitung ulang dalam meter, terisi otomatis, dan yang lunas masuk antrian.
     const T = { orders: [{ id: 6, source: 'Moka', created_by: 'MOKA', status: 'bayar', file_ref: '', file_key: null, moka_ref: '1220110', total: 92000, meter: 0.04, files: 1, film_m: 0.08, items: '[]', type: 'maklon' },
-      { id: 7, source: 'Moka', created_by: 'MOKA', status: 'produksi', file_ref: '', moka_ref: '1220111', total: 23000, meter: 0.01, items: '[]' }],
-      moka_notes: [{ payment_no: '1220110', customer: 'MK38 AHMAD ASSIDIK DC', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 4, net: 92000 }]) }, { payment_no: '1220111', customer: 'X', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 1, net: 23000 }]) }],
+      { id: 7, source: 'Moka', created_by: 'MOKA', status: 'produksi', file_ref: '', moka_ref: '1220111', total: 23000, meter: 0.01, items: '[]' },
+      { id: 8, source: 'Moka', created_by: 'MOKA', status: 'antrian', type: 'maklon', file_ref: 'Y', moka_ref: 'C500', total: 115000, meter: 500, film_m: 500, items: '[]', started_at: null, rework_m: null }],
+      moka_notes: [{ payment_no: '1220110', customer: 'MK38 AHMAD ASSIDIK DC', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 400, net: 92000 }]) }, { payment_no: '1220111', customer: 'X', items: JSON.stringify([{ name: 'MAKLON DTF', qty: 100, net: 23000 }]) },
+        { payment_no: 'C500', customer: 'Y', dtf_total: 115000, items: JSON.stringify([{ name: 'MAKLON DTF', qty: 500, net: 115000 }]) }],
       payments: [{ order_id: 6, amount: 92000 }] };
     const fake = { all: (t) => T[t], filter: (t, f) => T[t].filter(f), find: (t, f) => T[t].find(f), update: (t, r, patch) => Object.assign(r, patch) };
     assert.equal(g.mokaRelease_(fake), 1);
     const [a, b] = T.orders;
     assert.deepEqual([a.status, a.meter, a.film_m, a.files, a.file_ref, JSON.parse(a.items)[0].qty], ['antrian', 4, 4, 1, 'MK38 AHMAD ASSIDIK DC', 4]);
     assert.equal(b.meter, 0.01); // sudah dicetak: tidak diubah
+    assert.deepEqual([T.orders[2].meter, T.orders[2].film_m], [5, 5]); // qty 500 cm yang dulu terbaca 500 m, belum dicetak: jadi 5 m
     console.log('  ok   setup() memperbaiki order Moka lama (meter, nama file, antrian)');
   }
   {
@@ -85,12 +107,18 @@ console.log('  ok   aturan Code.gs sama dengan server');
     const orders = [{ service: 'dtf', type: 'maklon', meter: 4, status: 'antrian', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'dtf', type: 'maklon', meter: 1, status: 'selesai', created_at: Date.parse('2026-12-02T02:00:00Z') },
       { service: 'dtf', type: 'maklon', meter: 9, status: 'ditolak', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'sub', type: 'maklon', meter: 2.5, status: 'bayar', created_at: Date.parse('2026-12-10T02:00:00Z') },
       { service: 'dtf', type: 'retail', meter: 3, status: 'bayar', created_at: Date.parse('2026-12-10T02:00:00Z') }, { service: 'dtf', type: 'maklon', meter: 7, status: 'selesai', created_at: Date.parse('2026-11-30T02:00:00Z') }];
-    const skus = [{ code: 'SDP-DTF-MKL-CM', unit: 'cm' }, { code: 'SDP-SUB-MKL-M', unit: 'meter' }, { code: 'SDP-DTF-FLM-60', unit: 'meter' }];
+    orders.push({ service: 'dtf', type: 'retail', meter: 0.3, status: 'antrian', created_at: Date.parse('2026-12-10T03:00:00Z'), items: JSON.stringify([{ name: 'DTF A', qty: 6, sku: 'SDP-DTF-FG-A' }, { name: 'DTF Logo', qty: 4 }]) },
+      { service: 'dtf', type: 'retail', meter: 0.2, status: 'ditolak', created_at: Date.parse('2026-12-10T03:00:00Z'), items: JSON.stringify([{ name: 'DTF A', qty: 50 }]) },
+      { service: 'dtf', type: 'retail', meter: 0.2, status: 'selesai', created_at: Date.parse('2026-12-03T03:00:00Z'), items: [{ name: 'DTF A', qty: 2 }] });
+    const skus = [{ code: 'SDP-DTF-MKL-CM', unit: 'cm' }, { code: 'SDP-SUB-MKL-M', unit: 'meter' }, { code: 'SDP-DTF-FLM-60', unit: 'meter' }, { code: 'SDP-DTF-FG-A', unit: 'pcs' }, { code: 'SDP-DTF-FG-LOGO', unit: 'pcs' }];
     const day = (ms) => new Date(ms + 8 * 3600e3).toISOString().slice(0, 10);
     const want = soldOf(orders, skus, '2026-12-10', day);
     assert.deepEqual(plain(g.soldOf_(orders, skus, '2026-12-10', day)), want);
     assert.deepEqual(want['SDP-DTF-MKL-CM'], { today: 400, month: 500, todayN: 1, monthN: 2 });
     assert.deepEqual(want['SDP-SUB-MKL-M'], { today: 2.5, month: 2.5, todayN: 1, monthN: 1 });
+    assert.deepEqual(want['SDP-DTF-FG-A'], { today: 6, month: 8, todayN: 1, monthN: 2 });
+    assert.deepEqual(want['SDP-DTF-FG-LOGO'], { today: 4, month: 4, todayN: 1, monthN: 1 });
+    assert.equal(want['SDP-DTF-FLM-60'], undefined);
     console.log('  ok   terjual SKU jasa Code.gs sama dengan server (MAKLON DTF dalam cm)');
   }
 }

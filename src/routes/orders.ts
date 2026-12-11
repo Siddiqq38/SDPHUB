@@ -8,7 +8,8 @@ import {
 import { evaluate } from './capacity.ts';
 import { consumeForOrder, materialData, reclassify } from './inventory.ts';
 import { cmOf, consumeLoaded } from './film.ts';
-import { consumeLoadedPaper, followMachine } from './supply.ts';
+import { consumeLoadedPaper, followMachine, startWarnings } from './supply.ts';
+import { NO_AREA } from './moka.ts';
 import { candidates } from '../lib/materials.ts';
 import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, printMeter, totalOf, type Item } from '../domain.ts';
 
@@ -153,7 +154,16 @@ orderRoutes.post('/:id/revise', async (c) => {
   }));
 });
 
-// ---- Order dari nota Moka: CS melengkapi file desain (dan bila perlu jumlah file, area print, deadline, customer) ----
+/** Area desain order Moka retail yang ukurannya tidak dikenal (DTF HURUF, DTF CUSTOM), dalam meter. Maklon mengikuti nota (ditagih). */
+function designOf(o: any, input: unknown): number {
+  if (input === undefined || input === null || input === '') return Number(o.meter);
+  if (o.type === 'maklon') throw bad('Area desain maklon mengikuti qty nota Moka. Ubah qty di Moka.');
+  const m = Number(input);
+  if (!(Number.isFinite(m) && m > 0 && m <= 1000 && Math.abs(Math.round(m * 100) - m * 100) < 1e-6)) throw bad('Area desain diisi meter lebih dari 0, maksimal 2 angka desimal');
+  return Math.round(m * 100) / 100;
+}
+
+// ---- Ubah order Moka sebelum dicetak: file desain, jumlah file, area desain (retail tanpa ukuran), area print, deadline, customer ----
 orderRoutes.post('/:id/complete', async (c) => {
   await allow(c, ['cs', 'spv'], 'cs');
   const b = await readJson(c);
@@ -162,22 +172,26 @@ orderRoutes.post('/:id/complete', async (c) => {
   const deadline = optStr(b, 'deadline', 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad('Format deadline tidak valid');
   return c.json(await withOrder(c, intParam(c, 'id'), async (db, o) => {
-    if (o.source !== 'Moka' || o.file_ref || o.file_key) throw conflict('Order ini tidak menunggu dilengkapi');
-    if (!['bayar', 'antrian'].includes(o.status)) throw conflict('Order sudah diproses');
+    if (o.source !== 'Moka') throw conflict('Order ini tidak menunggu dilengkapi');
+    if (!['bayar', 'antrian'].includes(o.status) || o.started_at) throw conflict('Order sudah diproses');
     await checkArtwork(db, key, c.get('user').id);
     const settings = numericSettings(await loadSettings(db));
     const items = JSON.parse(o.items);
     const files = rule(() => filesOf(o.type === 'maklon' ? 'dtfm' : 'dtfr', items, b.files));
-    const film = rule(() => printMeter('dtf', o.meter, filmMeter('dtf', o.meter, files, settings), b.print_m));
+    const meter = designOf(o, b.design_m);
+    // Area print: isian CS; bila area desain berubah tanpa isian, area print = area desain (sama dengan isi otomatis Moka).
+    const film = b.print_m != null && b.print_m !== '' ? rule(() => printMeter('dtf', meter, filmMeter('dtf', meter, files, settings), b.print_m)) : meter !== Number(o.meter) ? meter : Number(o.film_m ?? o.meter);
     let cust: any = null;
     if (b.customer_code) {
       cust = await db.prepare('SELECT * FROM customers WHERE code = ?').bind(reqStr(b, 'customer_code', 40)).first<any>();
       if (!cust || cust.status === 'ditolak') throw bad('Pelanggan tidak ditemukan atau dinonaktifkan');
     }
     const extra = optStr(b, 'note', 300);
+    // Area desain sudah diisi CS: tanda "ukuran belum dikenal" dari isi otomatis Moka dihapus.
+    const base = b.design_m != null && b.design_m !== '' ? String(o.note ?? '').replace(' · ' + NO_AREA, '') : o.note;
     await db.prepare(
-      'UPDATE orders SET file_ref = ?, file_key = ?, files = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?',
-    ).bind(ref, key, files, film, deadline, extra ? (o.note ? o.note + ' · ' : '') + extra : o.note, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
+      'UPDATE orders SET file_ref = ?, file_key = ?, files = ?, meter = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?',
+    ).bind(ref, key, files, meter, film, deadline, extra ? (base ? base + ' · ' : '') + extra : base, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
     const released = await release(db, o.id);
     await audit(db, c.get('user').id, 'complete', 'order', o.id);
     return { ok: true, released };
@@ -241,9 +255,10 @@ orderRoutes.post('/:id/start', async (c) => {
     const qc = await db.prepare('SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1').bind(o.stage, day).first<{ status: string }>();
     if (qc?.status !== 'siap') throw conflict('QC pagi mesin ini belum disetujui leader');
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict('Mesin masih mengerjakan order lain');
+    if (o.stage === 'dtf' && !(Number(o.rework_m) > 0) && !(Number(o.film_m ?? o.meter) > 0)) throw conflict('Area print order ini masih 0 m. CS isi area desain di Customer Service Desk (Ubah order Moka).');
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get('user').id, 'production_start', 'order', o.id, { stage: o.stage });
-    return { ok: true, stage: o.stage };
+    return { ok: true, stage: o.stage, warn: o.stage === 'dtf' ? await startWarnings(db) : [] };
   }));
 });
 

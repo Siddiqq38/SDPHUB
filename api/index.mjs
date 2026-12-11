@@ -32529,6 +32529,22 @@ async function mainCodes(db, machine) {
   const skus = (await db.prepare("SELECT code, machine, unit, kind FROM skus").all()).results;
   return candidates(skus, machine, null);
 }
+async function startWarnings(db) {
+  const warn = [];
+  const film2 = await mainCodes(db, "dtf");
+  const row = await db.prepare("SELECT l.status FROM film_loads f JOIN lots l ON l.lot_code = f.lot_code WHERE f.machine = 'dtf' AND f.unloaded_at IS NULL ORDER BY f.id DESC LIMIT 1").first();
+  if (row?.status !== "tersedia" && film2.length) {
+    const any = await db.prepare(`SELECT 1 FROM lots WHERE status = 'tersedia' AND sku_code IN (${film2.map(() => "?").join(",")}) LIMIT 1`).bind(...film2).first();
+    if (any) warn.push("Roll PET film belum dipasang di mesin (Panel PET film > Loading roll)");
+  }
+  const loaded = await loadedSupplies(db);
+  const sup = (await supplySkus(db)).filter((k) => k.machine === "dtf" && !film2.includes(k.code) && k.code !== "SDP-DTF-CLN-01");
+  const noRate = sup.filter((k) => !(Number(k.use_per_m) > 0)).map((k) => k.name);
+  const notLoaded = sup.filter((k) => Number(k.use_per_m) > 0 && !loaded.has(k.code)).map((k) => k.name);
+  if (noRate.length) warn.push("Pakai per m belum diisi di Master SKU: " + noRate.join(", "));
+  if (notLoaded.length) warn.push("Belum dipasang di mesin: " + notLoaded.join(", "));
+  return warn;
+}
 async function followMachine(db, machine, meters, ref, by) {
   const main = await mainCodes(db, machine);
   const skus = (await supplySkus(db)).filter((k) => k.machine === machine && Number(k.use_per_m) > 0 && !main.includes(k.code));
@@ -32640,7 +32656,7 @@ var perMOf = (b) => {
 var reorderOf = (b) => {
   if (b.reorder === void 0) return void 0;
   if (b.reorder === null || b.reorder === "") return null;
-  if (typeof b.reorder !== "number" || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1e3) throw bad("Titik pengajuan diisi jumlah botol / pack 0 sampai 1000");
+  if (typeof b.reorder !== "number" || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1e5) throw bad("Titik pengajuan diisi bilangan bulat: botol / pack, atau meter untuk SKU roll (0 sampai 100000)");
   return b.reorder;
 };
 async function recount(db, sku) {
@@ -33531,6 +33547,294 @@ filmRoutes.post("/report", async (c) => {
   return c.json({ ...filmReport(lots, ledger.map((e) => ({ ...e, qty: Number(e.qty) })), loaded), groups: FILM_GROUPS });
 });
 
+// src/lib/sold.ts
+var SOLD_SVC = { "SDP-DTF-MKL-CM": "dtf", "SDP-SUB-MKL-M": "sub" };
+var SIZE_SKU = { "SDP-DTF-FG-LOGO": "DTF Logo", "SDP-DTF-FG-A": "DTF A", "SDP-DTF-FG-B": "DTF B", "SDP-DTF-FG-C": "DTF C", "SDP-DTF-FG-D": "DTF D" };
+var itemsOf = (o) => {
+  try {
+    const v = typeof o.items === "string" ? JSON.parse(o.items || "[]") : o.items;
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+function soldOf(orders, skus, today2, dayOf2) {
+  const out = {};
+  for (const k of skus) {
+    const svc = SOLD_SVC[k.code], size = SIZE_SKU[k.code];
+    if (!svc && !size) continue;
+    const f = k.unit === "cm" ? 100 : 1, s = { today: 0, month: 0, todayN: 0, monthN: 0 };
+    for (const o of orders) {
+      if (o.status === "ditolak") continue;
+      let q = 0;
+      if (svc) {
+        if (o.service !== svc || o.type !== "maklon") continue;
+        q = (Number(o.meter) || 0) * f;
+      } else {
+        if (o.service !== "dtf" || o.type !== "retail") continue;
+        for (const i of itemsOf(o)) if (i.sku ? i.sku === k.code : i.name === size) q += Number(i.qty) || 0;
+        if (!q) continue;
+      }
+      const d = dayOf2(o.created_at);
+      if (d.slice(0, 7) !== today2.slice(0, 7)) continue;
+      s.month += q;
+      s.monthN++;
+      if (d === today2) {
+        s.today += q;
+        s.todayN++;
+      }
+    }
+    s.today = Math.round(s.today * 1e3) / 1e3;
+    s.month = Math.round(s.month * 1e3) / 1e3;
+    out[k.code] = s;
+  }
+  return out;
+}
+
+// src/routes/moka.ts
+var MOKA_API = process.env.MOKA_API_URL || "https://api.mokapos.com";
+var LOOKBACK_S = 2 * 86400;
+var RM_NAME = /^(TINTA|PET FILM|POWDER|CAIRAN)\b/i;
+var RM_SKU = /^SDP-DTF-(FLM|INK|PWD|CLN)-/i;
+function isDtfLine(c) {
+  const name = String(c.item_name ?? ""), cat = String(c.category_name ?? ""), sku = String(c.sku ?? "").trim();
+  if (/DEFECT|BUNDLING|REJECT|RAW MATERIAL/i.test(name + " " + cat) || RM_NAME.test(name.trim()) || RM_SKU.test(sku)) return false;
+  return /MAKLON DTF/i.test(cat) || /\bDTF\b/i.test(name) || /^SDP-DTF-/i.test(sku);
+}
+function mokaNote(p, outlet) {
+  const lines = (p.checkouts ?? []).filter(isDtfLine);
+  if (!lines.length) return null;
+  const items = lines.map((c) => {
+    const v = { name: c.item_name, qty: Number(c.quantity) || 0, net: Number(c.net_sales) || 0, refunded: Number(c.refunded_quantity) || 0 };
+    const sku = String(c.sku ?? "").trim().toUpperCase().slice(0, 40);
+    if (sku) v.sku = sku;
+    return v;
+  });
+  return {
+    payment_no: String(p.payment_no ?? "").toUpperCase(),
+    outlet_id: String(p.outlet_id ?? ""),
+    outlet,
+    created_at: Date.parse(p.created_at) || now(),
+    customer: String(p.customer_name ?? "").slice(0, 150),
+    total: Number(p.total_collected) || 0,
+    dtf_total: items.reduce((a, i) => a + i.net, 0),
+    items: JSON.stringify(items),
+    refunded: p.is_refunded ? 1 : 0,
+    paid: mokaPaid(p) ? 1 : 0
+  };
+}
+function mokaPaid(p) {
+  const total = Number(p.total_collected) || 0;
+  if (!(total > 0) || p.is_refunded) return false;
+  if (p.payment_type !== "invoice") return true;
+  return (p.invoice_payment_records ?? []).reduce((a, r) => a + (Number(r.amount_received) || 0), 0) >= total;
+}
+var r2 = (n) => Math.round(n * 100) / 100;
+var norm = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+var MAKLON_SKU = "SDP-DTF-MKL-CM";
+var NO_AREA = "Ukuran item belum dikenal: CS isi area desain di Ubah order Moka";
+var DEFAULT_SKUS = [{ code: MAKLON_SKU, name: "MAKLON DTF" }, ...Object.entries(SIZE_SKU).map(([code, size]) => ({ code, name: size.toUpperCase() }))];
+var baseName = (name) => norm(String(name ?? "").replace(/\(\s*INT(ERNAL)?\s*\)/gi, " "));
+function mokaSkuOf(line, skus = DEFAULT_SKUS) {
+  const code = String(line.sku ?? "").trim().toUpperCase();
+  if (code && skus.some((k) => k.code === code)) return code;
+  const n = baseName(line.name);
+  return n && skus.find((k) => norm(k.name) === n)?.code || null;
+}
+var maklonMeters = (qty) => qty / 100;
+function mokaItems(lines, skus) {
+  const items = [];
+  let maklon = false, unknown = 0;
+  for (const i of lines) {
+    const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = baseName(i.name);
+    if (qty <= 0) continue;
+    const sku = mokaSkuOf(i, skus);
+    if (sku === MAKLON_SKU || /MAKLON/.test(key)) {
+      maklon = true;
+      const m = r2(maklonMeters(qty));
+      items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m, sku: MAKLON_SKU });
+      continue;
+    }
+    const size = sku ? SIZE_SKU[sku] : void 0, d = size ? RETAIL[size] : void 0;
+    let meter = 0;
+    if (d) {
+      let best = Infinity;
+      for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) {
+        const per = Math.floor(CANVAS_CM / a);
+        if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l);
+      }
+      meter = best / 100;
+    } else unknown++;
+    const it = { name: size || String(i.name), qty, unit: "pcs", price: Math.round(net / qty), meter };
+    if (sku) it.sku = sku;
+    items.push(it);
+  }
+  return { items, type: maklon ? "maklon" : "retail", unknown };
+}
+async function mokaCustomer(db, name) {
+  const n = norm(name);
+  if (!n) return null;
+  const first = String(name).trim().split(/\s+/)[0].toUpperCase();
+  const rows = (await db.prepare("SELECT id, code, name, wa FROM customers WHERE status <> 'ditolak'").all()).results;
+  return rows.find((c) => norm(c.name) === n) ?? rows.find((c) => String(c.code).toUpperCase() === first) ?? null;
+}
+async function mokaOrder(db, note) {
+  if (await db.prepare("SELECT 1 FROM orders WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
+  if (await db.prepare("SELECT 1 FROM payments WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
+  const skus = (await db.prepare("SELECT code, name FROM skus").all()).results;
+  const built = mokaItems(JSON.parse(note.items || "[]"), skus);
+  if (!built.items.length) return null;
+  const t = now();
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
+  const cu = await mokaCustomer(db, note.customer);
+  const track = newResi();
+  const r = await db.prepare(
+    `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
+       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, ?, NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
+  ).bind(
+    "TMP-" + track,
+    track,
+    built.type,
+    cu?.id ?? null,
+    cu?.name ?? (note.customer || "Customer Moka"),
+    cu?.wa ?? "",
+    JSON.stringify(built.items),
+    meter,
+    note.dtf_total,
+    String(note.customer || "Customer Moka").trim().slice(0, 300) || "Customer Moka",
+    "Nota Moka " + note.payment_no + (note.outlet ? " \xB7 " + note.outlet : "") + (built.unknown ? " \xB7 " + NO_AREA : ""),
+    t,
+    "moka:" + note.payment_no,
+    1,
+    meter,
+    note.payment_no
+  ).run();
+  const id = r.meta.last_row_id;
+  await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(`SDP-${localDay(t).slice(2).replace(/-/g, "")}-${String(id).padStart(3, "0")}`, id).run();
+  if (cu) await db.prepare("UPDATE customers SET last_visit = ? WHERE id = ?").bind(localDay(t), cu.id).run();
+  return id;
+}
+var isOpen = (o) => o.source === "Moka" && ["bayar", "antrian"].includes(o.status) && !o.started_at && o.rework_m == null;
+async function mokaRecalc(db, orderId, note) {
+  const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(orderId).first();
+  if (!o || !isOpen(o)) return false;
+  const skus = (await db.prepare("SELECT code, name FROM skus").all()).results;
+  const built = mokaItems(JSON.parse(note.items || "[]"), skus);
+  if (!built.items.length) return false;
+  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0)), extra = Math.max(0, Number(o.film_m ?? o.meter) - Number(o.meter));
+  await db.prepare("UPDATE orders SET items = ?, type = ?, meter = ?, film_m = ?, total = ? WHERE id = ?").bind(JSON.stringify(built.items), built.type, meter, r2(meter + extra), note.dtf_total, orderId).run();
+  return true;
+}
+async function mokaCancel(db, orderId, note) {
+  if (!orderId) return false;
+  const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(orderId).first();
+  if (!o || o.status === "ditolak") return false;
+  const tag = "REFUND di Moka", text = ((o.note ? o.note + " \xB7 " : "") + tag).slice(0, 500);
+  if (!isOpen(o)) {
+    if (!String(o.note ?? "").includes(tag)) await db.prepare("UPDATE orders SET note = ? WHERE id = ?").bind(text, orderId).run();
+    return false;
+  }
+  await db.prepare("UPDATE orders SET status = 'ditolak', note = ? WHERE id = ?").bind(text, orderId).run();
+  await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Loss Sales', ?, ?, 1, 'MOKA', ?)").bind(o.order_no, "Customer batal (refund nota Moka " + note.payment_no + ")", o.total, now()).run();
+  return true;
+}
+async function mokaSettle(db, orderId, note) {
+  const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(orderId).first();
+  const paid = (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
+  const left = o.total - paid;
+  if (left <= 0 || o.status === "ditolak") return false;
+  await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?, 'Moka', 'MOKA', ?,?,?)").bind(orderId, left, now(), "moka:" + note.payment_no, note.payment_no).run();
+  if (o.status === "bayar" && (o.file_ref || o.file_key)) await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
+  return true;
+}
+function config() {
+  const token = process.env.MOKA_ACCESS_TOKEN;
+  const outlets = String(process.env.MOKA_OUTLET_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
+  return { token, outlets, ok: !!token && outlets.length > 0, autoOrder: process.env.MOKA_AUTO_ORDER === "1", autoLunas: process.env.MOKA_AUTO_LUNAS === "1" };
+}
+async function mokaGet(token, url) {
+  const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+  if (!res.ok) throw new HttpError(502, `Moka menolak permintaan (${res.status}). Cek token dan ID outlet.`);
+  return await res.json();
+}
+async function mokaSync(db) {
+  const cfg = config();
+  if (!cfg.ok) throw conflict("Sambungan Moka belum diatur: isi MOKA_ACCESS_TOKEN dan MOKA_OUTLET_IDS");
+  const t = Math.floor(now() / 1e3);
+  const last = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
+  const since = last ? last - 3600 : t - LOOKBACK_S;
+  let added = 0, seen = 0, orders = 0, settled = 0, cancelled = 0, updated = 0;
+  for (const oid of cfg.outlets) {
+    let name = "";
+    try {
+      name = (await mokaGet(cfg.token, `${MOKA_API}/v1/outlets/${oid}`)).data?.name ?? "";
+    } catch {
+      name = "";
+    }
+    let url = `${MOKA_API}/v2/outlets/${oid}/reports/get_latest_transactions?per_page=100&since=${since}&until=${t}`;
+    for (let page = 0; url && page < 30; page++) {
+      const data = (await mokaGet(cfg.token, url)).data ?? {};
+      for (const p of data.payments ?? []) {
+        seen++;
+        const v = mokaNote(p, name);
+        if (!v || !v.payment_no) continue;
+        const old = await db.prepare("SELECT items, dtf_total FROM moka_notes WHERE payment_no = ?").bind(v.payment_no).first();
+        const changed = !!old && (old.items !== v.items || Number(old.dtf_total) !== v.dtf_total);
+        const r = await db.prepare(
+          `INSERT INTO moka_notes (payment_no, outlet_id, outlet, created_at, customer, total, dtf_total, items, refunded, paid, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT (payment_no) DO UPDATE SET total = excluded.total, dtf_total = excluded.dtf_total, items = excluded.items, refunded = excluded.refunded, paid = excluded.paid, customer = excluded.customer, synced_at = excluded.synced_at
+           RETURNING (xmax = 0) AS inserted`
+        ).bind(v.payment_no, v.outlet_id, v.outlet, v.created_at, v.customer, v.total, v.dtf_total, v.items, v.refunded, v.paid, now()).first();
+        if (r?.inserted) added++;
+        let orderId = (await db.prepare("SELECT id FROM orders WHERE moka_ref = ?").bind(v.payment_no).first())?.id ?? null;
+        if (v.refunded) {
+          if (await mokaCancel(db, orderId, v)) cancelled++;
+          continue;
+        }
+        if (orderId && changed && await mokaRecalc(db, orderId, v)) updated++;
+        if (!orderId && cfg.autoOrder) {
+          orderId = await mokaOrder(db, v);
+          if (orderId) orders++;
+        }
+        if (orderId && cfg.autoLunas && v.paid && await mokaSettle(db, orderId, v)) settled++;
+      }
+      url = data.completed === false && data.next_url ? String(data.next_url).replace(/access_token=[^&]*&?/, "") : null;
+    }
+  }
+  await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
+  await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
+  const stale = (await db.prepare("SELECT o.id, o.meter, n.payment_no, n.items, n.dtf_total FROM orders o JOIN moka_notes n ON n.payment_no = o.moka_ref WHERE o.source = 'Moka' AND o.type = 'maklon' AND o.status IN ('bayar', 'antrian') AND o.started_at IS NULL AND o.rework_m IS NULL").all()).results;
+  const skuList = (await db.prepare("SELECT code, name FROM skus").all()).results;
+  for (const o of stale) {
+    const built = mokaItems(JSON.parse(o.items || "[]"), skuList), meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
+    if (built.type === "maklon" && meter > 0 && Math.abs(meter - Number(o.meter)) > 1e-9) await mokaRecalc(db, o.id, o);
+  }
+  await db.prepare(
+    "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)"
+  ).bind(now()).run();
+  return { ok: true, added, seen, orders, settled, cancelled, updated, at: t * 1e3 };
+}
+async function mokaState(db) {
+  const since = now() - 14 * 864e5;
+  const rows = (await db.prepare(
+    "SELECT n.*, EXISTS (SELECT 1 FROM payments p WHERE p.moka_ref = n.payment_no) AS used FROM moka_notes n WHERE n.created_at >= ? ORDER BY n.created_at DESC"
+  ).bind(since).all()).results;
+  const synced = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
+  return {
+    configured: config().ok,
+    autoOrder: config().autoOrder,
+    autoLunas: config().autoLunas,
+    synced: synced * 1e3,
+    notes: rows.map((n) => ({ no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || "[]"), refunded: !!n.refunded, paid: !!n.paid, matched: !!n.used }))
+  };
+}
+var mokaRoutes = new Hono3();
+mokaRoutes.use("*", authn);
+mokaRoutes.post("/sync", async (c) => {
+  await allow(c, ["cs", "fat", "spv", "manager"], "bayar");
+  return c.json(await mokaSync(c.env.DB));
+});
+
 // src/routes/orders.ts
 var orderRoutes = new Hono3();
 orderRoutes.use("*", authn);
@@ -33679,6 +33983,13 @@ orderRoutes.post("/:id/revise", async (c) => {
     return { ok: true };
   }));
 });
+function designOf(o, input) {
+  if (input === void 0 || input === null || input === "") return Number(o.meter);
+  if (o.type === "maklon") throw bad("Area desain maklon mengikuti qty nota Moka. Ubah qty di Moka.");
+  const m = Number(input);
+  if (!(Number.isFinite(m) && m > 0 && m <= 1e3 && Math.abs(Math.round(m * 100) - m * 100) < 1e-6)) throw bad("Area desain diisi meter lebih dari 0, maksimal 2 angka desimal");
+  return Math.round(m * 100) / 100;
+}
 orderRoutes.post("/:id/complete", async (c) => {
   await allow(c, ["cs", "spv"], "cs");
   const b = await readJson(c);
@@ -33687,22 +33998,24 @@ orderRoutes.post("/:id/complete", async (c) => {
   const deadline = optStr(b, "deadline", 16);
   if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
   return c.json(await withOrder(c, intParam(c, "id"), async (db, o) => {
-    if (o.source !== "Moka" || o.file_ref || o.file_key) throw conflict("Order ini tidak menunggu dilengkapi");
-    if (!["bayar", "antrian"].includes(o.status)) throw conflict("Order sudah diproses");
+    if (o.source !== "Moka") throw conflict("Order ini tidak menunggu dilengkapi");
+    if (!["bayar", "antrian"].includes(o.status) || o.started_at) throw conflict("Order sudah diproses");
     await checkArtwork(db, key, c.get("user").id);
     const settings = numericSettings(await loadSettings(db));
     const items = JSON.parse(o.items);
     const files = rule(() => filesOf(o.type === "maklon" ? "dtfm" : "dtfr", items, b.files));
-    const film2 = rule(() => printMeter("dtf", o.meter, filmMeter("dtf", o.meter, files, settings), b.print_m));
+    const meter = designOf(o, b.design_m);
+    const film2 = b.print_m != null && b.print_m !== "" ? rule(() => printMeter("dtf", meter, filmMeter("dtf", meter, files, settings), b.print_m)) : meter !== Number(o.meter) ? meter : Number(o.film_m ?? o.meter);
     let cust = null;
     if (b.customer_code) {
       cust = await db.prepare("SELECT * FROM customers WHERE code = ?").bind(reqStr(b, "customer_code", 40)).first();
       if (!cust || cust.status === "ditolak") throw bad("Pelanggan tidak ditemukan atau dinonaktifkan");
     }
     const extra = optStr(b, "note", 300);
+    const base = b.design_m != null && b.design_m !== "" ? String(o.note ?? "").replace(" \xB7 " + NO_AREA, "") : o.note;
     await db.prepare(
-      "UPDATE orders SET file_ref = ?, file_key = ?, files = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?"
-    ).bind(ref, key, files, film2, deadline, extra ? (o.note ? o.note + " \xB7 " : "") + extra : o.note, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
+      "UPDATE orders SET file_ref = ?, file_key = ?, files = ?, meter = ?, film_m = ?, deadline = ?, note = ?, customer_id = ?, customer_name = ?, wa = ? WHERE id = ?"
+    ).bind(ref, key, files, meter, film2, deadline, extra ? (base ? base + " \xB7 " : "") + extra : base, cust ? cust.id : o.customer_id, cust ? cust.name : o.customer_name, cust ? cust.wa : o.wa, o.id).run();
     const released = await release2(db, o.id);
     await audit(db, c.get("user").id, "complete", "order", o.id);
     return { ok: true, released };
@@ -33759,9 +34072,10 @@ orderRoutes.post("/:id/start", async (c) => {
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
     if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict("Mesin masih mengerjakan order lain");
+    if (o.stage === "dtf" && !(Number(o.rework_m) > 0) && !(Number(o.film_m ?? o.meter) > 0)) throw conflict("Area print order ini masih 0 m. CS isi area desain di Customer Service Desk (Ubah order Moka).");
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get("user").id, "production_start", "order", o.id, { stage: o.stage });
-    return { ok: true, stage: o.stage };
+    return { ok: true, stage: o.stage, warn: o.stage === "dtf" ? await startWarnings(db) : [] };
   }));
 });
 orderRoutes.post("/:id/finish", async (c) => {
@@ -34243,193 +34557,6 @@ cycleRoutes.post("/cancel", async (c) => {
   return c.json({ ok: true });
 });
 
-// src/routes/moka.ts
-var MOKA_API = process.env.MOKA_API_URL || "https://api.mokapos.com";
-var LOOKBACK_S = 2 * 86400;
-function isDtfLine(c) {
-  const name = String(c.item_name ?? ""), cat = String(c.category_name ?? "");
-  if (/DEFECT|BUNDLING|REJECT/i.test(name + " " + cat)) return false;
-  return /MAKLON DTF/i.test(cat) || /\bDTF\b/i.test(name);
-}
-function mokaNote(p, outlet) {
-  const lines = (p.checkouts ?? []).filter(isDtfLine);
-  if (!lines.length) return null;
-  const items = lines.map((c) => ({ name: c.item_name, qty: Number(c.quantity) || 0, net: Number(c.net_sales) || 0, refunded: Number(c.refunded_quantity) || 0 }));
-  return {
-    payment_no: String(p.payment_no ?? "").toUpperCase(),
-    outlet_id: String(p.outlet_id ?? ""),
-    outlet,
-    created_at: Date.parse(p.created_at) || now(),
-    customer: String(p.customer_name ?? "").slice(0, 150),
-    total: Number(p.total_collected) || 0,
-    dtf_total: items.reduce((a, i) => a + i.net, 0),
-    items: JSON.stringify(items),
-    refunded: p.is_refunded ? 1 : 0,
-    paid: mokaPaid(p) ? 1 : 0
-  };
-}
-function mokaPaid(p) {
-  const total = Number(p.total_collected) || 0;
-  if (!(total > 0) || p.is_refunded) return false;
-  if (p.payment_type !== "invoice") return true;
-  return (p.invoice_payment_records ?? []).reduce((a, r) => a + (Number(r.amount_received) || 0), 0) >= total;
-}
-var MOKA_RETAIL = { "DTF LOGO": "DTF Logo", "DTF A": "DTF A", "DTF B": "DTF B", "DTF C": "DTF C", "DTF D": "DTF D" };
-var r2 = (n) => Math.round(n * 100) / 100;
-function mokaItems(lines) {
-  const items = [];
-  let maklon = false;
-  for (const i of lines) {
-    const qty = (Number(i.qty) || 0) - (Number(i.refunded) || 0), net = Number(i.net) || 0, key = String(i.name ?? "").trim().toUpperCase();
-    if (qty <= 0) continue;
-    if (/MAKLON/.test(key)) {
-      maklon = true;
-      const m = r2(qty);
-      items.push({ name: "DTF maklon per meter", qty: m, unit: "meter", price: m ? Math.round(net / m) : 0, meter: m });
-      continue;
-    }
-    const size = MOKA_RETAIL[key], d = size ? RETAIL[size] : void 0;
-    let meter = 0;
-    if (d) {
-      let best = Infinity;
-      for (const [a, l] of [[d.w, d.l], [d.l, d.w]]) {
-        const per = Math.floor(CANVAS_CM / a);
-        if (per > 0) best = Math.min(best, Math.ceil(qty / per) * l);
-      }
-      meter = best / 100;
-    }
-    items.push({ name: size || String(i.name), qty, unit: "pcs", price: Math.round(net / qty), meter });
-  }
-  return { items, type: maklon ? "maklon" : "retail" };
-}
-var norm = (t) => String(t ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
-async function mokaCustomer(db, name) {
-  const n = norm(name);
-  if (!n) return null;
-  const first = String(name).trim().split(/\s+/)[0].toUpperCase();
-  const rows = (await db.prepare("SELECT id, code, name, wa FROM customers WHERE status <> 'ditolak'").all()).results;
-  return rows.find((c) => norm(c.name) === n) ?? rows.find((c) => String(c.code).toUpperCase() === first) ?? null;
-}
-async function mokaOrder(db, note) {
-  if (await db.prepare("SELECT 1 FROM orders WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
-  if (await db.prepare("SELECT 1 FROM payments WHERE moka_ref = ?").bind(note.payment_no).first()) return null;
-  const built = mokaItems(JSON.parse(note.items || "[]"));
-  if (!built.items.length) return null;
-  const t = now();
-  const meter = r2(built.items.reduce((a, i) => a + i.meter, 0));
-  const cu = await mokaCustomer(db, note.customer);
-  const track = newResi();
-  const r = await db.prepare(
-    `INSERT INTO orders (order_no, track_code, type, service, customer_id, customer_name, wa, source, store, items, meter, total, file_ref, file_key,
-       deadline, note, status, stage, created_by, created_at, request_key, files, film_m, moka_ref) VALUES (?,?,?, 'dtf', ?,?,?, 'Moka', NULL, ?,?,?, ?, NULL, NULL, ?, 'bayar', 'dtf', 'MOKA', ?,?,?,?,?)`
-  ).bind(
-    "TMP-" + track,
-    track,
-    built.type,
-    cu?.id ?? null,
-    cu?.name ?? (note.customer || "Customer Moka"),
-    cu?.wa ?? "",
-    JSON.stringify(built.items),
-    meter,
-    note.dtf_total,
-    String(note.customer || "Customer Moka").trim().slice(0, 300) || "Customer Moka",
-    "Nota Moka " + note.payment_no + (note.outlet ? " \xB7 " + note.outlet : ""),
-    t,
-    "moka:" + note.payment_no,
-    1,
-    meter,
-    note.payment_no
-  ).run();
-  const id = r.meta.last_row_id;
-  await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(`SDP-${localDay(t).slice(2).replace(/-/g, "")}-${String(id).padStart(3, "0")}`, id).run();
-  if (cu) await db.prepare("UPDATE customers SET last_visit = ? WHERE id = ?").bind(localDay(t), cu.id).run();
-  return id;
-}
-async function mokaSettle(db, orderId, note) {
-  const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(orderId).first();
-  const paid = (await db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id = ?").bind(orderId).first()).s;
-  const left = o.total - paid;
-  if (left <= 0 || o.status === "ditolak") return false;
-  await db.prepare("INSERT INTO payments (order_id, amount, method, by_user, at, request_key, moka_ref) VALUES (?,?, 'Moka', 'MOKA', ?,?,?)").bind(orderId, left, now(), "moka:" + note.payment_no, note.payment_no).run();
-  if (o.status === "bayar" && (o.file_ref || o.file_key)) await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ? WHERE id = ?").bind(now(), orderId).run();
-  return true;
-}
-function config() {
-  const token = process.env.MOKA_ACCESS_TOKEN;
-  const outlets = String(process.env.MOKA_OUTLET_IDS ?? "").split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
-  return { token, outlets, ok: !!token && outlets.length > 0, autoOrder: process.env.MOKA_AUTO_ORDER === "1", autoLunas: process.env.MOKA_AUTO_LUNAS === "1" };
-}
-async function mokaGet(token, url) {
-  const res = await fetch(url, { headers: { Authorization: "Bearer " + token } });
-  if (!res.ok) throw new HttpError(502, `Moka menolak permintaan (${res.status}). Cek token dan ID outlet.`);
-  return await res.json();
-}
-async function mokaSync(db) {
-  const cfg = config();
-  if (!cfg.ok) throw conflict("Sambungan Moka belum diatur: isi MOKA_ACCESS_TOKEN dan MOKA_OUTLET_IDS");
-  const t = Math.floor(now() / 1e3);
-  const last = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
-  const since = last ? last - 3600 : t - LOOKBACK_S;
-  let added = 0, seen = 0, orders = 0, settled = 0;
-  for (const oid of cfg.outlets) {
-    let name = "";
-    try {
-      name = (await mokaGet(cfg.token, `${MOKA_API}/v1/outlets/${oid}`)).data?.name ?? "";
-    } catch {
-      name = "";
-    }
-    let url = `${MOKA_API}/v2/outlets/${oid}/reports/get_latest_transactions?per_page=100&since=${since}&until=${t}`;
-    for (let page = 0; url && page < 30; page++) {
-      const data = (await mokaGet(cfg.token, url)).data ?? {};
-      for (const p of data.payments ?? []) {
-        seen++;
-        const v = mokaNote(p, name);
-        if (!v || !v.payment_no) continue;
-        const r = await db.prepare(
-          `INSERT INTO moka_notes (payment_no, outlet_id, outlet, created_at, customer, total, dtf_total, items, refunded, paid, synced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-           ON CONFLICT (payment_no) DO UPDATE SET total = excluded.total, dtf_total = excluded.dtf_total, items = excluded.items, refunded = excluded.refunded, paid = excluded.paid, customer = excluded.customer, synced_at = excluded.synced_at
-           RETURNING (xmax = 0) AS inserted`
-        ).bind(v.payment_no, v.outlet_id, v.outlet, v.created_at, v.customer, v.total, v.dtf_total, v.items, v.refunded, v.paid, now()).first();
-        if (r?.inserted) added++;
-        if (v.refunded) continue;
-        let orderId = (await db.prepare("SELECT id FROM orders WHERE moka_ref = ?").bind(v.payment_no).first())?.id ?? null;
-        if (!orderId && cfg.autoOrder) {
-          orderId = await mokaOrder(db, v);
-          if (orderId) orders++;
-        }
-        if (orderId && cfg.autoLunas && v.paid && await mokaSettle(db, orderId, v)) settled++;
-      }
-      url = data.completed === false && data.next_url ? String(data.next_url).replace(/access_token=[^&]*&?/, "") : null;
-    }
-  }
-  await db.prepare("INSERT INTO settings (key, value) VALUES ('moka_synced_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(String(t)).run();
-  await db.prepare("UPDATE moka_notes n SET payment_id = p.id FROM payments p WHERE p.moka_ref = n.payment_no AND n.payment_id IS NULL").run();
-  await db.prepare(
-    "UPDATE orders o SET status = 'antrian', approved_at = ? WHERE o.source = 'Moka' AND o.status = 'bayar' AND o.total <= (SELECT COALESCE(SUM(amount),0) FROM payments p WHERE p.order_id = o.id)"
-  ).bind(now()).run();
-  return { ok: true, added, seen, orders, settled, at: t * 1e3 };
-}
-async function mokaState(db) {
-  const since = now() - 14 * 864e5;
-  const rows = (await db.prepare(
-    "SELECT n.*, EXISTS (SELECT 1 FROM payments p WHERE p.moka_ref = n.payment_no) AS used FROM moka_notes n WHERE n.created_at >= ? ORDER BY n.created_at DESC"
-  ).bind(since).all()).results;
-  const synced = Number((await db.prepare("SELECT value FROM settings WHERE key = 'moka_synced_at'").first())?.value) || 0;
-  return {
-    configured: config().ok,
-    autoOrder: config().autoOrder,
-    autoLunas: config().autoLunas,
-    synced: synced * 1e3,
-    notes: rows.map((n) => ({ no: n.payment_no, outlet: n.outlet, at: n.created_at, customer: n.customer, total: n.total, dtf: n.dtf_total, items: JSON.parse(n.items || "[]"), refunded: !!n.refunded, paid: !!n.paid, matched: !!n.used }))
-  };
-}
-var mokaRoutes = new Hono3();
-mokaRoutes.use("*", authn);
-mokaRoutes.post("/sync", async (c) => {
-  await allow(c, ["cs", "fat", "spv", "manager"], "bayar");
-  return c.json(await mokaSync(c.env.DB));
-});
-
 // src/routes/daily.ts
 var VIEWERS = ["manager", "spv", "op", "qc", "cs", "store", "fat"];
 var SHIFT2_DEFAULT = "16:30";
@@ -34547,33 +34674,6 @@ dailyRoutes.post("/submit", async (c) => {
   return c.json({ ok: true }, 201);
 });
 
-// src/lib/sold.ts
-var SOLD_SVC = { "SDP-DTF-MKL-CM": "dtf", "SDP-SUB-MKL-M": "sub" };
-function soldOf(orders, skus, today2, dayOf2) {
-  const out = {};
-  for (const k of skus) {
-    const svc = SOLD_SVC[k.code];
-    if (!svc) continue;
-    const f = k.unit === "cm" ? 100 : 1, s = { today: 0, month: 0, todayN: 0, monthN: 0 };
-    for (const o of orders) {
-      if (o.service !== svc || o.type !== "maklon" || o.status === "ditolak") continue;
-      const d = dayOf2(o.created_at);
-      if (d.slice(0, 7) !== today2.slice(0, 7)) continue;
-      const q = (Number(o.meter) || 0) * f;
-      s.month += q;
-      s.monthN++;
-      if (d === today2) {
-        s.today += q;
-        s.todayN++;
-      }
-    }
-    s.today = Math.round(s.today * 1e3) / 1e3;
-    s.month = Math.round(s.month * 1e3) / 1e3;
-    out[k.code] = s;
-  }
-  return out;
-}
-
 // src/routes/state.ts
 var stateRoutes = new Hono3();
 stateRoutes.use("*", authn);
@@ -34586,7 +34686,7 @@ stateRoutes.get("/", async (c) => {
   const raw2 = await loadSettings(db);
   const out = {
     features: ["putawayMany"],
-    api: 28,
+    api: 29,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -34675,7 +34775,7 @@ stateRoutes.get("/", async (c) => {
   }
   if (has("stok")) {
     const cal = calendarOf(raw2);
-    const recent = (await db.prepare("SELECT service, type, meter, status, created_at FROM orders WHERE created_at >= ?").bind(now() - 32 * 864e5).all()).results;
+    const recent = (await db.prepare("SELECT service, type, meter, status, created_at, items FROM orders WHERE created_at >= ?").bind(now() - 32 * 864e5).all()).results;
     out.sold = soldOf(recent, out.skus, out.today, (ms) => localDay(Number(ms), cal));
   }
   if (has("stok", "cycle")) {

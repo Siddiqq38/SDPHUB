@@ -49,7 +49,7 @@ const perMOf = (b: Record<string, any>) => {
 const reorderOf = (b: Record<string, any>) => {
   if (b.reorder === undefined) return undefined;
   if (b.reorder === null || b.reorder === '') return null;
-  if (typeof b.reorder !== 'number' || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 1000) throw bad('Titik pengajuan diisi jumlah botol / pack 0 sampai 1000');
+  if (typeof b.reorder !== 'number' || !Number.isInteger(b.reorder) || b.reorder < 0 || b.reorder > 100000) throw bad('Titik pengajuan diisi bilangan bulat: botol / pack, atau meter untuk SKU roll (0 sampai 100000)');
   return b.reorder;
 };
 

@@ -26,7 +26,7 @@ stateRoutes.get('/', async (c) => {
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
     features: ['putawayMany'],
-    api: 28, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    api: 29, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -78,9 +78,9 @@ stateRoutes.get('/', async (c) => {
     out.skus = (await db.prepare(`SELECT code, name, svc, unit, ROUND((SELECT COALESCE(SUM(l.qty_left), 0) FROM lots l WHERE l.sku_code = skus.code AND l.status = 'tersedia')::numeric, 3)::float8 AS stock, min_stock AS min, machine, kind, reorder_pcs AS reorder, (SELECT COUNT(*) FROM lots l WHERE l.sku_code = skus.code AND l.status <> 'habis')::int AS packs, pack_qty AS pack, use_per_m AS "perM" FROM skus ORDER BY code`).all()).results;
   }
   if (has('stok')) {
-    // Terjual SKU jasa: order bulan berjalan (ambil 32 hari terakhir, disaring per hari WITA).
+    // Terjual SKU jasa dan barang jadi: order bulan berjalan (ambil 32 hari terakhir, disaring per hari WITA).
     const cal = calendarOf(raw);
-    const recent = (await db.prepare('SELECT service, type, meter, status, created_at FROM orders WHERE created_at >= ?').bind(now() - 32 * 864e5).all<any>()).results;
+    const recent = (await db.prepare('SELECT service, type, meter, status, created_at, items FROM orders WHERE created_at >= ?').bind(now() - 32 * 864e5).all<any>()).results;
     out.sold = soldOf(recent, out.skus as any[], out.today as string, (ms) => localDay(Number(ms), cal));
   }
   if (has('stok', 'cycle')) {
