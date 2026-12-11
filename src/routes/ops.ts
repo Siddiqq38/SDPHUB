@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { hashPassword, passwordProblem, validUsername } from '../lib/auth.ts';
 import { localDay } from '../lib/calendar.ts';
+import { kpiCheck } from '../lib/analytics.ts';
 import {
   allow, audit, authn, bad, calendarOf, conflict, forbidden, intParam, loadSettings, notFound, now, oneOf, optStr, readJson, reqNum, reqStr, type AppEnv,
 } from '../core.ts';
@@ -168,13 +169,19 @@ const validBlocks = (v: string) => {
   });
 };
 const FILM_CUT_KEYS = ['filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm'];
-const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start'];
+const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'];
 opsRoutes.put('/admin/settings', async (c) => {
   await allow(c, []);
   const b = await readJson(c);
   const stmts = [];
   for (const [k, v] of Object.entries(b)) {
     if (!SETTING_KEYS.includes(k)) throw bad(`Pengaturan "${k}" tidak dikenal`);
+    if (k === 'kpi') {
+      const saved = kpiCheck(v);
+      if (typeof saved !== 'string') throw bad(saved.error);
+      stmts.push(c.env.DB.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, saved));
+      continue;
+    }
     if (k === 'shift2_start') {
       if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw bad('Jam mulai shift 2 ditulis seperti 16:30');
     } else if (k === 'work_blocks') {
