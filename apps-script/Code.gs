@@ -1611,6 +1611,7 @@ function orderAction_(ctx, id, action, b) {
   allow_(ctx, rule[0], rule[1]);
   var o = db.find('orders', function (x) { return x.id === id; });
   if (!o || (u.role === 'store' && o.created_by !== u.code)) throw err_(404, 'Order tidak ditemukan');
+  if (o.source === 'DTF Pro' && dtfproMaster_()) throw err_(409, 'Order ' + o.order_no + ' dari DTF Pro: input, mulai cetak, dan selesai dikerjakan di DTF Pro. SDPHUB hanya menampilkan.');
   function done(data, status) { audit_(ctx, action === 'qc' ? (b.pass === true ? 'qc_pass' : 'qc_reject') : action, 'order', o.id); return { status: status || 200, data: data || { ok: true } }; }
   function need(cond, msg) { if (!cond) throw err_(409, msg); }
 
@@ -2899,8 +2900,9 @@ function pasangSinkronMoka() {
 // ---------- Pindahan dari DTF MANAGE PRO (aplikasi lama, Apps Script + Spreadsheet) ----------
 // Tidak perlu API: SDPHUB membaca langsung spreadsheet DTF Pro (hanya baca, tidak menulis apa pun ke sana).
 // - imporDtfPro(): riwayat order produksi + Loss Sales. Aman dijalankan berulang (kunci unik per ID DTF Pro).
-// - pasangSinkronDtfPro(): tiap 15 menit menarik order baru dan perubahan status order yang sedang berjalan,
-//   sampai semua toko pindah ke nota Moka. hentikanSinkronDtfPro() mematikannya.
+// - pasangSinkronDtfPro(): tiap 5 menit menarik order baru dan perubahan order dari DTF Pro, sampai semua toko pindah
+//   ke nota Moka. hentikanSinkronDtfPro() mematikannya. Selama masa peralihan DTF Pro pegangan utama (input, mulai cetak,
+//   selesai, batal dilakukan di DTF Pro; SDPHUB menampilkan). DTFPRO_MASTER=0: status hanya maju dan pekerjaan di SDPHUB menang.
 // Script properties: DTFPRO_SPREADSHEET_ID (ID file DTF Pro), DTFPRO_CUTOVER (opsional, contoh
 // "Tigalapankaos BTP=2026-12-20, MAMU Gowa=2026-12-15": order toko itu yang diinput mulai tanggal tsb tidak ditarik lagi).
 var DTFPRO_SHEETS_ = { orders: 'Data Base', requests: 'Customer Orders', loss: 'Loss Sales' };
@@ -3019,23 +3021,33 @@ function dtfproSync_(db, ss, opts) {
       fresh.push(v);
       return;
     }
-    // Sudah ada: status hanya maju. Yang sudah dikerjakan lebih jauh di SDPHUB tidak ditimpa.
-    var next = v.status, now = cur.status, patch = null;
-    if (next === 'ditolak') { if (now === 'antrian' && !cur.started_at) patch = { status: 'ditolak', issue: v.issue }; }
-    else if (now !== 'ditolak' && (DTFPRO_RANK_[next] || 0) > (DTFPRO_RANK_[now] || 0)) {
-      patch = { status: next, started_at: cur.started_at || v.started_at };
-      if (next === 'selesai') { patch.finished_at = cur.finished_at || v.finished_at; patch.handed_at = cur.handed_at || v.handed_at; }
-    }
-    if (now === 'antrian' && !cur.started_at && (!patch || patch.status !== 'ditolak') && (cur.meter !== v.meter || cur.deadline !== v.deadline)) {
-      patch = patch || {};
-      patch.meter = v.meter; patch.film_m = v.meter; patch.items = v.items; patch.total = v.total; patch.deadline = v.deadline;
+    var patch = null;
+    if (opts.master) {
+      // DTF Pro pegangan utama: SDPHUB hanya menampilkan. Status, jam, panjang, dan deadline selalu mengikuti DTF Pro.
+      ['status', 'started_at', 'finished_at', 'handed_at', 'approved_at', 'issue', 'meter', 'film_m', 'items', 'total', 'deadline', 'store', 'note'].forEach(function (k) {
+        if ((cur[k] == null ? null : cur[k]) !== (v[k] == null ? null : v[k])) { patch = patch || {}; patch[k] = v[k] == null ? null : v[k]; }
+      });
+    } else {
+      // Status hanya maju. Yang sudah dikerjakan lebih jauh di SDPHUB tidak ditimpa.
+      var next = v.status, now = cur.status;
+      if (next === 'ditolak') { if (now === 'antrian' && !cur.started_at) patch = { status: 'ditolak', issue: v.issue }; }
+      else if (now !== 'ditolak' && (DTFPRO_RANK_[next] || 0) > (DTFPRO_RANK_[now] || 0)) {
+        patch = { status: next, started_at: cur.started_at || v.started_at };
+        if (next === 'selesai') { patch.finished_at = cur.finished_at || v.finished_at; patch.handed_at = cur.handed_at || v.handed_at; }
+      }
+      if (now === 'antrian' && !cur.started_at && (!patch || patch.status !== 'ditolak') && (cur.meter !== v.meter || cur.deadline !== v.deadline)) {
+        patch = patch || {};
+        patch.meter = v.meter; patch.film_m = v.meter; patch.items = v.items; patch.total = v.total; patch.deadline = v.deadline;
+      }
     }
     if (patch) { db.update('orders', cur, patch); r.updated++; if (patch.status === 'selesai') done.push(cur); }
   });
   var added = db.insertMany('orders', fresh);
   r.added = added.length;
   // Order selesai ikut statistik tepat waktu / lead time (dibaca dari catatan 'pack').
-  done = done.concat(added.filter(function (o) { return o.status === 'selesai'; }));
+  var packed = {};
+  db.all('audit_log').forEach(function (a) { if (a.action === 'pack') packed[a.entity_id] = true; });
+  done = done.concat(added.filter(function (o) { return o.status === 'selesai'; })).filter(function (o) { return !packed[String(o.id)] && o.handed_at; });
   db.insertMany('audit_log', done.map(function (o) { return { at: o.handed_at, user_id: null, action: 'pack', entity: 'order', entity_id: String(o.id), detail: '"Impor DTF Pro"' }; }));
   if (opts.loss) {
     var seen = {};
@@ -3049,6 +3061,7 @@ function dtfproSync_(db, ss, opts) {
   }
   return r;
 }
+function dtfproMaster_() { return PropertiesService.getScriptProperties().getProperty('DTFPRO_MASTER') !== '0'; }
 function dtfproBook_() {
   var id = PropertiesService.getScriptProperties().getProperty('DTFPRO_SPREADSHEET_ID');
   if (!id) throw new Error('Isi Script property DTFPRO_SPREADSHEET_ID dengan ID spreadsheet DTF Pro.');
@@ -3058,7 +3071,7 @@ function dtfproRun_(loss) {
   var lock = LockService.getScriptLock(); lock.waitLock(25000);
   try {
     var props = PropertiesService.getScriptProperties();
-    var r = dtfproSync_(makeStore_(), dtfproBook_(), { loss: loss, cutover: props.getProperty('DTFPRO_CUTOVER') });
+    var r = dtfproSync_(makeStore_(), dtfproBook_(), { loss: loss, cutover: props.getProperty('DTFPRO_CUTOVER'), master: dtfproMaster_() });
     SpreadsheetApp.flush();
     props.setProperty('DTFPRO_SYNCED_AT', String(Date.now()));
     console.log('DTF Pro: ' + r.read + ' order dibaca, ' + r.added + ' baru, ' + r.updated + ' diperbarui, ' + r.skippedCutover + ' dilewati (toko sudah pindah ke Moka), ' +
@@ -3070,10 +3083,10 @@ function dtfproRun_(loss) {
 function imporDtfPro() { return dtfproRun_(true); }
 /** Dijalankan pemicu waktu: order baru dan perubahan status dari DTF Pro. */
 function sinkronDtfPro() { return dtfproRun_(true); }
-/** Jalankan sekali dari editor: sinkron DTF Pro setiap 15 menit. */
+/** Jalankan sekali dari editor: sinkron DTF Pro setiap 5 menit. */
 function pasangSinkronDtfPro() {
   hentikanSinkronDtfPro();
-  ScriptApp.newTrigger('sinkronDtfPro').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('sinkronDtfPro').timeBased().everyMinutes(5).create();
   sinkronDtfPro();
 }
 /** Jalankan bila semua toko sudah memakai nota Moka. Data yang sudah diimpor tetap ada. */

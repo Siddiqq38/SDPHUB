@@ -59,6 +59,6 @@ SDPHUB membaca langsung spreadsheet DTF Pro ("Database & Penjadwalan Produksi DT
    - Tab **Customer Orders** memberi waktu request (dibuat), deadline, toko, catatan, dan item retail.
    - Tab **Loss Sales** masuk ke Loss Sales SDPHUB (catatan "double input / input ulang" tidak dihitung).
    - Nilai order adalah **estimasi** dari harga SDPHUB, karena DTF Pro tidak menyimpan harga.
-4. Selama toko masih input di DTF Pro, jalankan `pasangSinkronDtfPro()` sekali: tiap 15 menit order baru masuk, status hanya maju, dan order yang sudah dikerjakan lebih jauh di SDPHUB tidak ditimpa.
+4. Selama toko masih input di DTF Pro, jalankan `pasangSinkronDtfPro()` sekali: tiap 5 menit SDPHUB mengikuti DTF Pro (order baru, mulai cetak, selesai, batal, perubahan panjang). Order DTF Pro di SDPHUB hanya tampil: tombol aksinya diganti tulisan "Dikerjakan di DTF Pro". Isi `DTFPRO_MASTER=0` bila suatu saat order DTF Pro ingin dikerjakan di SDPHUB (status lalu hanya maju).
 5. Saat satu toko pindah ke nota Moka, isi `DTFPRO_CUTOVER`, contoh `Tigalapankaos BTP=2026-12-20, MAMU Gowa=2026-12-15`. Order toko itu yang diinput mulai tanggal tsb tidak ditarik lagi. Order DTF Pro yang sama dengan order dari nota Moka (customer sama, meter sama, selisih waktu di bawah 36 jam) juga dilewati.
 6. Setelah semua toko pindah: jalankan `hentikanSinkronDtfPro()`. Data yang sudah diimpor tetap ada.
