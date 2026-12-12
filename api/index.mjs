@@ -32449,6 +32449,21 @@ var AUTO_USE_BY = { dtf: AUTO_USE, subp: "Pakai per m kertas", cal: "Pakai per m
 var MEDIA = { dtf: "PET film", subp: "kertas sublim", cal: "press" };
 var NO_INK = "Margin akhir roll";
 var actualPerM = (initial, meters) => meters > 0 ? Math.round(initial / meters * 100) / 100 : null;
+function inkBaselines(loads, printed) {
+  const r3 = (n) => Math.round(n * 1e3) / 1e3;
+  const list = [];
+  for (let i = 0; i + 1 < loads.length; i++) {
+    const a = loads[i], b = loads[i + 1];
+    if (a.result !== "habis" || !(a.qty_initial > 0)) continue;
+    const cm = Math.round(printed.filter((p) => p.at >= a.loaded_at && p.at < b.loaded_at).reduce((s, p) => s + p.cm, 0) * 10) / 10;
+    list.push({ lot: a.lot_code, batch: a.batch, qty: a.qty_initial, cm, perCm: cm > 0 ? Math.round(a.qty_initial / cm * 1e4) / 1e4 : null, from: a.loaded_at, to: b.loaded_at });
+  }
+  list.reverse();
+  const use = list.filter((x) => x.cm > 0).slice(0, 3);
+  const q = use.reduce((s, x) => s + x.qty, 0), c = use.reduce((s, x) => s + x.cm, 0);
+  const perCm = c > 0 ? Math.round(q / c * 1e4) / 1e4 : null;
+  return { list: list.slice(0, 5), n: use.length, qty: r3(q), cm: Math.round(c * 10) / 10, perCm, perM: perCm == null ? null : r3(perCm * 100) };
+}
 
 // src/routes/supply.ts
 var OPERATORS = ["op", "spv"];
@@ -32486,7 +32501,17 @@ async function supplyState(db, dayStart3 = 0) {
     const meters = await mediaMeters(db, k.machine, d.loaded_at, d.unloaded_at);
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
-  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname') AND sku_code IN (${marks}) GROUP BY sku_code`).bind(dayStart3, ...skus.map((k) => k.code)).all()).results.map((r) => [r.sku_code, round32(Number(r.q))]));
+  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND sku_code IN (${marks}) GROUP BY sku_code`).bind(dayStart3, ...skus.map((k) => k.code)).all()).results.map((r) => [r.sku_code, round32(Number(r.q))]));
+  const loadRows = (await db.prepare(`SELECT s.sku_code, s.lot_code, s.loaded_at, s.result, l.batch, l.qty_initial FROM supply_loads s LEFT JOIN lots l ON l.lot_code = s.lot_code
+    WHERE s.sku_code IN (${marks}) ORDER BY s.loaded_at, s.id`).bind(...skus.map((k) => k.code)).all()).results;
+  const printed = /* @__PURE__ */ new Map();
+  for (const svc of ["dtf", "sub"]) {
+    printed.set(svc, (await db.prepare("SELECT finished_at AS at, COALESCE(NULLIF(film_m, 0), meter, 0) * 100 AS cm FROM orders WHERE service = ? AND finished_at IS NOT NULL AND status <> 'ditolak'").bind(svc).all()).results.map((r) => ({ at: Number(r.at), cm: Number(r.cm) })));
+  }
+  const bases = new Map(skus.filter((k) => !mains.has(k.code)).map((k) => [k.code, inkBaselines(
+    loadRows.filter((r) => r.sku_code === k.code).map((r) => ({ lot_code: r.lot_code, batch: r.batch ?? null, qty_initial: Number(r.qty_initial) || 0, loaded_at: Number(r.loaded_at), result: r.result })),
+    printed.get(k.machine === "dtf" ? "dtf" : "sub")
+  )]));
   return {
     slots: skus.map((k) => {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
@@ -32497,6 +32522,7 @@ async function supplyState(db, dayStart3 = 0) {
         perM: k.use_per_m ?? null,
         last: lasts.get(k.code) ?? null,
         today: used.get(k.code) ?? 0,
+        base: bases.get(k.code) ?? null,
         sku: k.code,
         name: k.name,
         unit: k.unit,
@@ -32573,7 +32599,7 @@ async function consumeLoadedPaper(db, o, by) {
 async function mediaMeters(db, machine, from, to) {
   const codes = await mainCodes(db, machine);
   if (!codes.length) return 0;
-  const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count') AND sku_code IN (${codes.map(() => "?").join(",")})`).bind(from, to, NO_INK, ...codes).first();
+  const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count', 'Adjustment') AND sku_code IN (${codes.map(() => "?").join(",")})`).bind(from, to, NO_INK, ...codes).first();
   return round32(Number(r.m));
 }
 var supplyRoutes = new Hono3();
@@ -32952,6 +32978,79 @@ inventoryRoutes.post("/adjust", async (c) => {
   });
   return c.json({ ok: true });
 });
+var ADJUSTERS = ["gudang", "spv", "manager", "fat"];
+var ADJ_REASONS = ["Hasil cycle count", "Hasil stock opname", "Barang rusak", "Barang hilang", "Barang ditemukan", "Salah input", "Lainnya"];
+inventoryRoutes.post("/adjustment", async (c) => {
+  await allow(c, ADJUSTERS);
+  const u = c.get("user");
+  if (u.role !== "master") {
+    const pages = await pagesOf(c.env.DB, u.role);
+    if (!pages.includes("stok") && !pages.includes("cycle")) throw forbidden("Menu ini tidak diizinkan untuk peran Anda");
+  }
+  const b = await readJson(c);
+  const key = reqStr(b, "request_key", 64);
+  const code = reqStr(b, "sku", 60);
+  const qty = b.qty;
+  if (typeof qty !== "number" || !Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 1e6 || Math.abs(round33(qty) - qty) > 1e-9) throw bad("Jumlah adjustment diisi angka selain 0 (minus untuk mengurangi), maksimal 3 angka desimal");
+  const reason = oneOf(b, "reason", ADJ_REASONS);
+  const note = reqStr(b, "note", 300);
+  const lotCode = b.lot == null || b.lot === "" ? null : reqStr(b, "lot", 40);
+  const out = await c.env.DB.tx(async (db) => {
+    const dup = await db.prepare("SELECT ref FROM stock_ledger WHERE request_key = ? AND type = 'Adjustment' LIMIT 1").bind(key).first();
+    if (dup) return { ok: true, duplicate: true, no: dup.ref };
+    const sku = await db.prepare("SELECT * FROM skus WHERE code = ? FOR UPDATE").bind(code).first();
+    if (!sku) throw notFound("SKU tidak ditemukan");
+    if (sku.kind && sku.kind !== "rm") throw bad("Adjustment hanya untuk bahan baku (barang jadi dan jasa tidak punya stok roll)");
+    await db.prepare("SELECT pg_advisory_xact_lock(7312)").run();
+    const day = localDay(now(), calendarOf(await loadSettings(db)));
+    const pre = `ADJ-${day.slice(2, 4)}${day.slice(5, 7)}${day.slice(8, 10)}-`;
+    const seen = await db.prepare("SELECT DISTINCT ref FROM stock_ledger WHERE type = 'Adjustment' AND ref LIKE ?").bind(pre + "%").all();
+    const no = pre + String(seen.results.reduce((a, x) => Math.max(a, Number(String(x.ref).slice(pre.length)) || 0), 0) + 1).padStart(2, "0");
+    const text = `${reason}: ${note}`, done = [];
+    const put2 = async (lot, d) => {
+      await entry(db, code, lot, "Adjustment", d, no, text, u.code, key);
+      done.push({ lot, qty: d });
+    };
+    const pick = async (lc) => {
+      const l = await lotOf(db, lc);
+      if (l.sku_code !== code) throw bad(`${lc} bukan milik SKU ${code}`);
+      if (l.status === "habis" && qty < 0) throw conflict(`${lc} sudah habis`);
+      return l;
+    };
+    if (qty < 0) {
+      let need2 = -qty;
+      const list = lotCode ? [await pick(lotCode)] : (await db.prepare(
+        `SELECT l.* FROM lots l WHERE l.sku_code = ? AND l.status = 'tersedia' AND l.qty_left > 0
+         ORDER BY (EXISTS (SELECT 1 FROM supply_loads s WHERE s.lot_code = l.lot_code AND s.unloaded_at IS NULL) OR EXISTS (SELECT 1 FROM film_loads f WHERE f.lot_code = l.lot_code AND f.unloaded_at IS NULL)), l.received_at, l.lot_code FOR UPDATE`
+      ).bind(code).all()).results;
+      const have = round33(list.reduce((a, l) => a + Number(l.qty_left), 0));
+      if (have < need2 - 1e-9) throw conflict(`Stok ${lotCode ?? sku.name} hanya ${have} ${sku.unit}, tidak bisa dikurangi ${need2} ${sku.unit}`);
+      for (const l of list) {
+        if (need2 <= 1e-9) break;
+        const take = round33(Math.min(need2, Number(l.qty_left))), left = round33(Number(l.qty_left) - take);
+        if (take <= 0) continue;
+        await put2(l.lot_code, -take);
+        await db.prepare("UPDATE lots SET qty_left = ?, status = ? WHERE id = ?").bind(left, left > 0 ? l.status : l.status === "menunggu" ? "menunggu" : "habis", l.id).run();
+        need2 = round33(need2 - take);
+      }
+    } else if (lotCode) {
+      const l = await pick(lotCode), back = l.status === "habis";
+      if (back && !l.bin) throw conflict(`${lotCode} tidak punya bin. Tambahkan sebagai kemasan baru`);
+      await put2(l.lot_code, qty);
+      await db.prepare("UPDATE lots SET qty_left = ?, status = ? WHERE id = ?").bind(round33(Number(l.qty_left) + qty), back ? "tersedia" : l.status, l.id).run();
+    } else {
+      const bin = reqStr(b, "bin", 30).toUpperCase();
+      if (!await db.prepare("SELECT 1 FROM bins WHERE code = ?").bind(bin).first()) throw bad("Bin belum terdaftar di Master Bin");
+      const lc = no + "-01";
+      await db.prepare("INSERT INTO lots (lot_code, sku_code, batch, qty_initial, qty_left, bin, status, supplier, doc_no, received_by, received_at, putaway_by, putaway_at, request_key) VALUES (?,?,?,?,?,?, 'tersedia', 'Adjustment', ?,?,?,?,?,?)").bind(lc, code, no, qty, qty, bin, reason, u.code, now(), u.code, now(), key).run();
+      await put2(lc, qty);
+    }
+    await recount(db, code);
+    await audit(db, u.id, "stock_adjustment", "sku", code, { no, qty, reason, lots: done.map((x) => x.lot) });
+    return { ok: true, no, lots: done };
+  });
+  return c.json(out, 201);
+});
 
 // src/lib/capacity.ts
 var MACHINE_LIST = ["dtf", "subp", "cal"];
@@ -33267,7 +33366,7 @@ var FILM_GROUPS = {
   yield: ["Produksi"],
   internal: ["Cek nozzle", "Test print QC", "Test PET film baru", END_MARGIN, PRINT_MARGIN, "Test print"],
   reject: ["Reject", "Refund", "Waste"],
-  selisih: ["Habis", "Opname", "Cycle Count"]
+  selisih: ["Habis", "Opname", "Cycle Count", "Adjustment"]
 };
 var groupOf = (type) => Object.keys(FILM_GROUPS).find((g) => FILM_GROUPS[g].includes(type)) ?? null;
 var round34 = (n) => Math.round(n * 1e3) / 1e3;
@@ -33372,10 +33471,12 @@ async function filmState(db, dayStart3) {
   const marks = codes.map(() => "?").join(",") || "''";
   const lots = codes.length ? (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...codes).all()).results : [];
   const min = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(min_stock), 0) AS m FROM skus WHERE code IN (${marks})`).bind(...codes).first()).m) : 0;
-  const used = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE at >= ? AND qty < 0 AND lot_code IS NOT NULL AND type <> 'Cycle Count' AND type <> 'Opname' AND sku_code IN (${marks})`).bind(dayStart3, ...codes).first()).m) : 0;
+  const reorder = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(reorder_pcs), 0) AS m FROM skus WHERE code IN (${marks})`).bind(...codes).first()).m) : 0;
+  const used = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE at >= ? AND qty < 0 AND lot_code IS NOT NULL AND type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND sku_code IN (${marks})`).bind(dayStart3, ...codes).first()).m) : 0;
   return {
     rolls: rollsOf(lots, r?.lot.lot_code ?? null),
     min,
+    reorder,
     usedToday: round35(used),
     loaded: r ? { lot: r.lot.lot_code, sku: r.lot.sku_code, batch: r.lot.batch, left: r.lot.qty_left, initial: r.lot.qty_initial, bin: r.lot.bin, at: r.load.loaded_at, by: r.load.loaded_by } : null,
     defaults: { nozzle: s.filmNozzleCm, qc: s.filmQcCm, newfilm: s.filmNewCm, end: s.filmEndCm },
@@ -33530,7 +33631,7 @@ filmRoutes.post("/day", async (c) => {
   if (!codes.length) return c.json({ day, entries: [], groups: FILM_GROUPS });
   const rows = (await db.prepare(
     `SELECT l.at, l.lot_code, l.type, l.qty, l.ref, l.note, l.by_user, o.customer_name FROM stock_ledger l LEFT JOIN orders o ON o.order_no = l.ref
-     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type <> 'Cycle Count' AND l.type <> 'Opname' AND l.sku_code IN (${codes.map(() => "?").join(",")}) ORDER BY l.id`
+     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND l.sku_code IN (${codes.map(() => "?").join(",")}) ORDER BY l.id`
   ).bind(start, start + 864e5, ...codes).all()).results;
   return c.json({ day, groups: FILM_GROUPS, entries: rows.map((r) => ({ at: r.at, lot: r.lot_code, type: r.type, m: round35(-Number(r.qty)), ref: r.ref, customer: r.customer_name ?? null, note: r.note, by: r.by_user })) });
 });
@@ -34967,8 +35068,8 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi"],
-    api: 30,
+    features: ["putawayMany", "report", "kpi", "adjustment"],
+    api: 31,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -35068,6 +35169,7 @@ stateRoutes.get("/", async (c) => {
     ).all()).results;
     out.bins = (await db.prepare("SELECT code, note FROM bins ORDER BY code").all()).results;
     if (has("stok")) out.ledger = (await db.prepare("SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200").all()).results;
+    out.adjustments = (await db.prepare("SELECT at, ref AS no, sku_code AS code, lot_code AS lot, qty, note, by_user AS by FROM stock_ledger WHERE type = 'Adjustment' ORDER BY id DESC LIMIT 100").all()).results;
   }
   if (has("cycle")) out.cycle = await cycleState(db, u.role);
   if (has("bayar")) out.moka = await mokaState(db);
@@ -35477,7 +35579,13 @@ reportRoutes.post("/", async (c) => {
   const logs = await all("SELECT order_no, type, reason, value, counted, at FROM logs WHERE at >= ? AND at < ? ORDER BY at, id", from, to);
   const usage = await all(
     `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.qty, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
-     WHERE l.at >= ? AND l.at < ? AND s.kind = 'rm' AND (l.qty < 0 OR l.type = 'Produksi') ORDER BY l.at, l.id`,
+     WHERE l.at >= ? AND l.at < ? AND s.kind = 'rm' AND l.type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND (l.qty < 0 OR l.type = 'Produksi') ORDER BY l.at, l.id`,
+    from,
+    to
+  );
+  const adjust = await all(
+    `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.lot_code, l.qty, l.ref, l.note, l.by_user, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
+     WHERE l.at >= ? AND l.at < ? AND l.type IN ('Cycle Count', 'Opname', 'Adjustment') AND l.qty <> 0 ORDER BY l.at, l.id`,
     from,
     to
   );
@@ -35506,7 +35614,8 @@ reportRoutes.post("/", async (c) => {
     payments: pays.map((p) => ({ day: dayOf2(p.at), at: p.at, amount: p.amount, order: p.order_no, service: p.service, store: p.store || "-", source: p.source })),
     rejects: logs.filter((l) => l.type === "Reject").map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf2(l.reason), service: byNo.get(l.order_no)?.service ?? null, store: byNo.get(l.order_no)?.store || "-" })),
     loss: logs.filter((l) => l.type === "Loss Sales" && l.counted).map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value ?? 0 })),
-    usage: usage.map((u) => ({ day: dayOf2(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1e3) / 1e3 }))
+    usage: usage.map((u) => ({ day: dayOf2(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1e3) / 1e3 })),
+    adjust: adjust.map((l) => ({ day: dayOf2(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: l.name, unit: l.unit, machine: l.machine, type: l.type, lot: l.lot_code, qty: Math.round(l.qty * 1e3) / 1e3, note: l.note, by: l.by_user }))
   });
 });
 

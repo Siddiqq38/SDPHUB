@@ -269,6 +269,29 @@ async function main() {
   check('SPV opname', (await call(C.SPV, 'POST', '/api/stock/adjust', { lot: 'RCVKN001-01', qty: 98.5, note: 'hitung ulang' })).status === 200 && (await skuStock('KIM001')) === 98.5);
   check('tandai habis', (await call(C.OPR, 'POST', '/api/stock/empty', { lot: 'FLM001-02' })).status === 200 && (await skuStock()) === 100);
 
+  // Adjustment stok: SKU, jumlah (+ / -), alasan. Tercatat "Adjustment" dan masuk Report.
+  check('SPV menambah SKU uji adjustment', (await call(C.SPV, 'POST', '/api/stock/sku', { code: 'ADJ001', name: 'Bahan uji adjustment', machine: 'dtf', unit: 'pcs', min: 0 })).status === 201);
+  await call(C.CS, 'POST', '/api/stock/gr', { request_key: key(), sku: 'ADJ001', batch: 'adjx1', rolls: 1, qty: 100, supplier: 'PT Uji' });
+  await call(C.CS, 'POST', '/api/stock/putaway', { lot: 'ADJX1-01', bin: 'A1.2' });
+  const adj = { request_key: key(), sku: 'ADJ001', qty: -0.5, reason: 'Hasil cycle count', note: 'CC uji: fisik 98 m' };
+  check('operator tidak bisa adjustment', (await call(C.OPR, 'POST', '/api/stock/adjustment', { ...adj, request_key: key() })).status === 403);
+  check('alasan adjustment harus dari daftar', (await call(C.FAT, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), reason: 'asal' })).status === 400);
+  r = await call(C.FAT, 'POST', '/api/stock/adjustment', adj);
+  check('FAT adjustment -0,5 m', r.status === 201 && /^ADJ-\d{6}-01$/.test(r.data.no) && (await skuStock('ADJ001')) === 99.5, r);
+  check('kirim ulang adjustment tidak dobel', (await call(C.FAT, 'POST', '/api/stock/adjustment', adj)).data?.duplicate === true && (await skuStock('ADJ001')) === 99.5);
+  check('adjustment melebihi stok ditolak', (await call(C.SPV, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), qty: -1000 })).status === 409);
+  check('adjustment tambah tanpa bin ditolak', (await call(C.SPV, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), qty: 5, reason: 'Barang ditemukan' })).status === 400);
+  r = await call(C.SPV, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), qty: 5, reason: 'Barang ditemukan', bin: 'A1.2' });
+  check('adjustment tambah: kemasan baru di bin', r.status === 201 && r.data.lots[0].lot === r.data.no + '-01' && (await skuStock('ADJ001')) === 104.5, r);
+  r = await call(C.SPV, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), qty: 1.5, lot: 'ADJX1-01' });
+  check('adjustment tambah ke roll terpilih', r.status === 201 && (await skuStock('ADJ001')) === 106, r);
+  r = await call(C.SPV, 'POST', '/api/stock/adjustment', { ...adj, request_key: key(), qty: -106, reason: 'Barang hilang' });
+  check('adjustment minus dari yang tertua sampai habis', r.status === 201 && r.data.lots.map((x) => x.lot).join() === 'ADJX1-01,' + r.data.no.slice(0, -2) + '02-01' && (await skuStock('ADJ001')) === 0, r);
+  const stAdj = await state(master);
+  check('riwayat adjustment di state', stAdj.adjustments?.length === 5 && stAdj.adjustments[4].qty === -0.5 && stAdj.features.includes('adjustment'), stAdj.adjustments);
+  r = await call(master, 'POST', '/api/report', { from: stAdj.today, to: stAdj.today });
+  check('Report memuat adjustment, bukan sebagai pemakaian', r.status === 200 && r.data.adjust.filter((x) => x.type === 'Adjustment').length === 5 && !r.data.usage.some((x) => x.type === 'Adjustment' || x.type === 'Opname'), r.data?.adjust);
+
   // GR: isi per kemasan dari Master SKU, No GR otomatis, Keterangan, koreksi isi GR.
   const INK = 'SDP-DTF-INK-WH';
   check('isi standar tinta 1000 ml per botol', (await state(master)).skus.find((k) => k.code === INK).pack === 1000);
@@ -381,7 +404,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 30);
+  check('versi server dikirim', (await state(C.CS)).api === 31);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -831,7 +854,7 @@ async function main() {
     const skuOf = (st, c) => st.skus.find((k) => k.code === c), slotOf = (st, c) => st.supply.slots.find((x) => x.sku === c);
     let st = await state(master);
     const base = skuOf(st, WH).packs; // GR tinta putih dari uji sebelumnya
-    check('titik pengajuan awal: tinta putih 3 botol, CMYK 1, powder 1', skuOf(st, WH).reorder === 3 && skuOf(st, CY).reorder === 1 && skuOf(st, PW).reorder === 1 && skuOf(st, 'SDP-DTF-FLM-60').reorder == null, st.skus);
+    check('safety stock: tinta putih 5 botol, tinta lain 2, powder 1, PET film 500 m', skuOf(st, WH).reorder === 5 && skuOf(st, CY).reorder === 2 && skuOf(st, PW).reorder === 1 && skuOf(st, 'SDP-DTF-FLM-60').reorder === 500, st.skus);
     check('slot per mesin: DTF (C, M, Y, K, W, cleaning, powder), printer sublim (tinta, kertas), press (kertas pelindung); PET film dan kain tidak', st.supply.slots.filter((x) => x.sku.startsWith('SDP-')).map((x) => x.sku.slice(4)).join() === 'DTF-INK-CY,DTF-INK-MG,DTF-INK-YL,DTF-INK-BK,DTF-INK-WH,DTF-CLN-01,DTF-PWD-01,SUB-INK-CY,SUB-INK-MG,SUB-INK-YL,SUB-INK-BK,SUB-PPR-01,SUB-TSU-01' && !st.supply.slots.some((x) => x.sku === 'SDP-DTF-FLM-60' || x.sku === 'KIM001'), st.supply.slots.map((x) => x.sku));
     check('GR 4 botol tinta putih bernomor', (await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: WH, batch: 'INKW1', rolls: 4, qty: 1000, supplier: 'PT Tinta' })).data.lots?.join() === 'INKW1-01,INKW1-02,INKW1-03,INKW1-04');
     check('botol belum put away tidak bisa dipasang', (await sup(C.SPV, 'load', { lot: 'INKW1-01' })).status === 409);
@@ -850,6 +873,7 @@ async function main() {
     r = await sup(C.SPV, 'load', { lot: 'INKW1-02', prev: 'habis' });
     st = await state(master);
     check('ganti botol: 01 habis, 02 terpasang, botol berkurang satu', r.status === 201 && r.data.replaced === 'INKW1-01' && st.lots.find((l) => l.lot === 'INKW1-01').status === 'habis' && skuOf(st, WH).packs === base + 3 && slotOf(st, WH).loaded.lot === 'INKW1-02', [r, skuOf(st, WH)]);
+    check('baseline otomatis: botol 01 untuk hasil cetak sampai botol 02 dipasang', slotOf(st, WH).base?.list?.[0]?.lot === 'INKW1-01' && slotOf(st, WH).base.list[0].qty > 0, slotOf(st, WH).base);
     check('kartu stok: loading dan habis tercatat', st.ledger.some((l) => l.lot === 'INKW1-01' && l.type === 'Habis' && l.qty === -1000) && st.ledger.some((l) => l.lot === 'INKW1-02' && l.type === 'Loading'));
     check('kembali ke rak butuh bin', (await sup(C.SPV, 'unload', { sku: WH })).status === 400);
     check('botol dikembalikan ke rak', (await sup(C.SPV, 'unload', { sku: WH, bin: 'A1.2' })).status === 200 && slotOf(await state(C.SPV), WH).loaded === null);
@@ -867,7 +891,7 @@ async function main() {
     // Sublim: perlakuan sama untuk tinta sublim, kertas sublim roll, dan kertas pelindung press.
     const PPR = 'SDP-SUB-PPR-01', SCY = 'SDP-SUB-INK-CY';
     st = await state(master);
-    check('titik pengajuan awal sublim: tinta, kertas, kertas pelindung 1', skuOf(st, SCY).reorder === 1 && skuOf(st, PPR).reorder === 1 && skuOf(st, 'SDP-SUB-TSU-01').reorder === 1 && slotOf(st, PPR).machine === 'subp' && slotOf(st, 'SDP-SUB-TSU-01').machine === 'cal');
+    check('safety stock sublim: tinta 2 botol, kertas 200 m, kertas pelindung 100 m', skuOf(st, SCY).reorder === 2 && skuOf(st, PPR).reorder === 200 && skuOf(st, 'SDP-SUB-TSU-01').reorder === 100 && slotOf(st, PPR).machine === 'subp' && slotOf(st, 'SDP-SUB-TSU-01').machine === 'cal');
     const pp = (await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: PPR, batch: 'PPRS1', rolls: 2, qty: 100, supplier: 'PT Kertas' })).data.lots;
     for (const l of pp) await call(C.GDG, 'POST', '/api/stock/putaway', { lot: l, bin: 'A1.2' });
     check('roll kertas sublim dipasang di printer sublim', (await sup(C.SPV, 'load', { lot: 'PPRS1-01' })).status === 201);
@@ -968,7 +992,7 @@ async function main() {
   check('reset butuh kata konfirmasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'ya' })).status === 400);
   check('master membersihkan data simulasi', (await call(master, 'POST', '/api/manage/reset', { confirm: 'HAPUS SEMUA', customers: true })).status === 200);
   st2 = await state(master);
-  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 26 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
+  check('data kosong, akun dan harga tetap', st2.orders.length === 0 && (await call(master, 'POST', '/api/customers/search', {})).data.total === 0 && st2.qcReports.length === 0 && st2.skus.length === 27 && st2.lots.length === 0 && st2.bins.length === 11 && st2.skus.every((s) => s.stock === 0) && st2.users.length > 5 && st2.settings.priceDtf === 23000, st2);
   r = await call(C.CS, 'POST', '/api/orders', order({ name: 'Setelah Reset', wa: '0800' }));
   check('input order setelah reset berjalan', r.status === 201, r);
 

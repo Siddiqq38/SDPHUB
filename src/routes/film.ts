@@ -62,9 +62,10 @@ export async function filmState(db: Db, dayStart: number) {
   const marks = codes.map(() => '?').join(',') || "''";
   const lots = codes.length ? (await db.prepare(`SELECT lot_code, sku_code, batch, qty_initial, qty_left, bin, status FROM lots WHERE status <> 'habis' AND sku_code IN (${marks}) ORDER BY received_at, lot_code`).bind(...codes).all<any>()).results : [];
   const min = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(min_stock), 0) AS m FROM skus WHERE code IN (${marks})`).bind(...codes).first<any>())!.m) : 0;
-  const used = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE at >= ? AND qty < 0 AND lot_code IS NOT NULL AND type <> 'Cycle Count' AND type <> 'Opname' AND sku_code IN (${marks})`).bind(dayStart, ...codes).first<any>())!.m) : 0;
+  const reorder = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(reorder_pcs), 0) AS m FROM skus WHERE code IN (${marks})`).bind(...codes).first<any>())!.m) : 0;
+  const used = codes.length ? Number((await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE at >= ? AND qty < 0 AND lot_code IS NOT NULL AND type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND sku_code IN (${marks})`).bind(dayStart, ...codes).first<any>())!.m) : 0;
   return {
-    rolls: rollsOf(lots, r?.lot.lot_code ?? null), min, usedToday: round3(used),
+    rolls: rollsOf(lots, r?.lot.lot_code ?? null), min, reorder, usedToday: round3(used),
     loaded: r ? { lot: r.lot.lot_code, sku: r.lot.sku_code, batch: r.lot.batch, left: r.lot.qty_left, initial: r.lot.qty_initial, bin: r.lot.bin, at: r.load.loaded_at, by: r.load.loaded_by } : null,
     defaults: { nozzle: s.filmNozzleCm, qc: s.filmQcCm, newfilm: s.filmNewCm, end: s.filmEndCm },
     today: Object.fromEntries(today.map((t) => [t.type, { n: Number(t.n), m: round3(Number(t.m)) }])),
@@ -236,7 +237,7 @@ filmRoutes.post('/day', async (c) => {
   if (!codes.length) return c.json({ day, entries: [], groups: FILM_GROUPS });
   const rows = (await db.prepare(
     `SELECT l.at, l.lot_code, l.type, l.qty, l.ref, l.note, l.by_user, o.customer_name FROM stock_ledger l LEFT JOIN orders o ON o.order_no = l.ref
-     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type <> 'Cycle Count' AND l.type <> 'Opname' AND l.sku_code IN (${codes.map(() => '?').join(',')}) ORDER BY l.id`,
+     WHERE l.at >= ? AND l.at < ? AND l.qty < 0 AND l.lot_code IS NOT NULL AND l.type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND l.sku_code IN (${codes.map(() => '?').join(',')}) ORDER BY l.id`,
   ).bind(start, start + 86400000, ...codes).all<any>()).results;
   return c.json({ day, groups: FILM_GROUPS, entries: rows.map((r) => ({ at: r.at, lot: r.lot_code, type: r.type, m: round3(-Number(r.qty)), ref: r.ref, customer: r.customer_name ?? null, note: r.note, by: r.by_user })) });
 });

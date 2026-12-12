@@ -3,11 +3,17 @@
 // Versi Apps Script-nya di apps-script/Code.gs harus sama.
 import { PACKAGE_SKUS, isMaterial, type Sku } from './materials.ts';
 
-/** Titik pengajuan awal (botol / pack / roll): tinta putih DTF 3, lainnya 1. */
+/**
+ * Titik pengajuan (safety stock), 12-12: tinta putih DTF 5 botol, tinta lain 2 botol, powder 1 drum / pack, PET film 5 roll (500 m).
+ * Sublim (perkiraan, belum berjalan): tinta 2 botol, kertas sublim 200 m (2 roll 100 m), kertas pelindung 100 m, kain 100 m per jenis.
+ */
 export const REORDER_SEED: Record<string, number> = {
-  'SDP-DTF-INK-WH': 3, 'SDP-DTF-INK-CY': 1, 'SDP-DTF-INK-MG': 1, 'SDP-DTF-INK-YL': 1, 'SDP-DTF-INK-BK': 1, 'SDP-DTF-PWD-01': 1,
-  'SDP-SUB-INK-CY': 1, 'SDP-SUB-INK-MG': 1, 'SDP-SUB-INK-YL': 1, 'SDP-SUB-INK-BK': 1, 'SDP-SUB-PPR-01': 1, 'SDP-SUB-TSU-01': 1,
+  'SDP-DTF-INK-WH': 5, 'SDP-DTF-INK-CY': 2, 'SDP-DTF-INK-MG': 2, 'SDP-DTF-INK-YL': 2, 'SDP-DTF-INK-BK': 2, 'SDP-DTF-PWD-01': 1, 'SDP-DTF-FLM-60': 500,
+  'SDP-SUB-INK-CY': 2, 'SDP-SUB-INK-MG': 2, 'SDP-SUB-INK-YL': 2, 'SDP-SUB-INK-BK': 2, 'SDP-SUB-PPR-01': 200, 'SDP-SUB-TSU-01': 100,
 };
+export const FABRIC_REORDER_M = 100;
+/** Koreksi stok (bukan pemakaian): tidak dihitung sebagai terpakai. */
+export const SELISIH_TYPES = ['Cycle Count', 'Opname', 'Adjustment'];
 const MACHINES = ['dtf', 'subp', 'cal'];
 const COLORS = ['CY', 'MG', 'YL', 'BK', 'WH'];
 /** Nama tempat pasang untuk kartu stok. */
@@ -51,3 +57,24 @@ export const PER_M_HINT: Record<string, number> = {
 };
 /** Pemakaian aktual satu botol yang habis: isi awal per meter PET film yang tercetak selama terpasang. */
 export const actualPerM = (initial: number, meters: number) => (meters > 0 ? Math.round((initial / meters) * 100) / 100 : null);
+
+export type BaseLoad = { lot_code: string; batch: string | null; qty_initial: number; loaded_at: number; result: string | null };
+/**
+ * Baseline otomatis dari loading berurutan SKU yang sama (urut waktu pasang): isi botol / pack sebelumnya habis untuk
+ * sekian cm hasil cetak (order selesai cetak) di antara dua loading. Gabungan 3 loading terakhir yang ada cetaknya.
+ */
+export function inkBaselines(loads: BaseLoad[], printed: { at: number; cm: number }[]) {
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const list: { lot: string; batch: string | null; qty: number; cm: number; perCm: number | null; from: number; to: number }[] = [];
+  for (let i = 0; i + 1 < loads.length; i++) {
+    const a = loads[i], b = loads[i + 1];
+    if (a.result !== 'habis' || !(a.qty_initial > 0)) continue;
+    const cm = Math.round(printed.filter((p) => p.at >= a.loaded_at && p.at < b.loaded_at).reduce((s, p) => s + p.cm, 0) * 10) / 10;
+    list.push({ lot: a.lot_code, batch: a.batch, qty: a.qty_initial, cm, perCm: cm > 0 ? Math.round((a.qty_initial / cm) * 10000) / 10000 : null, from: a.loaded_at, to: b.loaded_at });
+  }
+  list.reverse();
+  const use = list.filter((x) => x.cm > 0).slice(0, 3);
+  const q = use.reduce((s, x) => s + x.qty, 0), c = use.reduce((s, x) => s + x.cm, 0);
+  const perCm = c > 0 ? Math.round((q / c) * 10000) / 10000 : null;
+  return { list: list.slice(0, 5), n: use.length, qty: r3(q), cm: Math.round(c * 10) / 10, perCm, perM: perCm == null ? null : r3(perCm * 100) };
+}

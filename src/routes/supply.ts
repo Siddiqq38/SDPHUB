@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { allow, audit, authn, bad, conflict, now, oneOf, optStr, readJson, reqStr, type AppEnv } from '../core.ts';
 import type { Db } from '../db.ts';
 import type { Role } from '../domain.ts';
-import { AUTO_USE_BY, MACHINE_PLACE, MEDIA, NO_INK, actualPerM, isSupply, supplyRank } from '../lib/supply.ts';
+import { AUTO_USE_BY, MACHINE_PLACE, MEDIA, NO_INK, actualPerM, inkBaselines, isSupply, supplyRank } from '../lib/supply.ts';
 import { candidates } from '../lib/materials.ts';
 import { consume, entry, lotOf, recount } from './inventory.ts';
 
@@ -51,15 +51,26 @@ export async function supplyState(db: Db, dayStart = 0) {
     lasts.set(d.sku_code, { lot: d.lot_code, initial: Number(d.qty_initial), meters, perM: actualPerM(Number(d.qty_initial), meters), at: d.unloaded_at });
   }
   // Terpakai hari ini per SKU (pemakaian otomatis, habis; tanpa cycle count / opname).
-  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname') AND sku_code IN (${marks}) GROUP BY sku_code`)
+  const used = new Map((await db.prepare(`SELECT sku_code, COALESCE(SUM(-qty), 0) AS q FROM stock_ledger WHERE at >= ? AND qty < 0 AND type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND sku_code IN (${marks}) GROUP BY sku_code`)
     .bind(dayStart, ...skus.map((k) => k.code)).all<any>()).results.map((r) => [r.sku_code, round3(Number(r.q))]));
+  // Baseline otomatis dari loading berurutan: cm hasil cetak = order selesai cetak (area print, atau meter order) di layanan mesin itu.
+  const loadRows = (await db.prepare(`SELECT s.sku_code, s.lot_code, s.loaded_at, s.result, l.batch, l.qty_initial FROM supply_loads s LEFT JOIN lots l ON l.lot_code = s.lot_code
+    WHERE s.sku_code IN (${marks}) ORDER BY s.loaded_at, s.id`).bind(...skus.map((k) => k.code)).all<any>()).results;
+  const printed = new Map<string, { at: number; cm: number }[]>();
+  for (const svc of ['dtf', 'sub']) {
+    printed.set(svc, (await db.prepare("SELECT finished_at AS at, COALESCE(NULLIF(film_m, 0), meter, 0) * 100 AS cm FROM orders WHERE service = ? AND finished_at IS NOT NULL AND status <> 'ditolak'").bind(svc).all<any>()).results
+      .map((r) => ({ at: Number(r.at), cm: Number(r.cm) })));
+  }
+  const bases = new Map(skus.filter((k) => !mains.has(k.code)).map((k) => [k.code, inkBaselines(
+    loadRows.filter((r) => r.sku_code === k.code).map((r) => ({ lot_code: r.lot_code, batch: r.batch ?? null, qty_initial: Number(r.qty_initial) || 0, loaded_at: Number(r.loaded_at), result: r.result })),
+    printed.get(k.machine === 'dtf' ? 'dtf' : 'sub')!)]));
   return {
     slots: skus.map((k) => {
       const L = loaded.get(k.code), mine = lots.filter((l) => l.sku_code === k.code);
       const rack = mine.filter((l) => l.status === 'tersedia' && l.lot_code !== L?.lot.lot_code);
       return {
         main: mains.has(k.code), media: MEDIA[k.machine],
-        perM: k.use_per_m ?? null, last: lasts.get(k.code) ?? null, today: used.get(k.code) ?? 0,
+        perM: k.use_per_m ?? null, last: lasts.get(k.code) ?? null, today: used.get(k.code) ?? 0, base: bases.get(k.code) ?? null,
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs ?? null, packs: mine.length,
         waiting: mine.filter((l) => l.status === 'menunggu').length,
         loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,
@@ -149,7 +160,7 @@ export async function consumeLoadedPaper(db: Db, o: any, by: string) {
 async function mediaMeters(db: Db, machine: string, from: number, to: number) {
   const codes = await mainCodes(db, machine);
   if (!codes.length) return 0;
-  const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count') AND sku_code IN (${codes.map(() => '?').join(',')})`)
+  const r = await db.prepare(`SELECT COALESCE(SUM(-qty), 0) AS m FROM stock_ledger WHERE qty < 0 AND at >= ? AND at <= ? AND type NOT IN (?, 'Habis', 'Opname', 'Cycle Count', 'Adjustment') AND sku_code IN (${codes.map(() => '?').join(',')})`)
     .bind(from, to, NO_INK, ...codes).first<any>();
   return round3(Number(r!.m));
 }

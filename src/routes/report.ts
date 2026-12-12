@@ -38,7 +38,11 @@ reportRoutes.post('/', async (c) => {
   const logs = await all<any>('SELECT order_no, type, reason, value, counted, at FROM logs WHERE at >= ? AND at < ? ORDER BY at, id', from, to);
   const usage = await all<any>(
     `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.qty, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
-     WHERE l.at >= ? AND l.at < ? AND s.kind = 'rm' AND (l.qty < 0 OR l.type = 'Produksi') ORDER BY l.at, l.id`, from, to);
+     WHERE l.at >= ? AND l.at < ? AND s.kind = 'rm' AND l.type NOT IN ('Cycle Count', 'Opname', 'Adjustment') AND (l.qty < 0 OR l.type = 'Produksi') ORDER BY l.at, l.id`, from, to);
+  // Koreksi stok (Adjustment, Cycle Count, opname): bukan pemakaian, ditampilkan terpisah.
+  const adjust = await all<any>(
+    `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.lot_code, l.qty, l.ref, l.note, l.by_user, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
+     WHERE l.at >= ? AND l.at < ? AND l.type IN ('Cycle Count', 'Opname', 'Adjustment') AND l.qty <> 0 ORDER BY l.at, l.id`, from, to);
   const dayOf = (t: number) => localDay(t, cal);
   c.header('Cache-Control', 'private, no-store');
   return c.json({
@@ -52,5 +56,6 @@ reportRoutes.post('/', async (c) => {
     rejects: logs.filter((l) => l.type === 'Reject').map((l) => ({ day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf(l.reason), service: byNo.get(l.order_no)?.service ?? null, store: byNo.get(l.order_no)?.store || '-' })),
     loss: logs.filter((l) => l.type === 'Loss Sales' && l.counted).map((l) => ({ day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value ?? 0 })),
     usage: usage.map((u) => ({ day: dayOf(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1000) / 1000 })),
+    adjust: adjust.map((l) => ({ day: dayOf(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: l.name, unit: l.unit, machine: l.machine, type: l.type, lot: l.lot_code, qty: Math.round(l.qty * 1000) / 1000, note: l.note, by: l.by_user })),
   });
 });

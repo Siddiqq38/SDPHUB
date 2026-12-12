@@ -8,7 +8,7 @@ import { allocate, candidates, type Lot, type Sku, type Stage } from '../lib/mat
 import { NO_INK } from '../lib/supply.ts';
 import { followMachine } from './supply.ts';
 import { activeJobs, planConfig } from './capacity.ts';
-import { calendarOf, forbidden, loadSettings } from '../core.ts';
+import { calendarOf, forbidden, loadSettings, pagesOf } from '../core.ts';
 import { localDay } from '../lib/calendar.ts';
 
 export const RECEIVERS: Role[] = ['gudang', 'op', 'cs', 'spv', 'manager']; // GR dan put away: seluruh tim SDP
@@ -383,4 +383,79 @@ inventoryRoutes.post('/adjust', async (c) => {
     await audit(db, u.id, 'stock_adjusted', 'lot', code, { delta });
   });
   return c.json({ ok: true });
+});
+
+// Adjustment stok: mengaktualkan stok setelah stock opname / cycle count. SKU, jumlah (+ / -), alasan.
+// Tercatat di kartu stok sebagai "Adjustment" (No ADJ-YYMMDD-NN) dan masuk Report. Minus dari roll terpilih atau otomatis dari yang tertua
+// (yang terpasang di mesin paling akhir); plus ke roll terpilih atau sebagai kemasan baru di bin terpilih. Versi Apps Script: adjustment_.
+export const ADJUSTERS: Role[] = ['gudang', 'spv', 'manager', 'fat'];
+export const ADJ_REASONS = ['Hasil cycle count', 'Hasil stock opname', 'Barang rusak', 'Barang hilang', 'Barang ditemukan', 'Salah input', 'Lainnya'] as const;
+inventoryRoutes.post('/adjustment', async (c) => {
+  await allow(c, ADJUSTERS);
+  const u = c.get('user');
+  if (u.role !== 'master') {
+    const pages = await pagesOf(c.env.DB, u.role);
+    if (!pages.includes('stok') && !pages.includes('cycle')) throw forbidden('Menu ini tidak diizinkan untuk peran Anda');
+  }
+  const b = await readJson(c);
+  const key = reqStr(b, 'request_key', 64);
+  const code = reqStr(b, 'sku', 60);
+  const qty = b.qty;
+  if (typeof qty !== 'number' || !Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 1e6 || Math.abs(round3(qty) - qty) > 1e-9) throw bad('Jumlah adjustment diisi angka selain 0 (minus untuk mengurangi), maksimal 3 angka desimal');
+  const reason = oneOf(b, 'reason', ADJ_REASONS);
+  const note = reqStr(b, 'note', 300);
+  const lotCode = b.lot == null || b.lot === '' ? null : reqStr(b, 'lot', 40);
+  const out = await c.env.DB.tx(async (db) => {
+    const dup = await db.prepare("SELECT ref FROM stock_ledger WHERE request_key = ? AND type = 'Adjustment' LIMIT 1").bind(key).first<any>();
+    if (dup) return { ok: true, duplicate: true, no: dup.ref };
+    const sku = await db.prepare('SELECT * FROM skus WHERE code = ? FOR UPDATE').bind(code).first<any>();
+    if (!sku) throw notFound('SKU tidak ditemukan');
+    if (sku.kind && sku.kind !== 'rm') throw bad('Adjustment hanya untuk bahan baku (barang jadi dan jasa tidak punya stok roll)');
+    await db.prepare('SELECT pg_advisory_xact_lock(7312)').run(); // satu nomor ADJ pada satu waktu
+    const day = localDay(now(), calendarOf(await loadSettings(db)));
+    const pre = `ADJ-${day.slice(2, 4)}${day.slice(5, 7)}${day.slice(8, 10)}-`;
+    const seen = await db.prepare("SELECT DISTINCT ref FROM stock_ledger WHERE type = 'Adjustment' AND ref LIKE ?").bind(pre + '%').all<any>();
+    const no = pre + String(seen.results.reduce((a, x) => Math.max(a, Number(String(x.ref).slice(pre.length)) || 0), 0) + 1).padStart(2, '0');
+    const text = `${reason}: ${note}`, done: { lot: string; qty: number }[] = [];
+    const put = async (lot: string, d: number) => { await entry(db, code, lot, 'Adjustment', d, no, text, u.code, key); done.push({ lot, qty: d }); };
+    const pick = async (lc: string) => {
+      const l = await lotOf(db, lc);
+      if (l.sku_code !== code) throw bad(`${lc} bukan milik SKU ${code}`);
+      if (l.status === 'habis' && qty < 0) throw conflict(`${lc} sudah habis`);
+      return l;
+    };
+    if (qty < 0) {
+      let need = -qty;
+      const list = lotCode ? [await pick(lotCode)] : (await db.prepare(
+        `SELECT l.* FROM lots l WHERE l.sku_code = ? AND l.status = 'tersedia' AND l.qty_left > 0
+         ORDER BY (EXISTS (SELECT 1 FROM supply_loads s WHERE s.lot_code = l.lot_code AND s.unloaded_at IS NULL) OR EXISTS (SELECT 1 FROM film_loads f WHERE f.lot_code = l.lot_code AND f.unloaded_at IS NULL)), l.received_at, l.lot_code FOR UPDATE`,
+      ).bind(code).all<any>()).results;
+      const have = round3(list.reduce((a, l) => a + Number(l.qty_left), 0));
+      if (have < need - 1e-9) throw conflict(`Stok ${lotCode ?? sku.name} hanya ${have} ${sku.unit}, tidak bisa dikurangi ${need} ${sku.unit}`);
+      for (const l of list) {
+        if (need <= 1e-9) break;
+        const take = round3(Math.min(need, Number(l.qty_left))), left = round3(Number(l.qty_left) - take);
+        if (take <= 0) continue;
+        await put(l.lot_code, -take);
+        await db.prepare('UPDATE lots SET qty_left = ?, status = ? WHERE id = ?').bind(left, left > 0 ? l.status : l.status === 'menunggu' ? 'menunggu' : 'habis', l.id).run();
+        need = round3(need - take);
+      }
+    } else if (lotCode) {
+      const l = await pick(lotCode), back = l.status === 'habis';
+      if (back && !l.bin) throw conflict(`${lotCode} tidak punya bin. Tambahkan sebagai kemasan baru`);
+      await put(l.lot_code, qty);
+      await db.prepare('UPDATE lots SET qty_left = ?, status = ? WHERE id = ?').bind(round3(Number(l.qty_left) + qty), back ? 'tersedia' : l.status, l.id).run();
+    } else {
+      const bin = reqStr(b, 'bin', 30).toUpperCase();
+      if (!(await db.prepare('SELECT 1 FROM bins WHERE code = ?').bind(bin).first())) throw bad('Bin belum terdaftar di Master Bin');
+      const lc = no + '-01';
+      await db.prepare("INSERT INTO lots (lot_code, sku_code, batch, qty_initial, qty_left, bin, status, supplier, doc_no, received_by, received_at, putaway_by, putaway_at, request_key) VALUES (?,?,?,?,?,?, 'tersedia', 'Adjustment', ?,?,?,?,?,?)")
+        .bind(lc, code, no, qty, qty, bin, reason, u.code, now(), u.code, now(), key).run();
+      await put(lc, qty);
+    }
+    await recount(db, code);
+    await audit(db, u.id, 'stock_adjustment', 'sku', code, { no, qty, reason, lots: done.map((x) => x.lot) });
+    return { ok: true, no, lots: done };
+  });
+  return c.json(out, 201);
 });
