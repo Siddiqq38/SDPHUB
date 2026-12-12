@@ -145,3 +145,16 @@ test('layar web tidak memakai nama yang tidak didefinisikan (mis. FILM_PARTS di 
   assert.ok(r.stdout.length + r.stderr.length > 0 || r.status === 0, 'tsc tidak berjalan');
   assert.deepEqual(missing, []);
 });
+test('baseline tinta otomatis dari loading berurutan: isi botol / cm hasil cetak', async () => {
+  const { inkBaselines } = await import('../src/lib/supply.ts');
+  const loads = [
+    { lot_code: 'A-01', batch: 'A', qty_initial: 1000, loaded_at: 100, result: 'habis' },
+    { lot_code: 'A-02', batch: 'A', qty_initial: 1000, loaded_at: 200, result: 'rak' }, // kembali ke rak: bukan habis, dilewati
+    { lot_code: 'A-02', batch: 'A', qty_initial: 1000, loaded_at: 300, result: null },
+  ];
+  const printed = [{ at: 150, cm: 5000 }, { at: 199, cm: 3000 }, { at: 250, cm: 999 }, { at: 400, cm: 1 }];
+  const b = inkBaselines(loads, printed);
+  assert.equal(b.list.length, 1);
+  assert.deepEqual([b.qty, b.cm, b.perCm, b.perM, b.n], [1000, 8000, 0.125, 12.5, 1]);
+  assert.equal(inkBaselines(loads.slice(2), printed).perCm, null); // satu loading saja: belum ada baseline
+});

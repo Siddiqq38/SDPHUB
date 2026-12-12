@@ -790,7 +790,9 @@ function consumeForOrder_(ctx, o, input) {
 
 // ---------- PET film DTF: loading, kegiatan harian, potong otomatis, laporan per batch (sama dengan src/routes/film.ts dan src/lib/film.ts) ----------
 var FILM_ACTIVITY_ = { nozzle: ['Cek nozzle', 'filmNozzleCm'], qc: ['Test print QC', 'filmQcCm'], newfilm: ['Test PET film baru', 'filmNewCm'], testprint: ['Test print', null], reject: ['Reject', null] };
-var FILM_GROUPS_ = { yield: ['Produksi'], internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test print'], reject: ['Reject', 'Refund', 'Waste'], selisih: ['Habis', 'Opname', 'Cycle Count'] };
+var FILM_GROUPS_ = { yield: ['Produksi'], internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test print'], reject: ['Reject', 'Refund', 'Waste'], selisih: ['Habis', 'Opname', 'Cycle Count', 'Adjustment'] };
+// Koreksi stok (bukan pemakaian): tidak dihitung sebagai terpakai, masuk kelompok selisih.
+var SELISIH_TYPES_ = ['Cycle Count', 'Opname', 'Adjustment'];
 function printOf_(service, meter, computed, input) {
   if (input === undefined || input === null || input === '') return computed;
   if (service !== 'dtf') throw err_(400, 'Area print hanya untuk DTF');
@@ -829,12 +831,12 @@ function filmState_(db, dayStart) {
     var t = today[l.type] || (today[l.type] = { n: 0, m: 0 });
     t.n++; t.m = round3_(t.m - l.qty);
   });
-  var codes = filmSkus_(db), used = 0, min = 0;
-  db.all('skus').forEach(function (k) { if (codes.indexOf(k.code) >= 0) min += k.min_stock || 0; });
-  db.filter('stock_ledger', function (l) { return l.at >= dayStart && l.qty < 0 && l.lot_code && l.type !== 'Cycle Count' && l.type !== 'Opname' && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { used -= l.qty; });
+  var codes = filmSkus_(db), used = 0, min = 0, reorder = 0;
+  db.all('skus').forEach(function (k) { if (codes.indexOf(k.code) >= 0) { min += k.min_stock || 0; reorder += k.reorder_pcs || 0; } });
+  db.filter('stock_ledger', function (l) { return l.at >= dayStart && l.qty < 0 && l.lot_code && SELISIH_TYPES_.indexOf(l.type) < 0 && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { used -= l.qty; });
   var lots = db.filter('lots', function (l) { return l.status !== 'habis' && codes.indexOf(l.sku_code) >= 0; }).slice().sort(function (a, b) { return a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1); });
   return {
-    rolls: rollsOf_(lots, r ? r.lot.lot_code : null), min: min, usedToday: round3_(used),
+    rolls: rollsOf_(lots, r ? r.lot.lot_code : null), min: min, reorder: reorder, usedToday: round3_(used),
     loaded: r ? { lot: r.lot.lot_code, sku: r.lot.sku_code, batch: r.lot.batch, left: r.lot.qty_left, initial: r.lot.qty_initial, bin: r.lot.bin, at: r.load.loaded_at, by: r.load.loaded_by } : null,
     defaults: { nozzle: s.filmNozzleCm, qc: s.filmQcCm, newfilm: s.filmNewCm, end: s.filmEndCm }, today: today
   };
@@ -900,7 +902,7 @@ function film_route_(ctx, action, b) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || isNaN(Date.parse(day + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid');
       var st0 = dayStart_(day, cal2), byNo = {};
       db.all('orders').forEach(function (o) { byNo[o.order_no] = o.customer_name; });
-      var entries = db.filter('stock_ledger', function (l) { return l.at >= st0 && l.at < st0 + 86400000 && l.qty < 0 && l.lot_code && l.type !== 'Cycle Count' && l.type !== 'Opname' && codes.indexOf(l.sku_code) >= 0; })
+      var entries = db.filter('stock_ledger', function (l) { return l.at >= st0 && l.at < st0 + 86400000 && l.qty < 0 && l.lot_code && SELISIH_TYPES_.indexOf(l.type) < 0 && codes.indexOf(l.sku_code) >= 0; })
         .map(function (l) { return { at: l.at, lot: l.lot_code, type: l.type, m: round3_(-l.qty), ref: l.ref, customer: byNo[l.ref] || null, note: l.note, by: l.by_user }; });
       return { status: 200, data: { day: day, groups: FILM_GROUPS_, entries: entries } };
     }
@@ -992,10 +994,13 @@ function film_route_(ctx, action, b) {
 }
 
 // ---------- Tinta, powder, kertas sublim, dan kertas pelindung per botol / pack / roll: pasang di mesin, titik pengajuan (sama dengan src/routes/supply.ts dan src/lib/supply.ts) ----------
+// Safety stock (titik pengajuan) 12-12: tinta putih DTF 5 botol, tinta lain 2 botol, powder 1 drum/pack, PET film 5 roll (500 m).
+// Sublim (perkiraan, belum berjalan): tinta 2 botol, kertas sublim 200 m (2 roll 100 m), kertas pelindung 100 m, kain 100 m per jenis.
 var REORDER_SEED_ = {
-  'SDP-DTF-INK-WH': 3, 'SDP-DTF-INK-CY': 1, 'SDP-DTF-INK-MG': 1, 'SDP-DTF-INK-YL': 1, 'SDP-DTF-INK-BK': 1, 'SDP-DTF-PWD-01': 1,
-  'SDP-SUB-INK-CY': 1, 'SDP-SUB-INK-MG': 1, 'SDP-SUB-INK-YL': 1, 'SDP-SUB-INK-BK': 1, 'SDP-SUB-PPR-01': 1, 'SDP-SUB-TSU-01': 1
+  'SDP-DTF-INK-WH': 5, 'SDP-DTF-INK-CY': 2, 'SDP-DTF-INK-MG': 2, 'SDP-DTF-INK-YL': 2, 'SDP-DTF-INK-BK': 2, 'SDP-DTF-PWD-01': 1, 'SDP-DTF-FLM-60': 500,
+  'SDP-SUB-INK-CY': 2, 'SDP-SUB-INK-MG': 2, 'SDP-SUB-INK-YL': 2, 'SDP-SUB-INK-BK': 2, 'SDP-SUB-PPR-01': 200, 'SDP-SUB-TSU-01': 100
 };
+var FABRIC_REORDER_M_ = 100;
 var SUPPLY_ORDER_ = ['CY', 'MG', 'YL', 'BK', 'WH'], SUPPLY_MACHINES_ = ['dtf', 'subp', 'cal'];
 var MACHINE_PLACE_ = { dtf: 'Mesin DTF', subp: 'Printer Sublim', cal: 'Mesin Press' };
 function isSupply_(k) { return isMaterial_(k) && SUPPLY_MACHINES_.indexOf(k.machine) >= 0 && (k.unit === 'ml' || k.unit === 'gram' || PACKAGE_SKUS.indexOf(k.code) >= 0 || (k.machine === 'subp' && k.unit === 'meter')); }
@@ -1021,6 +1026,29 @@ var AUTO_USE_BY_ = { dtf: AUTO_USE_, subp: 'Pakai per m kertas', cal: 'Pakai per
 var PER_M_HINT_ = { 'SDP-DTF-INK-WH': 12, 'SDP-DTF-INK-CY': 3, 'SDP-DTF-INK-MG': 3, 'SDP-DTF-INK-YL': 3, 'SDP-DTF-INK-BK': 2.5, 'SDP-DTF-PWD-01': 35,
   'SDP-SUB-INK-CY': 4, 'SDP-SUB-INK-MG': 4, 'SDP-SUB-INK-YL': 4, 'SDP-SUB-INK-BK': 4, 'SDP-SUB-TSU-01': 1 };
 function actualPerM_(initial, meters) { return meters > 0 ? Math.round((initial / meters) * 100) / 100 : null; }
+// Baseline otomatis dari loading berurutan SKU yang sama: isi botol / pack sebelumnya habis untuk sekian cm hasil cetak
+// (order selesai cetak di mesin itu) di antara dua loading. Sama dengan inkBaselines di src/lib/supply.ts.
+function inkBaselines_(loads, printed) {
+  var list = [];
+  for (var i = 0; i + 1 < loads.length; i++) {
+    var a = loads[i], b = loads[i + 1];
+    if (a.result !== 'habis' || !(a.qty_initial > 0)) continue;
+    var cm = 0;
+    printed.forEach(function (p) { if (p.at >= a.loaded_at && p.at < b.loaded_at) cm += p.cm; });
+    cm = Math.round(cm * 10) / 10;
+    list.push({ lot: a.lot_code, batch: a.batch, qty: a.qty_initial, cm: cm, perCm: cm > 0 ? Math.round((a.qty_initial / cm) * 10000) / 10000 : null, from: a.loaded_at, to: b.loaded_at });
+  }
+  list.reverse();
+  var use = list.filter(function (x) { return x.cm > 0; }).slice(0, 3), q = 0, c = 0;
+  use.forEach(function (x) { q += x.qty; c += x.cm; });
+  var perCm = c > 0 ? Math.round((q / c) * 10000) / 10000 : null;
+  return { list: list.slice(0, 5), n: use.length, qty: round3_(q), cm: Math.round(c * 10) / 10, perCm: perCm, perM: perCm == null ? null : round3_(perCm * 100) };
+}
+// cm hasil cetak per order selesai cetak (area print, atau meter order bila kosong). DTF: order DTF; sublim: order sublim.
+function printedCm_(db, machine) {
+  var svc = machine === 'dtf' ? 'dtf' : 'sub';
+  return db.filter('orders', function (o) { return o.service === svc && o.finished_at && o.status !== 'ditolak'; }).map(function (o) { return { at: o.finished_at, cm: (Number(o.film_m) || Number(o.meter) || 0) * 100 }; });
+}
 // Bahan utama mesin (PET film DTF, kertas sublim): dipotong per meter order, bukan per baseline.
 function mainCodes_(db, machine) { return candidates_(db.all('skus'), machine, null); }
 // Media mesin terpotong sekian meter: tinta / powder / kertas pelindung terpasang di mesin itu yang punya baseline ikut dipotong (sampai 0, kemasan tidak ditutup otomatis).
@@ -1053,7 +1081,7 @@ function consumeLoadedPaper_(ctx, o) {
 }
 function mediaMeters_(db, machine, from, to) {
   var codes = mainCodes_(db, machine), m = 0;
-  db.filter('stock_ledger', function (l) { return l.qty < 0 && l.at >= from && l.at <= to && [NO_INK_, 'Habis', 'Opname', 'Cycle Count'].indexOf(l.type) < 0 && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { m -= l.qty; });
+  db.filter('stock_ledger', function (l) { return l.qty < 0 && l.at >= from && l.at <= to && [NO_INK_, 'Habis'].concat(SELISIH_TYPES_).indexOf(l.type) < 0 && codes.indexOf(l.sku_code) >= 0; }).forEach(function (l) { m -= l.qty; });
   return round3_(m);
 }
 function filmMeters_(db, from, to) { return mediaMeters_(db, 'dtf', from, to); }
@@ -1090,15 +1118,24 @@ function supplyState_(db, dayStart) {
     lasts[d.sku_code] = { lot: d.lot_code, initial: lot.qty_initial, meters: meters, perM: actualPerM_(lot.qty_initial, meters), at: d.unloaded_at };
   });
   var lots = db.filter('lots', function (l) { return l.status !== 'habis' && codes.indexOf(l.sku_code) >= 0; }).slice().sort(function (a, b) { return a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1); });
+  var lotInfo = {}, printed = {}, bases = {};
+  db.all('lots').forEach(function (l) { if (codes.indexOf(l.sku_code) >= 0) lotInfo[l.lot_code] = l; });
+  skus.forEach(function (k) {
+    if (mainSub.indexOf(k.code) >= 0) return;
+    if (!printed[k.machine]) printed[k.machine] = printedCm_(db, k.machine);
+    var loads = db.filter('supply_loads', function (x) { return x.sku_code === k.code; }).slice().sort(function (a, b) { return a.loaded_at - b.loaded_at || a.id - b.id; })
+      .map(function (x) { var l = lotInfo[x.lot_code] || {}; return { lot_code: x.lot_code, batch: l.batch || null, qty_initial: Number(l.qty_initial) || 0, loaded_at: x.loaded_at, result: x.result }; });
+    bases[k.code] = inkBaselines_(loads, printed[k.machine]);
+  });
   return {
     slots: skus.map(function (k) {
       var L = loaded[k.code], mine = lots.filter(function (l) { return l.sku_code === k.code; });
       var rack = mine.filter(function (l) { return l.status === 'tersedia' && (!L || l.lot_code !== L.lot.lot_code); });
       var today = 0;
-      db.filter('stock_ledger', function (l) { return l.sku_code === k.code && l.at >= (dayStart || 0) && l.qty < 0 && l.type !== 'Cycle Count' && l.type !== 'Opname'; }).forEach(function (l) { today -= l.qty; });
+      db.filter('stock_ledger', function (l) { return l.sku_code === k.code && l.at >= (dayStart || 0) && l.qty < 0 && SELISIH_TYPES_.indexOf(l.type) < 0; }).forEach(function (l) { today -= l.qty; });
       return {
         main: mainSub.indexOf(k.code) >= 0, media: MEDIA_[k.machine],
-        perM: k.use_per_m == null ? null : k.use_per_m, last: lasts[k.code] || null, today: round3_(today),
+        perM: k.use_per_m == null ? null : k.use_per_m, last: lasts[k.code] || null, today: round3_(today), base: bases[k.code] || null,
         sku: k.code, name: k.name, unit: k.unit, machine: k.machine, reorder: k.reorder_pcs == null ? null : k.reorder_pcs, packs: mine.length,
         waiting: mine.filter(function (l) { return l.status === 'menunggu'; }).length,
         loaded: L ? { lot: L.lot.lot_code, batch: L.lot.batch, left: L.lot.qty_left || 0, initial: L.lot.qty_initial, at: L.load.loaded_at, by: L.load.loaded_by } : null,
@@ -1423,7 +1460,8 @@ function rangeReport_(ctx, b) {
   var logs = db.filter('logs', function (l) { return inside(l.at); }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
   var skus = {};
   db.all('skus').forEach(function (k) { skus[k.code] = k; });
-  var usage = db.filter('stock_ledger', function (l) { var k = skus[l.sku_code]; return inside(l.at) && k && isMaterial_(k) && ((l.qty || 0) < 0 || l.type === 'Produksi'); }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
+  var usage = db.filter('stock_ledger', function (l) { var k = skus[l.sku_code]; return inside(l.at) && k && isMaterial_(k) && SELISIH_TYPES_.indexOf(l.type) < 0 && ((l.qty || 0) < 0 || l.type === 'Produksi'); }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
+  var adjust = db.filter('stock_ledger', function (l) { return inside(l.at) && skus[l.sku_code] && SELISIH_TYPES_.indexOf(l.type) >= 0 && l.qty; }).sort(function (a, c) { return a.at - c.at || a.id - c.id; });
   return { status: 200, data: {
     from: first, to: last,
     orders: orders.map(function (o) { return { no: o.order_no, day: dayOf(o.created_at), created: o.created_at, started: o.started_at || null, finished: o.finished_at || null, doneDay: o.finished_at ? dayOf(o.finished_at) : null,
@@ -1431,7 +1469,8 @@ function rangeReport_(ctx, b) {
     payments: pays.map(function (p) { var o = byId[p.order_id]; return { day: dayOf(p.at), at: p.at, amount: p.amount, order: o.order_no, service: o.service, store: o.store || '-', source: o.source }; }),
     rejects: logs.filter(function (l) { return l.type === 'Reject'; }).map(function (l) { var o = byNo[l.order_no]; return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf(l.reason), service: o ? o.service : null, store: (o && o.store) || '-' }; }),
     loss: logs.filter(function (l) { return l.type === 'Loss Sales' && l.counted; }).map(function (l) { return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value || 0 }; }),
-    usage: usage.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, qty: Math.round(-(l.qty || 0) * 1000) / 1000 }; })
+    usage: usage.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, qty: Math.round(-(l.qty || 0) * 1000) / 1000 }; }),
+    adjust: adjust.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, lot: l.lot_code, qty: round3_(l.qty), note: l.note, by: l.by_user }; })
   } };
 }
 
@@ -2107,6 +2146,76 @@ function inventory_(ctx, action, b) {
   return ok;
 }
 
+// ---------- Adjustment stok (sama dengan src/routes/inventory.ts /adjustment) ----------
+// Mengaktualkan stok setelah stock opname / cycle count: SKU, jumlah (+ / -), alasan. Tercatat di Kartu stok sebagai "Adjustment"
+// dengan nomor ADJ-YYMMDD-NN dan otomatis masuk Report. Minus: dari roll / kemasan terpilih, atau otomatis dari yang tertua (yang terpasang di mesin terakhir).
+// Plus: ke roll / kemasan terpilih, atau sebagai kemasan baru di bin terpilih.
+var ADJUSTERS_ = ['gudang', 'spv', 'manager', 'fat'];
+var ADJ_REASONS_ = ['Hasil cycle count', 'Hasil stock opname', 'Barang rusak', 'Barang hilang', 'Barang ditemukan', 'Salah input', 'Lainnya'];
+function adjQty_(v) {
+  if (typeof v !== 'number' || !isFinite(v) || v === 0 || Math.abs(v) > 1e6 || Math.abs(round3_(v) - v) > 1e-9) throw err_(400, 'Jumlah adjustment diisi angka selain 0 (minus untuk mengurangi), maksimal 3 angka desimal');
+  return v;
+}
+function adjustment_(ctx, b) {
+  var db = ctx.db, u = ctx.user;
+  allow_(ctx, ADJUSTERS_);
+  if (u.role !== 'master') { var pg = pages_(db, u.role); if (pg.indexOf('stok') < 0 && pg.indexOf('cycle') < 0) throw err_(403, 'Menu ini tidak diizinkan untuk peran Anda'); }
+  var key = str_(b, 'request_key', 64);
+  var dup = db.filter('stock_ledger', function (l) { return l.request_key === key && l.type === 'Adjustment'; });
+  if (dup.length) return { status: 201, data: { ok: true, duplicate: true, no: dup[0].ref } };
+  var code = str_(b, 'sku', 60), qty = adjQty_(b.qty), reason = one_(b, 'reason', ADJ_REASONS_), note = str_(b, 'note', 300);
+  var lotCode = b.lot == null || b.lot === '' ? null : str_(b, 'lot', 40);
+  var sku = db.find('skus', function (x) { return x.code === code; });
+  if (!sku) throw err_(404, 'SKU tidak ditemukan');
+  if (!isMaterial_(sku)) throw err_(400, 'Adjustment hanya untuk bahan baku (barang jadi dan jasa tidak punya stok roll)');
+  var now = Date.now(), day = localDay_(now, calendar_(settings_(db))), pre = 'ADJ-' + day.slice(2, 4) + day.slice(5, 7) + day.slice(8, 10) + '-', n = 0;
+  db.filter('stock_ledger', function (l) { return l.type === 'Adjustment' && String(l.ref || '').indexOf(pre) === 0; }).forEach(function (l) { n = Math.max(n, Number(String(l.ref).slice(pre.length)) || 0); });
+  var no = pre + (++n < 10 ? '0' + n : n), text = reason + ': ' + note, done = [];
+  function entry(lot, d) { db.insert('stock_ledger', { sku_code: code, lot_code: lot, type: 'Adjustment', qty: d, ref: no, note: text, by_user: u.code, at: now, request_key: key }); done.push({ lot: lot, qty: d }); }
+  function lotOf(c) {
+    var l = db.find('lots', function (x) { return x.lot_code === c; });
+    if (!l) throw err_(404, 'Roll / kemasan tidak ditemukan');
+    if (l.sku_code !== code) throw err_(400, c + ' bukan milik SKU ' + code);
+    if (l.status === 'habis' && qty < 0) throw err_(409, c + ' sudah habis');
+    return l;
+  }
+  if (qty < 0) {
+    var need = -qty, list;
+    if (lotCode) list = [lotOf(lotCode)];
+    else {
+      var onMachine = {};
+      db.filter('supply_loads', function (x) { return x.unloaded_at == null; }).forEach(function (x) { onMachine[x.lot_code] = true; });
+      db.filter('film_loads', function (x) { return x.unloaded_at == null; }).forEach(function (x) { onMachine[x.lot_code] = true; });
+      list = db.filter('lots', function (l) { return l.sku_code === code && l.status === 'tersedia' && (l.qty_left || 0) > 0; }).slice()
+        .sort(function (a, c) { return (onMachine[a.lot_code] ? 1 : 0) - (onMachine[c.lot_code] ? 1 : 0) || a.received_at - c.received_at || (a.lot_code < c.lot_code ? -1 : 1); });
+    }
+    var have = round3_(list.reduce(function (a, l) { return a + (l.qty_left || 0); }, 0));
+    if (have < need - 1e-9) throw err_(409, 'Stok ' + (lotCode ? lotCode : sku.name) + ' hanya ' + have + ' ' + sku.unit + ', tidak bisa dikurangi ' + need + ' ' + sku.unit);
+    list.forEach(function (l) {
+      if (need <= 1e-9) return;
+      var take = round3_(Math.min(need, l.qty_left || 0)), left = round3_((l.qty_left || 0) - take);
+      if (take <= 0) return;
+      entry(l.lot_code, -take);
+      db.update('lots', l, { qty_left: left, status: left > 0 ? l.status : (l.status === 'menunggu' ? 'menunggu' : 'habis') });
+      need = round3_(need - take);
+    });
+  } else if (lotCode) {
+    var pl = lotOf(lotCode), back = pl.status === 'habis';
+    if (back && !pl.bin) throw err_(409, lotCode + ' tidak punya bin. Tambahkan sebagai kemasan baru');
+    entry(pl.lot_code, qty);
+    db.update('lots', pl, { qty_left: round3_((pl.qty_left || 0) + qty), status: back ? 'tersedia' : pl.status });
+  } else {
+    var bin = str_(b, 'bin', 30).toUpperCase();
+    if (!db.find('bins', function (x) { return x.code === bin; })) throw err_(400, 'Bin belum terdaftar di Master Bin');
+    var lc = no + '-01';
+    db.insert('lots', { lot_code: lc, sku_code: code, batch: no, qty_initial: qty, qty_left: qty, bin: bin, status: 'tersedia', supplier: 'Adjustment', doc_no: reason, received_by: u.code, received_at: now, putaway_by: u.code, putaway_at: now, request_key: key });
+    entry(lc, qty);
+  }
+  recount_(db, code);
+  audit_(ctx, 'stock_adjustment', 'sku', code, { no: no, qty: qty, reason: reason, lots: done.map(function (x) { return x.lot; }) });
+  return { status: 201, data: { ok: true, no: no, lots: done } };
+}
+
 // ---------- Cycle Count bahan baku (sama dengan src/routes/cycle.ts dan src/lib/cycle.ts) ----------
 var CC_COUNTERS_ = ['gudang', 'op', 'spv', 'fat', 'manager'], CC_APPROVERS_ = ['fat', 'spv', 'manager'];
 var CC_TOLERANCE_PCT = 2;
@@ -2366,7 +2475,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 30, features: ['putawayMany', 'report', 'kpi'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 31, features: ['putawayMany', 'report', 'kpi', 'adjustment'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2397,6 +2506,7 @@ function state_(ctx) {
     });
     out.bins = db.all('bins').map(function (x) { return { code: x.code, note: x.note }; }).sort(function (a, b) { return a.code < b.code ? -1 : 1; });
     if (has('stok')) out.ledger = db.all('stock_ledger').slice(-200).reverse().map(function (l) { return { at: l.at, code: l.sku_code, lot: l.lot_code, type: l.type, qty: l.qty || 0, ref: l.ref, note: l.note, by: l.by_user }; });
+    if (has('stok', 'cycle')) out.adjustments = db.filter('stock_ledger', function (l) { return l.type === 'Adjustment'; }).slice(-100).reverse().map(function (l) { return { at: l.at, no: l.ref, code: l.sku_code, lot: l.lot_code, qty: l.qty || 0, note: l.note, by: l.by_user }; });
   }
   if (has('cycle')) out.cycle = cycleState_(db, u.role);
   if (has('bayar')) out.moka = mokaState_(db);
@@ -2659,6 +2769,7 @@ function route_(req, holder) {
     allow_(ctx, ['cs', 'fat', 'spv', 'manager'], 'bayar');
     return { status: 200, data: mokaSync_(db) };
   }
+  if (method === 'POST' && path === '/api/stock/adjustment') return adjustment_(ctx, b);
   if (method === 'POST' && (m = /^\/api\/stock\/(sku|bin|gr|fix|putaway|use|reclass|empty|adjust)$/.exec(path))) return inventory_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/cycle\/(baseline|start|count|post|cancel)$/.exec(path))) return cycle_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report|day)$/.exec(path))) return film_route_(ctx, m[1], b);
@@ -3261,6 +3372,7 @@ function setup() {
   db.all('skus').forEach(function (k) { if (!k.kind) db.update('skus', k, { kind: 'rm' }); });
   // Titik pengajuan awal tinta dan powder DTF (botol / pack). Nilai yang sudah diatur tidak ditimpa.
   db.all('skus').forEach(function (k) { if (k.reorder_pcs == null && REORDER_SEED_[k.code] != null) db.update('skus', k, { reorder_pcs: REORDER_SEED_[k.code] }); });
+  reorderV2_(db);
   SKU_FG_SEED.forEach(function (k) { if (!db.find('skus', function (x) { return x.code === k[0]; })) db.insert('skus', { code: k[0], name: k[1], svc: k[2], unit: k[3], stock: 0, min_stock: 0, use_per_m: null, machine: k[4], kind: k[5] }); });
   db.all('skus').forEach(function (k) { if (k.code === 'SDP-DTF-MKL-CM' && k.unit !== 'cm') db.update('skus', k, { unit: 'cm' }); }); // Moka dan SDPHUB sama-sama mencatat dalam cm (1 m = 100 cm)
   db.all('skus').forEach(function (k) { if (k.pack_qty == null && PACK_SEED_[k.code]) db.update('skus', k, { pack_qty: PACK_SEED_[k.code] }); });
@@ -3271,6 +3383,18 @@ function setup() {
   var props = PropertiesService.getScriptProperties();
   if (!props.getProperty('FOLDER_ID')) props.setProperty('FOLDER_ID', DriveApp.createFolder('SDP Print Hub - File').getId());
   console.log('Setup selesai.');
+}
+// Safety stock baru (12-12) dipasang sekali: menimpa titik pengajuan lama tinta, powder, PET film, dan bahan sublim. Kain sublim yang belum diatur: 100 m.
+// Setelah itu angka bisa diubah lagi di Master SKU dan tidak ditimpa setup() berikutnya.
+function reorderV2_(db) {
+  if (db.find('settings', function (x) { return x.key === 'reorder_v2'; })) return;
+  var fabrics = mainCodes_(db, 'cal');
+  db.all('skus').forEach(function (k) {
+    if (REORDER_SEED_[k.code] != null) db.update('skus', k, { reorder_pcs: REORDER_SEED_[k.code] });
+    else if (fabrics.indexOf(k.code) >= 0 && k.unit === 'meter' && !(k.reorder_pcs > 0)) db.update('skus', k, { reorder_pcs: FABRIC_REORDER_M_ });
+  });
+  db.insert('settings', { key: 'reorder_v2', value: '1' });
+  console.log('Safety stock baru dipasang: tinta putih DTF 5 botol, tinta lain 2 botol, powder 1, PET film 500 m, kertas sublim 200 m, kertas pelindung 100 m, kain 100 m.');
 }
 /** Isi Script Properties MASTER_KODE dan MASTER_PASSWORD, jalankan sekali. Password dihapus dari properti setelah dipakai. */
 function buatMaster() {

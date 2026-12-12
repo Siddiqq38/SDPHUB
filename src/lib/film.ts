@@ -20,7 +20,7 @@ export const FILM_GROUPS: Record<'yield' | 'internal' | 'reject' | 'selisih', st
   yield: ['Produksi'],
   internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', END_MARGIN, PRINT_MARGIN, 'Test print'],
   reject: ['Reject', 'Refund', 'Waste'],
-  selisih: ['Habis', 'Opname', 'Cycle Count'],
+  selisih: ['Habis', 'Opname', 'Cycle Count', 'Adjustment'],
 };
 export const groupOf = (type: string) => (Object.keys(FILM_GROUPS) as (keyof typeof FILM_GROUPS)[]).find((g) => FILM_GROUPS[g].includes(type)) ?? null;
 

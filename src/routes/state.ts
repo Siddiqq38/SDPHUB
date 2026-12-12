@@ -26,8 +26,8 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    features: ['putawayMany', 'report', 'kpi'],
-    api: 30, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    features: ['putawayMany', 'report', 'kpi', 'adjustment'],
+    api: 31, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -93,6 +93,7 @@ stateRoutes.get('/', async (c) => {
     ).all()).results;
     out.bins = (await db.prepare('SELECT code, note FROM bins ORDER BY code').all()).results;
     if (has('stok')) out.ledger = (await db.prepare('SELECT at, sku_code AS code, lot_code AS lot, type, qty, ref, note, by_user AS by FROM stock_ledger ORDER BY id DESC LIMIT 200').all()).results;
+    out.adjustments = (await db.prepare("SELECT at, ref AS no, sku_code AS code, lot_code AS lot, qty, note, by_user AS by FROM stock_ledger WHERE type = 'Adjustment' ORDER BY id DESC LIMIT 100").all()).results;
   }
   if (has('cycle')) out.cycle = await cycleState(db, u.role);
   if (has('bayar')) out.moka = await mokaState(db);
