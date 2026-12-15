@@ -131,6 +131,26 @@ assert.equal(r.added, 0);
 assert.deepEqual([...r.skippedMoka], ['DTF-261211-005 = SDP-261211-099']);
 console.log('  ok   order yang sudah ada dari nota Moka dilewati');
 
+// PET film: order DTF Pro yang selesai cetak memotong roll yang terpasang saat itu (termasuk order kemarin yang belum terpotong).
+const dbf = g.makeStore_();
+dbf.insert('lots', { lot_code: 'UJI-FLM-01', sku_code: 'SDP-DTF-FLM-60', batch: 'UJI-FLM', qty_initial: 3, qty_left: 3, bin: 'A1-01', status: 'tersedia', received_at: 1 });
+dbf.insert('film_loads', { lot_code: 'UJI-FLM-01', machine: 'dtf', loaded_by: 'X', loaded_at: tz('2026-12-11 08:00:00') });
+r = g.sinkronDtfPro();
+const led = () => g.makeStore_().all('stock_ledger').filter((l) => l.lot_code === 'UJI-FLM-01');
+assert.equal(r.film.orders, 1, 'hanya order yang selesai setelah roll terpasang');
+assert.equal(JSON.stringify(led().map((l) => [l.type, l.qty, l.ref, l.at])), JSON.stringify([['Produksi', -2, 'DTF-261211-002', tz('2026-12-11 09:30:00')]]));
+assert.equal(g.makeStore_().find('lots', (x) => x.lot_code === 'UJI-FLM-01').qty_left, 1);
+r = g.sinkronDtfPro();
+assert.equal(r.film.orders, 0, 'tidak dipotong dua kali');
+// Sisa roll kurang dari order: dipotong sampai roll habis, dicatat kurangnya.
+orders.push(['DTF-261211-006', '2026-12-11 11:00:00', 'Panjang Uji', '4', '', '', '2026-12-11 11:10:00', '2026-12-11 12:00:00', '', 'Selesai', '', '', '', 'DTF Maklon', '']);
+r = g.sinkronDtfPro();
+assert.equal(r.film.orders, 1); assert.deepEqual([...r.film.short], ['DTF-261211-006']);
+const lotF = g.makeStore_().find('lots', (x) => x.lot_code === 'UJI-FLM-01');
+assert.equal(lotF.qty_left, 0); assert.equal(lotF.status, 'habis');
+assert.match(led().pop().note, /roll habis \(kurang 3 m\)/);
+console.log('  ok   order DTF Pro selesai memotong PET film dari roll terpasang, sekali saja, sampai roll habis');
+
 // Laporan per sumber order memuat DTF Pro.
 const rep = g.report_({ orders: all(), payments: [], logs: [], ledger: [], filmSkus: [], meterSkus: [], ready: [], firstOrderAt: tz('2026-08-12 00:00:00') }, 'month', '2026-12-10', Date.now(), g.planConfig_(g.settings_(g.makeStore_())));
 const src = (rep.current || rep).sales.source.find((x) => x.key === 'DTF Pro');
