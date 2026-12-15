@@ -724,9 +724,9 @@ function totalParts_(lot, parts) {
   if (total > lot.qty_left + 1e-9) throw err_(409, 'Pemakaian ' + total + ' melebihi sisa ' + lot.lot_code + ' (' + lot.qty_left + ')');
   return total;
 }
-function consume_(ctx, lot, parts, ref, note, key) {
+function consume_(ctx, lot, parts, ref, note, key, at) {
   var db = ctx.db, left = round3_(lot.qty_left - totalParts_(lot, parts));
-  parts.forEach(function (p) { db.insert('stock_ledger', { sku_code: lot.sku_code, lot_code: lot.lot_code, type: p.label, qty: -p.qty, ref: ref, note: note, by_user: ctx.user.code, at: Date.now(), request_key: key || null }); });
+  parts.forEach(function (p) { db.insert('stock_ledger', { sku_code: lot.sku_code, lot_code: lot.lot_code, type: p.label, qty: -p.qty, ref: ref, note: note, by_user: ctx.user.code, at: at || Date.now(), request_key: key || null }); });
   db.update('lots', lot, { qty_left: left, status: left > 0 ? 'tersedia' : 'habis' });
   recount_(db, lot.sku_code);
   // PET film terpotong: tinta dan powder yang terpasang ikut berkurang sesuai baseline per meter.
@@ -3255,6 +3255,39 @@ function dtfproMokaTwin_(mokaOrders, o) {
   var n = mokaNorm_(o.customer_name);
   return mokaOrders.filter(function (m) { return mokaNorm_(m.customer_name) === n && Math.abs((m.meter || 0) - o.meter) <= 0.05 && Math.abs(m.created_at - o.created_at) <= 36 * 3600000; })[0] || null;
 }
+// Order DTF Pro yang selesai cetak memotong PET film seperti tombol Selesai cetak di SDPHUB: dari roll yang terpasang di
+// mesin DTF pada jam selesai order (riwayat loading), Produksi = area desain, Margin cetak = area print - area desain.
+// Hanya order yang belum pernah dipotong dan roll yang masih bersisa. Sisa roll kurang: dipotong sampai roll habis.
+// Berjalan di setiap sinkron DTF Pro, jadi order kemarin yang belum terpotong ikut dipotong (tanggal = jam selesai order).
+function dtfproFilm_(db) {
+  var r = { orders: 0, m: 0, short: [] };
+  var loads = db.filter('film_loads', function (x) { return x.machine === 'dtf'; });
+  if (!loads.length) return r;
+  var first = Math.min.apply(null, loads.map(function (x) { return x.loaded_at; }));
+  var cut = {};
+  db.filter('stock_ledger', function (l) { return l.type === 'Produksi' || l.type === 'Margin cetak'; }).forEach(function (l) { cut[l.ref] = true; });
+  var todo = db.filter('orders', function (o) { return o.source === 'DTF Pro' && o.service === 'dtf' && o.status !== 'ditolak' && o.finished_at && o.finished_at >= first && !cut[o.order_no]; });
+  if (!todo.length) return r;
+  todo.sort(function (a, b) { return a.finished_at - b.finished_at; });
+  var s = numeric_(settings_(db)), ctx = { db: db, user: { code: 'DTFPRO' } };
+  todo.forEach(function (o) {
+    var load = loads.filter(function (x) { return x.loaded_at <= o.finished_at && (x.unloaded_at == null || x.unloaded_at > o.finished_at); }).pop();
+    if (!load) return;
+    var lot = db.find('lots', function (x) { return x.lot_code === load.lot_code; });
+    if (!lot || lot.status !== 'tersedia' || !(lot.qty_left > 0)) return;
+    var parts = orderFilmParts_(o, 0, 0, s), need = round3_(parts.reduce(function (a, p) { return a + p.qty; }, 0)), room = lot.qty_left, note = 'Selesai cetak di DTF Pro';
+    if (!parts.length) return;
+    if (need > room + 1e-9) {
+      parts = parts.map(function (p) { var q = round3_(Math.min(p.qty, room)); room = round3_(room - q); return { label: p.label, qty: q }; }).filter(function (p) { return p.qty > 0; });
+      note += ', roll habis (kurang ' + round3_(need - lot.qty_left) + ' m)';
+      r.short.push(o.order_no);
+    }
+    var took = round3_(parts.reduce(function (a, p) { return a + p.qty; }, 0));
+    consume_(ctx, lot, parts, o.order_no, note, null, o.finished_at);
+    r.orders++; r.m = round3_(r.m + took);
+  });
+  return r;
+}
 function dtfproSync_(db, ss, opts) {
   opts = opts || {};
   var raw = settings_(db), s = numeric_(raw), cal = calendar_(raw);
@@ -3321,6 +3354,7 @@ function dtfproSync_(db, ss, opts) {
     });
     r.loss = db.insertMany('logs', rows).length;
   }
+  r.film = dtfproFilm_(db);
   return r;
 }
 function dtfproMaster_() { return PropertiesService.getScriptProperties().getProperty('DTFPRO_MASTER') !== '0'; }
@@ -3337,7 +3371,8 @@ function dtfproRun_(loss) {
     SpreadsheetApp.flush();
     props.setProperty('DTFPRO_SYNCED_AT', String(Date.now()));
     console.log('DTF Pro: ' + r.read + ' order dibaca, ' + r.added + ' baru, ' + r.updated + ' diperbarui, ' + r.skippedCutover + ' dilewati (toko sudah pindah ke Moka), ' +
-      r.skippedMoka.length + ' dilewati (sudah ada dari nota Moka)' + (r.skippedMoka.length ? ': ' + r.skippedMoka.join(', ') : '') + (loss ? ', ' + r.loss + ' Loss Sales baru.' : '.'));
+      r.skippedMoka.length + ' dilewati (sudah ada dari nota Moka)' + (r.skippedMoka.length ? ': ' + r.skippedMoka.join(', ') : '') + (loss ? ', ' + r.loss + ' Loss Sales baru' : '') +
+      ', PET film terpotong ' + r.film.orders + ' order (' + r.film.m + ' m)' + (r.film.short.length ? ', roll habis di order ' + r.film.short.join(', ') : '') + '.');
     return r;
   } finally { lock.releaseLock(); }
 }
