@@ -404,7 +404,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 31);
+  check('versi server dikirim', (await state(C.CS)).api === 32);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -845,6 +845,64 @@ async function main() {
     check('lama curing bisa diatur', (await call(master, 'PUT', '/api/admin/settings', { cureDtf: 15 })).status === 200 && (await state(C.SPV)).settings.cureDtf === 15);
     await call(master, 'PUT', '/api/admin/settings', { cureDtf: null });
     await film(C.SPV, 'unload', { finish: true });
+  }
+
+  console.log('# Maintenance mesin: mesin berhenti, jadwal bergeser, PET film test dan reject, masuk Report');
+  {
+    const mt = (cl, path, b) => call(cl, 'POST', '/api/maintenance/' + path, b);
+    await call(C.GDG, 'POST', '/api/stock/gr', { request_key: key(), sku: 'SDP-DTF-FLM-60', batch: 'PETMT', rolls: 1, qty: 100, supplier: 'PT Film' });
+    await call(C.GDG, 'POST', '/api/stock/putaway', { lot: 'PETMT-01', bin: 'A1.2' });
+    check('roll PETMT dipasang', (await call(C.SPV, 'POST', '/api/film/load', { lot: 'PETMT-01' })).status === 201);
+    const lastQc = (await state(C.SPV)).qcReports.filter((x) => x.machine === 'dtf').at(-1);
+    if (lastQc.status !== 'siap') await call(C.SPV, 'POST', `/api/qc/morning/${lastQc.id}/decide`, { decision: 'siap' });
+    let r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 1 }));
+    const M = r.data.id, noM = r.data.order_no;
+    await pay(C.FAT, M, r.data.total);
+    let st = await state(master);
+    const before = st.capacity.slots.find((x) => x.id === M);
+    check('CS tidak memulai maintenance', (await mt(C.CS, 'start', { machine: 'dtf', cause: 'Hasil print bergaris', est_min: 60 })).status === 403);
+    check('penyebab tidak dikenal ditolak', (await mt(C.SPV, 'start', { machine: 'dtf', cause: 'rusak', est_min: 60 })).status === 400);
+    check('perkiraan menit tidak valid ditolak', (await mt(C.SPV, 'start', { machine: 'dtf', cause: 'Head cleaning', est_min: 2 })).status === 400);
+    check('penyebab Lainnya wajib keterangan', (await mt(C.SPV, 'start', { machine: 'dtf', cause: 'Lainnya', est_min: 30 })).status === 400);
+    r = await mt(C.SPV, 'start', { machine: 'dtf', cause: 'Hasil print bergaris', est_min: 120, note: 'garis di tengah desain' });
+    const mtId = (await state(master)).maintenance.at(-1).id, mtNo = r.data.no;
+    check('operator memulai maintenance bernomor MT', r.status === 201 && /^MT-\d{6}-01$/.test(mtNo) && r.data.expect > Date.now(), r);
+    check('maintenance kedua di mesin yang sama ditolak', (await mt(C.SPV, 'start', { machine: 'dtf', cause: 'Head cleaning', est_min: 30 })).status === 409);
+    st = await state(master);
+    const after = st.capacity.slots.find((x) => x.id === M);
+    check('jadwal order bergeser sampai perkiraan maintenance selesai', before && after && after.start >= r.data.expect && after.start > before.start, [before, after, r.data.expect]);
+    check('state memuat maintenance yang berjalan', st.maintenance.some((x) => x.no === mtNo && x.end === null && x.expect === r.data.expect && x.cause === 'Hasil print bergaris'));
+    check('Capacity Board menampilkan segmen maintenance', st.capacity.board.some((d) => d.machine === 'dtf' && d.segs.some((s) => s.kind === 'down')));
+    check('mulai cetak saat maintenance ditolak', (await postRaw(C.SPV, M, 'start')).status === 409);
+    r = await mt(C.SPV, 'extend', { id: mtId, est_min: 180 });
+    check('perkiraan maintenance diperpanjang', r.status === 200 && r.data.expect > (await state(master)).maintenance.find((x) => x.no === mtNo).start, r);
+    check('selesai tanpa tindakan ditolak', (await mt(C.SPV, 'end', { id: mtId })).status === 400);
+    check('order reject yang bukan DTF ditolak', (await mt(C.SPV, 'end', { id: mtId, action: 'x', reject_cm: 10, order_no: 'TIDAK-ADA' })).status === 400);
+    const left0 = (await state(C.SPV)).film.loaded.left;
+    r = await mt(C.SPV, 'end', { id: mtId, action: 'Head cleaning 2x, nozzle lengkap', film_cm: 20, reject_cm: 30, order_no: noM });
+    check('maintenance selesai: film test dan reject dipotong dari roll terpasang', r.status === 200 && r.data.lot === 'PETMT-01' && r.data.left === Math.round((left0 - 0.5) * 1000) / 1000, r);
+    st = await state(master);
+    check('PET film test masuk Test maintenance (internal usage)', st.ledger.some((l) => l.lot === 'PETMT-01' && l.type === 'Test maintenance' && l.qty === -0.2 && l.ref === mtNo));
+    check('cetakan gagal masuk Reject untuk order yang terkena', st.ledger.some((l) => l.lot === 'PETMT-01' && l.type === 'Reject' && l.qty === -0.3 && l.ref === noM));
+    check('log reject menyebut maintenance dan penyebab', st.loss.some((x) => x.id === noM && x.type === 'Reject' && /0\.3 m .*maintenance MT-.*Hasil print bergaris/.test(x.reason)));
+    check('maintenance selesai dua kali ditolak', (await mt(C.SPV, 'end', { id: mtId, action: 'x' })).status === 409);
+    check('mesin tidak lagi maintenance', !st.maintenance.some((x) => x.machine === 'dtf' && x.end === null));
+    check('mulai cetak setelah maintenance selesai', (await postRaw(C.SPV, M, 'start')).status === 200);
+    await postRaw(C.SPV, M, 'finish', {});
+    await postRaw(C.SPV, M, 'cure');
+    r = await mt(C.SPV, 'start', { machine: 'subp', cause: 'Film / kertas macet', est_min: 15 });
+    const subId = (await state(master)).maintenance.at(-1).id;
+    check('maintenance kedua hari ini bernomor 02', r.status === 201 && r.data.no.endsWith('-02'), r);
+    check('potongan PET film untuk mesin sublim ditolak', (await mt(C.SPV, 'end', { id: subId, action: 'kertas dirapikan', film_cm: 10 })).status === 400);
+    check('maintenance sublim selesai tanpa potongan film', (await mt(C.SPV, 'end', { id: subId, action: 'kertas dirapikan' })).status === 200);
+    const today = (await state(master)).today;
+    r = await call(master, 'POST', '/api/report', { from: today, to: today });
+    const row = r.data.maintenance?.find((x) => x.no === mtNo);
+    check('Report memuat maintenance: mesin, penyebab, tindakan, film, lama', row && row.machine === 'dtf' && row.cause === 'Hasil print bergaris' && row.action.startsWith('Head cleaning') && row.filmCm === 20 && row.rejectCm === 30 && row.minutes >= 0 && row.lost >= 0 && r.data.maintenance.length === 2, r.data.maintenance);
+    r = await call(C.SPV, 'POST', '/api/film/report', {});
+    const bt = r.data.batches.find((x) => x.batch === 'PETMT');
+    check('laporan PET film: Test maintenance masuk internal usage', bt && bt.types['Test maintenance'] === 0.2 && bt.internal >= 0.2 && bt.reject >= 0.3, bt);
+    await call(C.SPV, 'POST', '/api/film/unload', { finish: true });
   }
 
   console.log('# Tinta dan powder DTF: nomor botol, pasang di mesin, titik pengajuan');

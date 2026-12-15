@@ -18,7 +18,7 @@ export const PRINT_MARGIN = 'Margin cetak';
 /** Jenis kartu stok per kelompok laporan. Produksi = yield (area desain). */
 export const FILM_GROUPS: Record<'yield' | 'internal' | 'reject' | 'selisih', string[]> = {
   yield: ['Produksi'],
-  internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', END_MARGIN, PRINT_MARGIN, 'Test print'],
+  internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', END_MARGIN, PRINT_MARGIN, 'Test print', 'Test maintenance'],
   reject: ['Reject', 'Refund', 'Waste'],
   selisih: ['Habis', 'Opname', 'Cycle Count', 'Adjustment'],
 };

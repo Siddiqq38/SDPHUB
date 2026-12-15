@@ -4,6 +4,7 @@
 import { Hono } from 'hono';
 import { allow, authn, bad, calendarOf, loadSettings, readJson, reqStr, type AppEnv } from '../core.ts';
 import { localDay } from '../lib/calendar.ts';
+import { maintReport } from './maintenance.ts';
 
 export const REPORT_MAX_DAYS = 92;
 export const reportRoutes = new Hono<AppEnv>();
@@ -43,6 +44,8 @@ reportRoutes.post('/', async (c) => {
   const adjust = await all<any>(
     `SELECT l.sku_code, s.name, s.unit, s.machine, l.type, l.lot_code, l.qty, l.ref, l.note, l.by_user, l.at FROM stock_ledger l JOIN skus s ON s.code = l.sku_code
      WHERE l.at >= ? AND l.at < ? AND l.type IN ('Cycle Count', 'Opname', 'Adjustment') AND l.qty <> 0 ORDER BY l.at, l.id`, from, to);
+  // Maintenance mesin: downtime per mesin dan penyebab.
+  const maint = await all<any>('SELECT * FROM maintenance WHERE started_at < ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY started_at, id', to, from);
   const dayOf = (t: number) => localDay(t, cal);
   c.header('Cache-Control', 'private, no-store');
   return c.json({
@@ -57,5 +60,6 @@ reportRoutes.post('/', async (c) => {
     loss: logs.filter((l) => l.type === 'Loss Sales' && l.counted).map((l) => ({ day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value ?? 0 })),
     usage: usage.map((u) => ({ day: dayOf(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1000) / 1000 })),
     adjust: adjust.map((l) => ({ day: dayOf(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: l.name, unit: l.unit, machine: l.machine, type: l.type, lot: l.lot_code, qty: Math.round(l.qty * 1000) / 1000, note: l.note, by: l.by_user })),
+    maintenance: maintReport(maint, from, to, Date.now(), cal),
   });
 });

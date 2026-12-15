@@ -5666,16 +5666,16 @@ var require_serializer = __commonJS({
         }
         const metaLength = this.USER_BROADCAST_PUSH_META_LENGTH + joinRef.length + ref.length + topic.length + userEvent.length + metadata.length;
         const header = new ArrayBuffer(this.HEADER_LENGTH + metaLength);
-        const view = new DataView(header);
+        const view2 = new DataView(header);
         const bytes = new Uint8Array(header);
         let offset = 0;
-        view.setUint8(offset++, this.KINDS.userBroadcastPush);
-        view.setUint8(offset++, joinRef.length);
-        view.setUint8(offset++, ref.length);
-        view.setUint8(offset++, topic.length);
-        view.setUint8(offset++, userEvent.length);
-        view.setUint8(offset++, metadata.length);
-        view.setUint8(offset++, encodingType);
+        view2.setUint8(offset++, this.KINDS.userBroadcastPush);
+        view2.setUint8(offset++, joinRef.length);
+        view2.setUint8(offset++, ref.length);
+        view2.setUint8(offset++, topic.length);
+        view2.setUint8(offset++, userEvent.length);
+        view2.setUint8(offset++, metadata.length);
+        view2.setUint8(offset++, encodingType);
         bytes.set(joinRef, offset);
         offset += joinRef.length;
         bytes.set(ref, offset);
@@ -5704,19 +5704,19 @@ var require_serializer = __commonJS({
         return callback({});
       }
       _binaryDecode(buffer) {
-        const view = new DataView(buffer);
-        const kind = view.getUint8(0);
+        const view2 = new DataView(buffer);
+        const kind = view2.getUint8(0);
         const decoder = new TextDecoder();
         switch (kind) {
           case this.KINDS.userBroadcast:
-            return this._decodeUserBroadcast(buffer, view, decoder);
+            return this._decodeUserBroadcast(buffer, view2, decoder);
         }
       }
-      _decodeUserBroadcast(buffer, view, decoder) {
-        const topicSize = view.getUint8(1);
-        const userEventSize = view.getUint8(2);
-        const metadataSize = view.getUint8(3);
-        const payloadEncoding = view.getUint8(4);
+      _decodeUserBroadcast(buffer, view2, decoder) {
+        const topicSize = view2.getUint8(1);
+        const userEventSize = view2.getUint8(2);
+        const metadataSize = view2.getUint8(3);
+        const payloadEncoding = view2.getUint8(4);
         let offset = this.HEADER_LENGTH + 4;
         const topic = decoder.decode(buffer.slice(offset, offset + topicSize));
         offset = offset + topicSize;
@@ -7019,13 +7019,13 @@ var require_phoenix_cjs = __commonJS({
         let metaLength = this.META_LENGTH + joinRefBytes.byteLength + refBytes.byteLength + topicBytes.byteLength + eventBytes.byteLength;
         let header = new ArrayBuffer(this.HEADER_LENGTH + metaLength);
         let headerBytes = new Uint8Array(header);
-        let view = new DataView(header);
+        let view2 = new DataView(header);
         let offset = 0;
-        view.setUint8(offset++, this.KINDS.push);
-        view.setUint8(offset++, joinRefBytes.byteLength);
-        view.setUint8(offset++, refBytes.byteLength);
-        view.setUint8(offset++, topicBytes.byteLength);
-        view.setUint8(offset++, eventBytes.byteLength);
+        view2.setUint8(offset++, this.KINDS.push);
+        view2.setUint8(offset++, joinRefBytes.byteLength);
+        view2.setUint8(offset++, refBytes.byteLength);
+        view2.setUint8(offset++, topicBytes.byteLength);
+        view2.setUint8(offset++, eventBytes.byteLength);
         headerBytes.set(joinRefBytes, offset);
         offset += joinRefBytes.byteLength;
         headerBytes.set(refBytes, offset);
@@ -7048,23 +7048,23 @@ var require_phoenix_cjs = __commonJS({
       * @private
       */
       binaryDecode(buffer) {
-        let view = new DataView(buffer);
-        let kind = view.getUint8(0);
+        let view2 = new DataView(buffer);
+        let kind = view2.getUint8(0);
         let decoder = new TextDecoder();
         switch (kind) {
           case this.KINDS.push:
-            return this.decodePush(buffer, view, decoder);
+            return this.decodePush(buffer, view2, decoder);
           case this.KINDS.reply:
-            return this.decodeReply(buffer, view, decoder);
+            return this.decodeReply(buffer, view2, decoder);
           case this.KINDS.broadcast:
-            return this.decodeBroadcast(buffer, view, decoder);
+            return this.decodeBroadcast(buffer, view2, decoder);
         }
       },
       /** @private */
-      decodePush(buffer, view, decoder) {
-        let joinRefSize = view.getUint8(1);
-        let topicSize = view.getUint8(2);
-        let eventSize = view.getUint8(3);
+      decodePush(buffer, view2, decoder) {
+        let joinRefSize = view2.getUint8(1);
+        let topicSize = view2.getUint8(2);
+        let eventSize = view2.getUint8(3);
         let offset = this.HEADER_LENGTH + this.META_LENGTH - 1;
         let joinRef = decoder.decode(buffer.slice(offset, offset + joinRefSize));
         offset = offset + joinRefSize;
@@ -7076,11 +7076,11 @@ var require_phoenix_cjs = __commonJS({
         return { join_ref: joinRef, ref: null, topic, event, payload: data };
       },
       /** @private */
-      decodeReply(buffer, view, decoder) {
-        let joinRefSize = view.getUint8(1);
-        let refSize = view.getUint8(2);
-        let topicSize = view.getUint8(3);
-        let eventSize = view.getUint8(4);
+      decodeReply(buffer, view2, decoder) {
+        let joinRefSize = view2.getUint8(1);
+        let refSize = view2.getUint8(2);
+        let topicSize = view2.getUint8(3);
+        let eventSize = view2.getUint8(4);
         let offset = this.HEADER_LENGTH + this.META_LENGTH;
         let joinRef = decoder.decode(buffer.slice(offset, offset + joinRefSize));
         offset = offset + joinRefSize;
@@ -7095,9 +7095,9 @@ var require_phoenix_cjs = __commonJS({
         return { join_ref: joinRef, ref, topic, event: CHANNEL_EVENTS.reply, payload };
       },
       /** @private */
-      decodeBroadcast(buffer, view, decoder) {
-        let topicSize = view.getUint8(1);
-        let eventSize = view.getUint8(2);
+      decodeBroadcast(buffer, view2, decoder) {
+        let topicSize = view2.getUint8(1);
+        let eventSize = view2.getUint8(2);
         let offset = this.HEADER_LENGTH + 2;
         let topic = decoder.decode(buffer.slice(offset, offset + topicSize));
         offset = offset + topicSize;
@@ -33057,6 +33057,24 @@ var MACHINE_LIST = ["dtf", "subp", "cal"];
 var DAY2 = 864e5;
 var CONFIRMED2 = ["antrian", "produksi", "curing"];
 var PENDING2 = ["cek", "revisi", "bayar"];
+var OVERDUE_MIN = 15;
+function expectedEnd(r, now2, cal) {
+  const est = addWorkSeconds(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal);
+  return Math.max(est, addWorkSeconds(now2, OVERDUE_MIN * 60, cal));
+}
+function downWindows(rows, now2, cal) {
+  const out = {};
+  for (const r of rows) {
+    if (!MACHINE_LIST.includes(r.machine)) continue;
+    if (r.ended_at != null && r.ended_at < now2 - 3 * DAY2) continue;
+    const open = r.ended_at == null;
+    (out[r.machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now2, cal) : r.ended_at, open });
+  }
+  return out;
+}
+var openEnd = (cfg, m) => Math.max(0, ...(cfg.down?.[m] ?? []).filter((w) => w.open).map((w) => w.end));
+var pausedSince = (cfg, m, from) => (cfg.down?.[m] ?? []).reduce((a, w) => a + (w.end > from ? effectiveSeconds(Math.max(w.start, from), w.end, cfg.cal) : 0), 0);
+var downIn = (cfg, m, from, to) => (cfg.down?.[m] ?? []).filter((w) => w.open).reduce((a, w) => a + effectiveSeconds(Math.max(w.start, from), Math.min(w.end, to), cfg.cal), 0);
 var chainOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
 var slotKey = (j) => j.slot_at ?? j.created_at;
 var curingAfterPrint = (j) => j.status === "curing" && !!j.finished_at;
@@ -33067,7 +33085,7 @@ function queueOrder(jobs) {
 function plan(jobs, now2, cfg) {
   const confirmed = queueOrder(jobs);
   const pending = [];
-  const cursor = { dtf: now2, subp: now2, cal: now2 };
+  const cursor = { dtf: Math.max(now2, openEnd(cfg, "dtf")), subp: Math.max(now2, openEnd(cfg, "subp")), cal: Math.max(now2, openEnd(cfg, "cal")) };
   const slots = [];
   const last = /* @__PURE__ */ new Map();
   for (const j of [...confirmed, ...pending]) {
@@ -33078,7 +33096,7 @@ function plan(jobs, now2, cfg) {
       if (!norm3) continue;
       const running = isRunning(j) && m === j.stage;
       const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now2, addWorkSeconds(start, meter * norm3, cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
+      const end = running ? Math.max(now2, openEnd(cfg, m), addWorkSeconds(start, meter * norm3 + pausedSince(cfg, m, start), cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -33123,8 +33141,9 @@ function days(jobs, now2, cfg, count = 7) {
       const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY2), cfg.cal), 0) / perMeter;
       const isToday = start <= now2;
       const done = isToday ? jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0) : 0;
-      let free = capacity - booked - done;
-      if (isToday) free = Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked);
+      const down = downIn(cfg, m, Math.max(start, now2), start + DAY2) / perMeter;
+      let free = capacity - booked - done - down;
+      if (isToday) free = Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - down);
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   }
@@ -33203,6 +33222,11 @@ function board(jobs, now2, cfg, count = 7) {
         doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
         if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
       }
+      const from0 = Math.max(start, now2), downM = downIn(cfg, m, from0, start + DAY2) / perMeter;
+      if (downM >= 0.05) {
+        const w = (cfg.down?.[m] ?? []).find((x) => x.open);
+        segs.push({ kind: "down", meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY2) });
+      }
       for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
         const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY2), cfg.cal) / perMeter;
         if (meter < 0.05) continue;
@@ -33213,10 +33237,10 @@ function board(jobs, now2, cfg, count = 7) {
         booked += meter;
         lastEnd = Math.max(lastEnd, to);
       }
-      let free = capacity - doneM - booked;
+      let free = capacity - doneM - booked - downM;
       let lost = 0;
       if (isToday) {
-        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked));
+        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - downM));
         lost = free - fr;
         free = fr;
       }
@@ -33227,130 +33251,6 @@ function board(jobs, now2, cfg, count = 7) {
   }
   return out;
 }
-
-// src/routes/capacity.ts
-function planConfig(raw2) {
-  const s = numericSettings(raw2);
-  return {
-    cal: calendarOf(raw2),
-    norms: { dtf: s.normDtf ?? null, subp: s.normSubPrint ?? null, cal: s.normPress ?? null },
-    pct: s.capPct,
-    holdMin: s.holdMin,
-    finDtf: s.finDtf,
-    cureDtf: s.cureDtf ?? 0,
-    finSub: s.finSub
-  };
-}
-async function activeJobs(db) {
-  const rows = await db.prepare(
-    `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
-       o.deadline, o.customer_name, o.slot_at,
-       (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
-     FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
-  ).bind(now() - 864e5).all();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
-}
-async function evaluate(db, raw2, service, meter, deadline) {
-  const cfg = planConfig(raw2);
-  const t = now();
-  const ready = readyFor(await activeJobs(db), t, cfg, service, meter);
-  const target = deadline ? deadlineTime(deadline, cfg.cal) : slaDue(t, cfg.cal);
-  const fits = ready === null || ready <= target;
-  return {
-    ready,
-    target,
-    fits,
-    byDeadline: !!deadline,
-    suggest: ready === null ? null : suggestDeadline(ready, cfg.cal),
-    message: fits ? "" : `Kapasitas tidak cukup untuk ${deadline ? "deadline" : "SLA standar"} ${showTime(target, cfg.cal)}. Paling cepat selesai ${showTime(ready, cfg.cal)}.`
-  };
-}
-async function quote(db, b) {
-  const service = oneOf(b, "service", ["dtfr", "dtfm", "sub"]);
-  const deadline = optStr(b, "deadline", 16);
-  if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
-  const raw2 = await loadSettings(db);
-  const items = rule(() => buildItems({ service, qty: b.qty, meter: b.meter, width: b.width }, numericSettings(raw2)));
-  const meter = meterOf(items);
-  const files = rule(() => filesOf(service, items, b.files));
-  const auto = filmMeter(service === "sub" ? "sub" : "dtf", meter, files, numericSettings(raw2));
-  const film2 = rule(() => printMeter(service === "sub" ? "sub" : "dtf", meter, auto, b.print_m));
-  return { raw: raw2, meter, files, film: film2, auto, total: totalOf(items), deadline, result: await evaluate(db, raw2, service === "sub" ? "sub" : "dtf", film2, deadline), service };
-}
-var capacityRoutes = new Hono3();
-capacityRoutes.use("*", authn);
-capacityRoutes.post("/check", async (c) => {
-  await allow(c, ["cs", "store"], "input");
-  const body = await readJson(c);
-  const q = await quote(c.env.DB, body);
-  const plan2 = await materialPlan(c.env.DB);
-  const stages = q.service === "sub" ? ["subp", "cal"] : ["dtf"];
-  const fabric = typeof body.fabric_sku === "string" ? body.fabric_sku : null;
-  const materials = stages.map((stage) => {
-    const codes = candidates(plan2.skus, stage, fabric);
-    return { stage, need: q.film, free: freeOf(codes, plan2.lots, plan2.booked) };
-  });
-  return c.json({ meter: q.meter, files: q.files, film: q.film, filmAuto: q.auto, total: q.total, ...q.result, materials });
-});
-capacityRoutes.post("/loss", async (c) => {
-  await allow(c, ["cs", "store"], "input");
-  const b = await readJson(c);
-  const name = reqStr(b, "name", 150);
-  const u = c.get("user");
-  await c.env.DB.tx(async (db) => {
-    const q = await quote(db, b);
-    if (q.result.fits) throw bad("Kapasitas masih tersedia; loss sales kapasitas hanya dicatat bila penuh");
-    const cal = calendarOf(q.raw);
-    const reason = `Kapasitas penuh: ${name}, ${q.meter} m, target ${showTime(q.result.target, cal)}, tersedia ${showTime(q.result.ready, cal)}`;
-    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES ('-', 'Loss Sales', ?, ?, 1, ?, ?)").bind(reason, q.total, u.code, now()).run();
-    await audit(db, u.id, "capacity_loss", "log", void 0, { meter: q.meter, total: q.total });
-  });
-  return c.json({ ok: true }, 201);
-});
-capacityRoutes.post("/overtime", async (c) => {
-  await allow(c, ["spv"], "produksi");
-  const b = await readJson(c);
-  const day = reqStr(b, "day", 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
-  const u = c.get("user");
-  await c.env.DB.tx(async (db) => {
-    const raw2 = await loadSettings(db);
-    const today2 = localDay(now(), calendarOf(raw2));
-    let list = overtimeOf(raw2).filter((o) => o.day >= today2);
-    if (b.remove === true) list = list.filter((o) => o.day !== day);
-    else {
-      const start = reqStr(b, "start", 5), end = reqStr(b, "end", 5), reason = reqStr(b, "reason", 200);
-      const time = /^([01]\d|2[0-3]):[0-5]\d$/;
-      if (!time.test(start) || !time.test(end) || start >= end) throw bad("Jam lembur tidak valid");
-      if (day < today2) throw bad("Tanggal lembur sudah lewat");
-      list.push({ day, start, end, reason, by: u.code });
-      if (list.length > 60) throw bad("Terlalu banyak jadwal lembur");
-    }
-    await db.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind("overtime", JSON.stringify(list)).run();
-    await audit(db, u.id, b.remove === true ? "overtime_removed" : "overtime_added", "settings", day, b);
-  });
-  return c.json({ ok: true });
-});
-capacityRoutes.post("/shift", async (c) => {
-  await allow(c, ["cs", "spv"], "papan");
-  const b = await readJson(c);
-  const id = Number(b.order_id), before = Number(b.before_id);
-  if (!Number.isInteger(id) || !Number.isInteger(before)) throw bad("Usulan tidak valid");
-  const u = c.get("user");
-  await c.env.DB.tx(async (db) => {
-    const raw2 = await loadSettings(db), cfg = planConfig(raw2);
-    const jobs = await activeJobs(db);
-    const hit = suggestShifts(jobs, now(), cfg, 50).find((s) => s.id === id && s.before === before);
-    if (!hit) throw conflict("Usulan sudah tidak berlaku. Muat ulang papan kapasitas.");
-    const K = jobs.find((j) => j.id === before);
-    await db.prepare("UPDATE orders SET slot_at = ? WHERE id = ?").bind((K.slot_at ?? K.created_at) - 1, id).run();
-    const cal = cfg.cal;
-    const reason = `${hit.order_no} (${hit.meter} m, batas ${showTime(hit.due, cal)}) dimajukan di depan ${hit.moved.map((m) => `${m.order_no} (${m.meter} m, batas ${showTime(m.due, cal)})`).join(", ")}. Selesai ${showTime(hit.finish_now, cal)} menjadi ${showTime(hit.finish_after, cal)}`;
-    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Geser Slot', ?, NULL, 0, ?, ?)").bind(hit.order_no, reason, u.code, now()).run();
-    await audit(db, u.id, "slot_shifted", "order", id, { before });
-  });
-  return c.json({ ok: true });
-});
 
 // src/lib/film.ts
 var FILM_ACTIVITY = {
@@ -33364,7 +33264,7 @@ var END_MARGIN = "Margin akhir roll";
 var PRINT_MARGIN = "Margin cetak";
 var FILM_GROUPS = {
   yield: ["Produksi"],
-  internal: ["Cek nozzle", "Test print QC", "Test PET film baru", END_MARGIN, PRINT_MARGIN, "Test print"],
+  internal: ["Cek nozzle", "Test print QC", "Test PET film baru", END_MARGIN, PRINT_MARGIN, "Test print", "Test maintenance"],
   reject: ["Reject", "Refund", "Waste"],
   selisih: ["Habis", "Opname", "Cycle Count", "Adjustment"]
 };
@@ -33646,6 +33546,274 @@ filmRoutes.post("/report", async (c) => {
   const loaded = (await db.prepare("SELECT lot_code FROM film_loads WHERE unloaded_at IS NULL").all()).results.map((x) => x.lot_code);
   c.header("Cache-Control", "private, no-store");
   return c.json({ ...filmReport(lots, ledger.map((e) => ({ ...e, qty: Number(e.qty) })), loaded), groups: FILM_GROUPS });
+});
+
+// src/routes/maintenance.ts
+var MT_CAUSES = ["Nozzle tersumbat / cek nozzle", "Hasil print bergaris", "Ganti / isi tinta", "Head cleaning", "Film / kertas macet", "Heater / curing bermasalah", "Kalibrasi / setting mesin", "Listrik / komputer / RIP", "Servis rutin", "Lainnya"];
+var MT_FILM = "Test maintenance";
+var MAX_EST_MIN = 3 * 24 * 60;
+var estOf = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 5 || n > MAX_EST_MIN) throw bad("Perkiraan lama perbaikan diisi menit, 5 sampai 4320");
+  return n;
+};
+async function maintState(db, cal) {
+  const rows = (await db.prepare("SELECT * FROM maintenance WHERE ended_at IS NULL OR id IN (SELECT id FROM maintenance ORDER BY id DESC LIMIT 30) ORDER BY id").all()).results;
+  const t = now();
+  return rows.map((r) => view(r, t, cal));
+}
+var view = (r, t, cal) => ({
+  id: Number(r.id),
+  no: r.mt_no,
+  machine: r.machine,
+  cause: r.cause,
+  note: r.note ?? "",
+  estMin: Number(r.est_min),
+  by: r.started_by,
+  start: Number(r.started_at),
+  end: r.ended_at == null ? null : Number(r.ended_at),
+  expect: r.ended_at == null ? expectedEnd(r, t, cal) : null,
+  endBy: r.ended_by ?? null,
+  action: r.action ?? "",
+  filmCm: r.film_cm == null ? null : Number(r.film_cm),
+  rejectCm: r.reject_cm == null ? null : Number(r.reject_cm),
+  order: r.order_no ?? null
+});
+async function maintDown(db, t, cal) {
+  const rows = (await db.prepare("SELECT machine, started_at, ended_at, est_min FROM maintenance WHERE ended_at IS NULL OR ended_at >= ?").bind(t - 3 * 864e5).all()).results;
+  return downWindows(rows.map((r) => ({ machine: r.machine, started_at: Number(r.started_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), est_min: Number(r.est_min) })), t, cal);
+}
+async function openMaint(db, machine) {
+  return db.prepare("SELECT * FROM maintenance WHERE machine = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1").bind(machine).first();
+}
+var maintenanceRoutes = new Hono3();
+maintenanceRoutes.use("*", authn);
+maintenanceRoutes.post("/start", async (c) => {
+  await allow(c, ["op", "spv"], "produksi");
+  const b = await readJson(c);
+  const machine = oneOf(b, "machine", MACHINE_LIST);
+  const cause = oneOf(b, "cause", MT_CAUSES);
+  const note = optStr(b, "note", 300);
+  if (cause === "Lainnya" && !note) throw bad("Isi keterangan untuk penyebab Lainnya");
+  const est = estOf(b.est_min);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    await db.prepare("SELECT pg_advisory_xact_lock(7313)").run();
+    const open = await openMaint(db, machine);
+    if (open) throw conflict(`Mesin ini sudah dalam maintenance (${open.mt_no}). Selesaikan dulu.`);
+    const t = now(), cal = calendarOf(await loadSettings(db)), day = localDay(t, cal);
+    const pre = `MT-${day.slice(2, 4)}${day.slice(5, 7)}${day.slice(8, 10)}-`;
+    const seen = (await db.prepare("SELECT mt_no FROM maintenance WHERE mt_no LIKE ?").bind(pre + "%").all()).results;
+    const no = pre + String(seen.reduce((a, x) => Math.max(a, Number(String(x.mt_no).slice(pre.length)) || 0), 0) + 1).padStart(2, "0");
+    const row = await db.prepare("INSERT INTO maintenance (mt_no, machine, cause, note, est_min, started_by, started_at) VALUES (?,?,?,?,?,?,?) RETURNING *").bind(no, machine, cause, note, est, u.code, t).first();
+    await audit(db, u.id, "maintenance_start", "maintenance", no, { machine, cause, est });
+    return { ok: true, no, expect: expectedEnd(row, t, cal) };
+  });
+  return c.json(out, 201);
+});
+maintenanceRoutes.post("/extend", async (c) => {
+  await allow(c, ["op", "spv"], "produksi");
+  const b = await readJson(c);
+  const id = Number(b.id), est = estOf(b.est_min);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    const r = await db.prepare("SELECT * FROM maintenance WHERE id = ? FOR UPDATE").bind(id).first();
+    if (!r) throw notFound("Maintenance tidak ditemukan");
+    if (r.ended_at != null) throw conflict("Maintenance ini sudah selesai");
+    await db.prepare("UPDATE maintenance SET est_min = ? WHERE id = ?").bind(est, id).run();
+    await audit(db, u.id, "maintenance_extend", "maintenance", r.mt_no, { est });
+    const cal = calendarOf(await loadSettings(db));
+    return { ok: true, no: r.mt_no, expect: expectedEnd({ ...r, est_min: est }, now(), cal) };
+  });
+  return c.json(out);
+});
+maintenanceRoutes.post("/end", async (c) => {
+  await allow(c, ["op", "spv"], "produksi");
+  const b = await readJson(c);
+  const id = Number(b.id);
+  const action = reqStr(b, "action", 300);
+  const filmCm2 = b.film_cm == null || b.film_cm === 0 ? 0 : cmOf(b.film_cm, "PET film cek / test print");
+  const rejectCm = b.reject_cm == null || b.reject_cm === 0 ? 0 : cmOf(b.reject_cm, "Cetakan gagal");
+  const orderNo = optStr(b, "order_no", 40);
+  const u = c.get("user");
+  const out = await c.env.DB.tx(async (db) => {
+    const r = await db.prepare("SELECT * FROM maintenance WHERE id = ? FOR UPDATE").bind(id).first();
+    if (!r) throw notFound("Maintenance tidak ditemukan");
+    if (r.ended_at != null) throw conflict("Maintenance ini sudah selesai");
+    if ((filmCm2 || rejectCm) && r.machine !== "dtf") throw bad("Potongan PET film hanya untuk mesin DTF");
+    let customer = "Internal";
+    if (orderNo) {
+      const o = await db.prepare("SELECT service, customer_name FROM orders WHERE order_no = ?").bind(orderNo).first();
+      if (!o || o.service !== "dtf") throw bad("Nomor order DTF tidak ditemukan");
+      customer = o.customer_name;
+    }
+    let left = null, lot = null;
+    if (filmCm2 || rejectCm) {
+      const roll = await loadedRoll(db, true);
+      if (!roll) throw conflict("Belum ada roll PET film terpasang di mesin DTF. Kosongkan cm PET film atau lakukan loading dulu.");
+      const why = `${r.mt_no}: ${r.cause}`;
+      lot = roll.lot.lot_code;
+      if (filmCm2) left = await consume(db, roll.lot, [{ label: MT_FILM, qty: round36(filmCm2 / 100) }], r.mt_no, why, u.code, null);
+      if (rejectCm) {
+        const fresh = await db.prepare("SELECT * FROM lots WHERE id = ?").bind(roll.lot.id).first();
+        left = await consume(db, fresh, [{ label: "Reject", qty: round36(rejectCm / 100) }], orderNo ?? r.mt_no, `${why} \xB7 Customer: ${customer}`, u.code, null);
+        const reason = `Reject ${round36(rejectCm / 100)} m (${rejectCm} cm) karena maintenance ${why} \xB7 Customer: ${customer}`;
+        await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(orderNo ?? "-", reason.slice(0, 500), u.code, now()).run();
+      }
+    }
+    const t = now();
+    await db.prepare("UPDATE maintenance SET ended_at = ?, ended_by = ?, action = ?, film_cm = ?, reject_cm = ?, order_no = ? WHERE id = ?").bind(t, u.code, action, filmCm2 || null, rejectCm || null, orderNo, id).run();
+    await audit(db, u.id, "maintenance_end", "maintenance", r.mt_no, { filmCm: filmCm2, rejectCm });
+    return { ok: true, no: r.mt_no, minutes: Math.round((t - Number(r.started_at)) / 6e4), lot, left };
+  });
+  return c.json(out);
+});
+var round36 = (n) => Math.round(n * 1e3) / 1e3;
+function maintReport(rows, from, to, t, cal) {
+  return rows.filter((r) => Number(r.started_at) < to && (r.ended_at == null || Number(r.ended_at) >= from)).map((r) => {
+    const s = Math.max(Number(r.started_at), from), e = Math.min(r.ended_at == null ? t : Number(r.ended_at), to);
+    return {
+      no: r.mt_no,
+      day: localDay(Number(r.started_at), cal),
+      machine: r.machine,
+      cause: r.cause,
+      note: r.note ?? "",
+      action: r.action ?? "",
+      start: Number(r.started_at),
+      end: r.ended_at == null ? null : Number(r.ended_at),
+      minutes: Math.max(0, Math.round((e - s) / 6e4)),
+      lost: Math.round(effectiveSeconds(s, e, cal) / 60),
+      filmCm: Number(r.film_cm) || 0,
+      rejectCm: Number(r.reject_cm) || 0,
+      by: r.started_by,
+      endBy: r.ended_by ?? null,
+      order: r.order_no ?? null
+    };
+  });
+}
+
+// src/routes/capacity.ts
+function planConfig(raw2) {
+  const s = numericSettings(raw2);
+  return {
+    cal: calendarOf(raw2),
+    norms: { dtf: s.normDtf ?? null, subp: s.normSubPrint ?? null, cal: s.normPress ?? null },
+    pct: s.capPct,
+    holdMin: s.holdMin,
+    finDtf: s.finDtf,
+    cureDtf: s.cureDtf ?? 0,
+    finSub: s.finSub
+  };
+}
+async function activeJobs(db) {
+  const rows = await db.prepare(
+    `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
+       o.deadline, o.customer_name, o.slot_at,
+       (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
+     FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
+  ).bind(now() - 864e5).all();
+  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
+}
+async function evaluate(db, raw2, service, meter, deadline) {
+  const t = now();
+  const cfg = { ...planConfig(raw2), down: await maintDown(db, t, calendarOf(raw2)) };
+  const ready = readyFor(await activeJobs(db), t, cfg, service, meter);
+  const target = deadline ? deadlineTime(deadline, cfg.cal) : slaDue(t, cfg.cal);
+  const fits = ready === null || ready <= target;
+  return {
+    ready,
+    target,
+    fits,
+    byDeadline: !!deadline,
+    suggest: ready === null ? null : suggestDeadline(ready, cfg.cal),
+    message: fits ? "" : `Kapasitas tidak cukup untuk ${deadline ? "deadline" : "SLA standar"} ${showTime(target, cfg.cal)}. Paling cepat selesai ${showTime(ready, cfg.cal)}.`
+  };
+}
+async function quote(db, b) {
+  const service = oneOf(b, "service", ["dtfr", "dtfm", "sub"]);
+  const deadline = optStr(b, "deadline", 16);
+  if (deadline && !DEADLINE_RE.test(deadline)) throw bad("Format deadline tidak valid");
+  const raw2 = await loadSettings(db);
+  const items = rule(() => buildItems({ service, qty: b.qty, meter: b.meter, width: b.width }, numericSettings(raw2)));
+  const meter = meterOf(items);
+  const files = rule(() => filesOf(service, items, b.files));
+  const auto = filmMeter(service === "sub" ? "sub" : "dtf", meter, files, numericSettings(raw2));
+  const film2 = rule(() => printMeter(service === "sub" ? "sub" : "dtf", meter, auto, b.print_m));
+  return { raw: raw2, meter, files, film: film2, auto, total: totalOf(items), deadline, result: await evaluate(db, raw2, service === "sub" ? "sub" : "dtf", film2, deadline), service };
+}
+var capacityRoutes = new Hono3();
+capacityRoutes.use("*", authn);
+capacityRoutes.post("/check", async (c) => {
+  await allow(c, ["cs", "store"], "input");
+  const body = await readJson(c);
+  const q = await quote(c.env.DB, body);
+  const plan2 = await materialPlan(c.env.DB);
+  const stages = q.service === "sub" ? ["subp", "cal"] : ["dtf"];
+  const fabric = typeof body.fabric_sku === "string" ? body.fabric_sku : null;
+  const materials = stages.map((stage) => {
+    const codes = candidates(plan2.skus, stage, fabric);
+    return { stage, need: q.film, free: freeOf(codes, plan2.lots, plan2.booked) };
+  });
+  return c.json({ meter: q.meter, files: q.files, film: q.film, filmAuto: q.auto, total: q.total, ...q.result, materials });
+});
+capacityRoutes.post("/loss", async (c) => {
+  await allow(c, ["cs", "store"], "input");
+  const b = await readJson(c);
+  const name = reqStr(b, "name", 150);
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    const q = await quote(db, b);
+    if (q.result.fits) throw bad("Kapasitas masih tersedia; loss sales kapasitas hanya dicatat bila penuh");
+    const cal = calendarOf(q.raw);
+    const reason = `Kapasitas penuh: ${name}, ${q.meter} m, target ${showTime(q.result.target, cal)}, tersedia ${showTime(q.result.ready, cal)}`;
+    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES ('-', 'Loss Sales', ?, ?, 1, ?, ?)").bind(reason, q.total, u.code, now()).run();
+    await audit(db, u.id, "capacity_loss", "log", void 0, { meter: q.meter, total: q.total });
+  });
+  return c.json({ ok: true }, 201);
+});
+capacityRoutes.post("/overtime", async (c) => {
+  await allow(c, ["spv"], "produksi");
+  const b = await readJson(c);
+  const day = reqStr(b, "day", 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    const raw2 = await loadSettings(db);
+    const today2 = localDay(now(), calendarOf(raw2));
+    let list = overtimeOf(raw2).filter((o) => o.day >= today2);
+    if (b.remove === true) list = list.filter((o) => o.day !== day);
+    else {
+      const start = reqStr(b, "start", 5), end = reqStr(b, "end", 5), reason = reqStr(b, "reason", 200);
+      const time = /^([01]\d|2[0-3]):[0-5]\d$/;
+      if (!time.test(start) || !time.test(end) || start >= end) throw bad("Jam lembur tidak valid");
+      if (day < today2) throw bad("Tanggal lembur sudah lewat");
+      list.push({ day, start, end, reason, by: u.code });
+      if (list.length > 60) throw bad("Terlalu banyak jadwal lembur");
+    }
+    await db.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind("overtime", JSON.stringify(list)).run();
+    await audit(db, u.id, b.remove === true ? "overtime_removed" : "overtime_added", "settings", day, b);
+  });
+  return c.json({ ok: true });
+});
+capacityRoutes.post("/shift", async (c) => {
+  await allow(c, ["cs", "spv"], "papan");
+  const b = await readJson(c);
+  const id = Number(b.order_id), before = Number(b.before_id);
+  if (!Number.isInteger(id) || !Number.isInteger(before)) throw bad("Usulan tidak valid");
+  const u = c.get("user");
+  await c.env.DB.tx(async (db) => {
+    const raw2 = await loadSettings(db), cfg = { ...planConfig(raw2), down: await maintDown(db, now(), calendarOf(raw2)) };
+    const jobs = await activeJobs(db);
+    const hit = suggestShifts(jobs, now(), cfg, 50).find((s) => s.id === id && s.before === before);
+    if (!hit) throw conflict("Usulan sudah tidak berlaku. Muat ulang papan kapasitas.");
+    const K = jobs.find((j) => j.id === before);
+    await db.prepare("UPDATE orders SET slot_at = ? WHERE id = ?").bind((K.slot_at ?? K.created_at) - 1, id).run();
+    const cal = cfg.cal;
+    const reason = `${hit.order_no} (${hit.meter} m, batas ${showTime(hit.due, cal)}) dimajukan di depan ${hit.moved.map((m) => `${m.order_no} (${m.meter} m, batas ${showTime(m.due, cal)})`).join(", ")}. Selesai ${showTime(hit.finish_now, cal)} menjadi ${showTime(hit.finish_after, cal)}`;
+    await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Geser Slot', ?, NULL, 0, ?, ?)").bind(hit.order_no, reason, u.code, now()).run();
+    await audit(db, u.id, "slot_shifted", "order", id, { before });
+  });
+  return c.json({ ok: true });
 });
 
 // src/lib/sold.ts
@@ -33941,7 +34109,7 @@ var orderRoutes = new Hono3();
 orderRoutes.use("*", authn);
 var METHODS2 = ["Transfer", "QRIS", "Tunai"];
 var FINISH_RESULTS = ["fg", "partial", "total"];
-var round36 = (n) => Math.round(n * 1e3) / 1e3;
+var round37 = (n) => Math.round(n * 1e3) / 1e3;
 async function withOrder(c, id, fn) {
   return c.env.DB.tx(async (db) => {
     const o = await db.prepare("SELECT * FROM orders WHERE id = ? FOR UPDATE").bind(id).first();
@@ -34173,6 +34341,8 @@ orderRoutes.post("/:id/start", async (c) => {
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
     if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict("Mesin masih mengerjakan order lain");
+    const mt = await openMaint(db, o.stage);
+    if (mt) throw conflict(`Mesin sedang maintenance (${mt.mt_no}: ${mt.cause}). Tekan Selesai maintenance dulu.`);
     if (o.stage === "dtf" && !(Number(o.rework_m) > 0) && !(Number(o.film_m ?? o.meter) > 0)) throw conflict("Area print order ini masih 0 m. CS isi area desain di Customer Service Desk (Ubah order Moka).");
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get("user").id, "production_start", "order", o.id, { stage: o.stage });
@@ -34201,9 +34371,9 @@ orderRoutes.post("/:id/finish", async (c) => {
     let rejectM = 0, reason = null;
     if (result !== "fg") {
       reason = reqStr(b, "reason", 200);
-      rejectM = result === "total" ? meter : round36(cmOf(b.reject_cm, "Area reject") / 100);
+      rejectM = result === "total" ? meter : round37(cmOf(b.reject_cm, "Area reject") / 100);
       if (!(rejectM > 0)) throw bad("Isi area reject (cm)");
-      if (result === "partial" && rejectM >= meter - 1e-9) throw bad(`Area reject sebagian harus kurang dari ${round36(meter * 100)} cm. Pilih Reject total bila semua reject.`);
+      if (result === "partial" && rejectM >= meter - 1e-9) throw bad(`Area reject sebagian harus kurang dari ${round37(meter * 100)} cm. Pilih Reject total bila semua reject.`);
     }
     const manual = Array.isArray(b.materials) && b.materials.length > 0;
     const auto = manual ? null : o.stage === "dtf" ? await consumeLoaded(db, o, c.get("user").code) : o.stage === "subp" ? await consumeLoadedPaper(db, o, c.get("user").code) : null;
@@ -34214,7 +34384,7 @@ orderRoutes.post("/:id/finish", async (c) => {
       const label = result === "total" ? "Reject total" : "Reject sebagian";
       const note = `${label} saat selesai cetak: ${reason} \xB7 Customer: ${o.customer_name}`;
       const moved = await reclassify(db, o.order_no, "Reject", rejectM, note, u.code);
-      await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(o.order_no, `${label} ${round36(rejectM * 100)} cm dari ${round36(meter * 100)} cm, dicetak ulang: ${reason} \xB7 Customer: ${o.customer_name}`.slice(0, 500), u.code, now()).run();
+      await db.prepare("INSERT INTO logs (order_no, type, reason, value, counted, by_user, at) VALUES (?, 'Reject', ?, NULL, 0, ?, ?)").bind(o.order_no, `${label} ${round37(rejectM * 100)} cm dari ${round37(meter * 100)} cm, dicetak ulang: ${reason} \xB7 Customer: ${o.customer_name}`.slice(0, 500), u.code, now()).run();
       await db.prepare("UPDATE orders SET status = 'antrian', approved_at = ?, rework_m = ?, finished_at = ? WHERE id = ?").bind(now(), rejectM, now(), o.id).run();
       await audit(db, u.id, "production_finish", "order", o.id, { stage: o.stage, meter, rolls, result, reject_m: rejectM, moved });
       return { ok: true, next: "cetak_ulang", result, reject_m: rejectM, rolls, film: auto };
@@ -34365,7 +34535,7 @@ function ranges(period, date, cal) {
   const prev = period === "day" ? { from: dayStart2(previous, cal), to: dayStart2(previous, cal) + DAY3 } : { from: dayStart2(previous, cal), to: current.from };
   return { current, previous: prev };
 }
-var INTERNAL = ["Cek nozzle", "Test print QC", "Test PET film baru", "Margin akhir roll", "Margin cetak"];
+var INTERNAL = ["Cek nozzle", "Test print QC", "Test PET film baru", "Margin akhir roll", "Margin cetak", "Test maintenance"];
 function film(data, range, skus = data.filmSkus) {
   const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && skus.includes(l.sku_code) && ["Produksi", "Test print", ...INTERNAL, "Reject", "Refund", "Waste", "Habis", "Opname"].includes(l.type) && (l.qty < 0 || l.type === "Produksi"));
   const of = (...types2) => round1(rows.filter((l) => types2.includes(l.type)).reduce((a, l) => a - l.qty, 0));
@@ -34762,12 +34932,12 @@ opsRoutes.put("/admin/settings", async (c) => {
 
 // src/lib/cycle.ts
 var CC_TOLERANCE_PCT = 2;
-var round37 = (n) => Math.round(n * 1e3) / 1e3;
+var round38 = (n) => Math.round(n * 1e3) / 1e3;
 function qtyFromWeight(b, grossG) {
   if (!b.ref_g || !b.ref_qty) return null;
   const net = grossG - (b.tare_g ?? 0);
   if (net < -1e-9) return null;
-  return Math.max(0, round37(net / b.ref_g * b.ref_qty));
+  return Math.max(0, round38(net / b.ref_g * b.ref_qty));
 }
 function needsNote(system, counted) {
   const diff = Math.abs(counted - system);
@@ -34779,10 +34949,10 @@ function needsNote(system, counted) {
 // src/routes/cycle.ts
 var CC_COUNTERS = ["gudang", "op", "spv", "fat", "manager"];
 var CC_APPROVERS = ["fat", "spv", "manager"];
-var round38 = (n) => Math.round(n * 1e3) / 1e3;
+var round39 = (n) => Math.round(n * 1e3) / 1e3;
 var grams = (v, label, allowNull = false) => {
   if ((v === void 0 || v === null || v === "") && allowNull) return null;
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e7 || Math.abs(round38(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1e7 || Math.abs(round39(v) - v) > 1e-9) throw bad(`${label} harus angka 0 atau lebih, maksimal 3 angka desimal`);
   return v;
 };
 async function sessionOf(db, no) {
@@ -34887,8 +35057,8 @@ cycleRoutes.post("/count", async (c) => {
       if (q === null) throw bad(`Berat ${gross} g di bawah berat wadah / selongsong (${base.tare_g} g). Periksa timbangan atau baseline`);
       counted = q;
     }
-    const system = round38(Number(lot.qty_left));
-    const variance = round38(counted - system);
+    const system = round39(Number(lot.qty_left));
+    const variance = round39(counted - system);
     if (needsNote(system, counted) && !note) throw bad("Selisih lebih dari toleransi. Isi keterangan");
     await db.prepare("UPDATE cycle_lines SET system_qty = ?, gross_g = ?, counted_qty = ?, variance = ?, note = ?, counted_by = ?, counted_at = ? WHERE id = ?").bind(system, gross, counted, variance, note, u.code, now(), line.id).run();
     return { ok: true, counted, ...CC_APPROVERS.includes(u.role) || u.role === "master" ? { system, variance } : {} };
@@ -34911,8 +35081,8 @@ cycleRoutes.post("/post", async (c) => {
       if (!l.variance) continue;
       const lot = await db.prepare("SELECT * FROM lots WHERE lot_code = ? FOR UPDATE").bind(l.lot_code).first();
       if (!lot) continue;
-      const next = Math.max(0, round38(lot.qty_left + l.variance));
-      const delta = round38(next - lot.qty_left);
+      const next = Math.max(0, round39(lot.qty_left + l.variance));
+      const delta = round39(next - lot.qty_left);
       if (!delta) continue;
       await db.prepare("INSERT INTO stock_ledger (sku_code, lot_code, type, qty, ref, note, by_user, at) VALUES (?,?,?,?,?,?,?,?)").bind(lot.sku_code, lot.lot_code, "Cycle Count", delta, no, l.note ?? `Hitung ${l.counted_qty}, sistem ${l.system_qty}`, u.code, now()).run();
       await db.prepare("UPDATE lots SET qty_left = ?, status = ? WHERE id = ?").bind(next, lot.bin ? next > 0 ? "tersedia" : "habis" : lot.status, lot.id).run();
@@ -35068,8 +35238,8 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi", "adjustment"],
-    api: 31,
+    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance"],
+    api: 32,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -35139,7 +35309,7 @@ stateRoutes.get("/", async (c) => {
     }));
   }
   if (has("input", "dashboard", "produksi", "papan")) {
-    const cfg = planConfig(raw2), jobs = await activeJobs(db), t = now();
+    const t = now(), jobs = await activeJobs(db), cfg = { ...planConfig(raw2), down: await maintDown(db, t, calendarOf(raw2)) };
     out.capacity = {
       days: days(jobs, t, cfg),
       slots: plan(jobs, t, cfg).slots,
@@ -35184,6 +35354,7 @@ stateRoutes.get("/", async (c) => {
     const cal = calendarOf(raw2);
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4);
   }
+  if (has("produksi", "dashboard", "papan", "input")) out.maintenance = await maintState(db, calendarOf(raw2));
   if (has("produksi", "stok", "dashboard")) {
     const cal = calendarOf(raw2);
     out.supply = await supplyState(db, Date.parse(localDay(now(), cal) + "T00:00:00Z") - cal.offsetMin * 6e4);
@@ -35350,7 +35521,7 @@ manageRoutes.post("/reset", async (c) => {
   const b = await readJson(c);
   if (b.confirm !== "HAPUS SEMUA") throw bad("Ketik HAPUS SEMUA untuk melanjutkan");
   await c.env.DB.tx(async (db) => {
-    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "supply_loads", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "supply_loads", "maintenance", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
     if (b.customers === true) await db.prepare("DELETE FROM customers").run();
     await db.prepare("UPDATE skus SET stock = 0").run();
     await audit(db, c.get("user").id, "manage_reset", "all", void 0, { customers: b.customers === true });
@@ -35589,6 +35760,7 @@ reportRoutes.post("/", async (c) => {
     from,
     to
   );
+  const maint = await all("SELECT * FROM maintenance WHERE started_at < ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY started_at, id", to, from);
   const dayOf2 = (t) => localDay(t, cal);
   c.header("Cache-Control", "private, no-store");
   return c.json({
@@ -35615,7 +35787,8 @@ reportRoutes.post("/", async (c) => {
     rejects: logs.filter((l) => l.type === "Reject").map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf2(l.reason), service: byNo.get(l.order_no)?.service ?? null, store: byNo.get(l.order_no)?.store || "-" })),
     loss: logs.filter((l) => l.type === "Loss Sales" && l.counted).map((l) => ({ day: dayOf2(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value ?? 0 })),
     usage: usage.map((u) => ({ day: dayOf2(u.at), sku: u.sku_code, name: u.name, unit: u.unit, machine: u.machine, type: u.type, qty: Math.round(-u.qty * 1e3) / 1e3 })),
-    adjust: adjust.map((l) => ({ day: dayOf2(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: l.name, unit: l.unit, machine: l.machine, type: l.type, lot: l.lot_code, qty: Math.round(l.qty * 1e3) / 1e3, note: l.note, by: l.by_user }))
+    adjust: adjust.map((l) => ({ day: dayOf2(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: l.name, unit: l.unit, machine: l.machine, type: l.type, lot: l.lot_code, qty: Math.round(l.qty * 1e3) / 1e3, note: l.note, by: l.by_user })),
+    maintenance: maintReport(maint, from, to, Date.now(), cal)
   });
 });
 
@@ -35792,6 +35965,7 @@ function createApp(getEnv) {
   app2.route("/api/customers", customerRoutes);
   app2.route("/api/cycle", cycleRoutes);
   app2.route("/api/moka", mokaRoutes);
+  app2.route("/api/maintenance", maintenanceRoutes);
   app2.route("/api/files", fileRoutes);
   app2.route("/api/manage", manageRoutes);
   app2.route("/api", opsRoutes);

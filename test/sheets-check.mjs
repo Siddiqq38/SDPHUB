@@ -7,7 +7,7 @@ import { citext } from '@electric-sql/pglite/contrib/citext';
 import { verifyPassword } from '../src/lib/auth.ts';
 import { loadGas } from './gas-harness.mjs';
 import { calendarOf } from '../src/core.ts';
-import { board, days, plan, readyFor, slaDue, suggestShifts } from '../src/lib/capacity.ts';
+import { board, days, downWindows, expectedEnd, plan, readyFor, slaDue, suggestShifts } from '../src/lib/capacity.ts';
 import { allocate } from '../src/lib/materials.ts';
 import { report } from '../src/lib/analytics.ts';
 import { qtyFromWeight, needsNote, CC_TOLERANCE_PCT } from '../src/lib/cycle.ts';
@@ -17,7 +17,7 @@ import { MORNING, RETAIL, ACCESS_DEFAULT, GRANTABLE, ROLES, FILE_CHECKS, QC_CHEC
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8788';
 const sql = await (await fetch(BASE + '/__export')).text();
 const db = new PGlite({ extensions: { citext }, parsers: { 20: Number, 1700: Number } });
-for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql', '0018_supply_loads.sql', '0019_gr_pack.sql', '0020_curing_lepas_mesin.sql', '0021_moka_maklon_meter.sql', '0022_maklon_dtf_cm.sql', '0023_kpi_notes.sql', '0024_safety_stock.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+for (const f of ['0001_schema.sql', '0002_seed_config.sql', '0003_inventory.sql', '0004_materials.sql', '0005_daily.sql', '0006_customers.sql', '0007_slot_termin.sql', '0008_goods_issue.sql', '0009_film_margin.sql', '0010_bins_rak_a1.sql', '0011_cycle_count.sql', '0012_film_flow.sql', '0013_customer_segment.sql', '0014_payment_moka_ref.sql', '0015_moka_notes.sql', '0016_moka_orders.sql', '0017_sku_kind.sql', '0018_supply_loads.sql', '0019_gr_pack.sql', '0020_curing_lepas_mesin.sql', '0021_moka_maklon_meter.sql', '0022_maklon_dtf_cm.sql', '0023_kpi_notes.sql', '0024_safety_stock.sql', '0025_maintenance.sql']) await db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
 await db.exec(sql);
 for (const t of ['users', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'stock_ledger', 'shift_reports', 'qc_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines']) {
   const n = (await db.query(`SELECT COUNT(*) n FROM ${t}`)).rows[0].n;
@@ -162,6 +162,21 @@ console.log('  ok   aturan Code.gs sama dengan server');
   assert.deepEqual(plain(g.plan_(sched, at, gcfg).slots), plain(plan(sched, at, cfg).slots));
   assert.ok(plan(sched, at, cfg).slots.some((x) => x.order_no === 'O3' && x.hold) && plan(sched, at, cfg).slots.some((x) => x.order_no === 'O4' && x.hold) && !plan(sched, at, cfg).slots.some((x) => x.order_no === 'O2' && x.hold), 'belum lunas tetap menahan slot');
   console.log('  ok   papan kapasitas dan usulan geser Code.gs sama dengan server');
+  // Maintenance mesin: mesin berhenti, order yang sedang dicetak tertahan, antrian bergeser.
+  const rows = [{ machine: 'dtf', started_at: at - 1800000, ended_at: null, est_min: 120 }, { machine: 'dtf', started_at: at - 5400000, ended_at: at - 4800000, est_min: 30 }, { machine: 'cal', started_at: at - 7200000, ended_at: null, est_min: 30 }];
+  const down = downWindows(rows, at, cal), dcfg = { ...cfg, down }, gdcfg = { ...gcfg, down: g.downWindows_(rows, at, gcal) };
+  assert.deepEqual(plain(gdcfg.down), plain(down));
+  for (const r of rows) assert.equal(g.expectedEnd_(r, at, gcal), expectedEnd(r, at, cal));
+  assert.ok(down.cal[0].end >= at + 15 * 60000 - 1, 'maintenance lewat perkiraan: paling cepat 15 menit lagi');
+  const pd = plan(sched, at, dcfg).slots, p0 = plan(sched, at, cfg).slots;
+  assert.ok(pd.find((x) => x.order_no === 'O1').end > p0.find((x) => x.order_no === 'O1').end, 'order berjalan tertahan maintenance');
+  assert.ok(pd.filter((x) => x.machine === 'dtf' && x.order_no !== 'O1').every((x) => x.start >= down.dtf.find((w) => w.open).end), 'antrian DTF mulai setelah maintenance');
+  assert.deepEqual(plain(g.plan_(sched, at, gdcfg).slots), plain(pd));
+  assert.deepEqual(plain(g.days_(sched, at, gdcfg)), plain(days(sched, at, dcfg)));
+  assert.deepEqual(plain(g.board_(sched, at, gdcfg)), plain(board(sched, at, dcfg)));
+  assert.ok(board(sched, at, dcfg).some((d) => d.machine === 'dtf' && d.segs.some((x) => x.kind === 'down')), 'papan menampilkan maintenance');
+  assert.equal(g.readyFor_(sched, at, gdcfg, 'dtf', 5), readyFor(sched, at, dcfg, 'dtf', 5));
+  console.log('  ok   maintenance mesin di jadwal Code.gs sama dengan server');
 
   const skus = [{ code: 'F1', machine: 'dtf', unit: 'meter' }, { code: 'P1', machine: 'subp', unit: 'meter' }, { code: 'K1', machine: 'cal', unit: 'meter' }, { code: 'K2', machine: 'cal', unit: 'meter' }, { code: 'SDP-SUB-TSU-01', machine: 'cal', unit: 'meter' }];
   const lot = (code, sku, left, initial, at) => ({ lot_code: code, sku_code: sku, bin: 'A1', status: 'tersedia', qty_left: left, qty_initial: initial, received_at: at });
