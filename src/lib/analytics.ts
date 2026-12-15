@@ -102,7 +102,7 @@ export function ranges(period: Period, date: string, cal: CalendarConfig) {
 }
 
 /** Internal usage PET film di mesin DTF (lihat src/lib/film.ts), selain test print. */
-const INTERNAL = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak'];
+const INTERNAL = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test maintenance'];
 /** Head to head PET film: print bagus (Produksi) dibanding semua pemakaian lain. Pindahan Produksi bernilai positif ikut mengurangi. */
 export function film(data: Data, range: { from: number; to: number }, skus: string[] = data.filmSkus) {
   const rows = data.ledger.filter((l) => l.at >= range.from && l.at < range.to && skus.includes(l.sku_code) && ['Produksi', 'Test print', ...INTERNAL, 'Reject', 'Refund', 'Waste', 'Habis', 'Opname'].includes(l.type) && (l.qty < 0 || l.type === 'Produksi'));

@@ -206,7 +206,11 @@ const blocksOn=day=>{const c=S.calendar;return c.days?.[day]??(c.closedWeekdays.
 function addWork(start,sec){const c=S.calendar,M=60000,D=864e5,off=c.offsetMin*M;let left=sec*1000,day=Math.floor((start+off)/D),min=((start+off)-day*D)/M;
  for(let g=0;g<400;g++,day++,min=0){for(const[a,b]of blocksOn(day)){const f=Math.max(min,a);if(f>=b)continue;const av=(b-f)*M;if(left<=av)return day*D+f*M+left-off;left-=av;}}return null;}
 const queueOf=m=>S.orders.filter(o=>o.stage===m&&(o.status==='antrian'||busy(o))).sort((a,b)=>busy(b)-busy(a)||(b.priority?1:0)-(a.priority?1:0)||a.approved-b.approved);
-function estimates(){const out={};for(const[m,d]of Object.entries(MACHINES)){let cur=Date.now();for(const o of queueOf(m)){const n=S.settings[d.norm];if(!n){out[o.id]=null;continue;}const end=addWork(busy(o)?o.started:cur,meterOf(o)*n);out[o.id]=end;cur=Math.max(cur,end);}}return out;}
+// Maintenance mesin: mesin tidak mencetak sampai perkiraan selesai; order yang tertahan di tengah cetak bergeser sepanjang downtime.
+const maintOf=m=>S?.api>=32?(S.maintenance||[]).find(x=>x.machine===m&&x.end==null)||null:null;
+const pausedSec=(m,from)=>S?.api>=32?(S.maintenance||[]).filter(x=>x.machine===m).reduce((a,x)=>{const e=x.end??x.expect;return a+(e>from?workSec(Math.max(x.start,from),e):0);},0):0;
+const printEnd=(o,m,n)=>{const mt=maintOf(m),end=addWork(o.started,meterOf(o)*n+pausedSec(m,o.started));return mt?Math.max(end,mt.expect):end;};
+function estimates(){const out={};for(const[m,d]of Object.entries(MACHINES)){const mt=maintOf(m);let cur=Math.max(Date.now(),mt?mt.expect:0);for(const o of queueOf(m)){const n=S.settings[d.norm];if(!n){out[o.id]=null;continue;}const end=busy(o)?printEnd(o,m,n):addWork(cur,meterOf(o)*n);out[o.id]=end;cur=Math.max(cur,end);}}return out;}
 
 // ---------- Bahan: rekomendasi dan booking roll (dihitung server) ----------
 const MATERIAL={dtf:'PET film',subp:'Kertas sublim',cal:'Kain'};
@@ -253,10 +257,10 @@ const finishSec=o=>((o.service==='dtf'?S.settings.finDtf:S.settings.finSub)||0)*
 const cureSec=o=>o.service==='dtf'&&S.api>=24?(S.settings.cureDtf??10)*60:0,curing=o=>o.status==='curing'&&!!o.finished;
 /** Overdue: sudah lewat deadline. Delay: melebihi norma, atau diperkirakan baru siap setelah deadline. */
 function conditionOf(o,end){const now=Date.now(),due=dueOf(o);if(now>due)return['Overdue','bad'];const n=S.settings[MACHINES[o.stage].norm];if(!n||!end)return['Norma belum diatur',''];
- if(busy(o)){const planned=addWork(o.started,meterOf(o)*n+(o.status==='curing'?finishSec(o):0));if(now>planned+DELAY_TOLERANCE)return['Delay','warn'];}
+ if(busy(o)){const planned=addWork(printEnd(o,o.stage,n),o.status==='curing'?finishSec(o):0);if(now>planned+DELAY_TOLERANCE)return['Delay','warn'];}
  return addWork(Math.max(end,now),finishSec(o))>due?['Delay','warn']:['On track','ok'];}
 const span=ms=>{const m=Math.round(Math.abs(ms)/60000);return m<60?m+' menit':Math.floor(m/60)+' jam '+(m%60)+' menit';};
-function queueRows(svc){const est=estimates(),rows=[];for(const[m,d]of Object.entries(MACHINES)){if(svc!=='all'&&d.svc!==svc)continue;let free=Date.now();for(const o of queueOf(m)){const end=est[o.id];rows.push({o,m,end,start:busy(o)?o.started:end?addWork(free,0):null});if(end)free=Math.max(free,end);}}
+function queueRows(svc){const est=estimates(),rows=[];for(const[m,d]of Object.entries(MACHINES)){if(svc!=='all'&&d.svc!==svc)continue;let free=Math.max(Date.now(),maintOf(m)?.expect||0);for(const o of queueOf(m)){const end=est[o.id];rows.push({o,m,end,start:busy(o)?o.started:end?addWork(free,0):null});if(end)free=Math.max(free,end);}}
  return rows.sort((a,b)=>busy(b.o)-busy(a.o)||(a.start??Infinity)-(b.start??Infinity));}
 function printerIcon(on){const NS='http://www.w3.org/2000/svg',svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 64 64');svg.setAttribute('aria-hidden','true');
  const add=(tag,attrs)=>{const e=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))e.setAttribute(k,v);svg.append(e);};
@@ -269,15 +273,16 @@ function monitorCard(m){const q=queueOf(m),o=q.find(busy),d=MACHINES[m],next=q.f
   :[h('b',{},'Mesin idle'),h('span',{},next?'Berikutnya '+next.id+' · '+next.customer+' · '+num(meterOf(next))+' m':'Belum ada antrian')];
  const icon_=h('div',{class:'machine-icon',tabindex:0,'aria-label':tip.map(x=>x.textContent).join('. ')},printerIcon(!!o),h('div',{class:'tip',role:'tooltip'},tip));
  const state=h('span',{class:'tag'}),head=h('div',{class:'row'},h('h3',{},d.n),svcTag(d.svc),state);
- if(!o){state.textContent='Siap (idle)';return h('div',{class:'monitor'},icon_,h('div',{class:'info'},head,h('div',{class:'muted'},next?'Menunggu mulai: '+next.id+' · '+next.customer:'Tidak ada order di antrian'),qcTag(m),cureNote(m)));}
+ const mt=maintOf(m),mtLine=mt?h('div',{class:'small'},h('span',{class:'tag bad'},'Maintenance'),' '+mt.no+' · '+mt.cause+' · sejak '+clock(mt.start)+', perkiraan selesai '+dt(mt.expect)):null;
+ if(!o){state.textContent=mt?'Maintenance':'Siap (idle)';if(mt)state.className='tag bad';return h('div',{class:'monitor','data-state':mt?'bad':''},icon_,h('div',{class:'info'},head,mtLine||h('div',{class:'muted'},next?'Menunggu mulai: '+next.id+' · '+next.customer:'Tidak ada order di antrian'),qcTag(m),cureNote(m)));}
  const n=S.settings[d.norm],fill=h('i'),meterText=h('b'),timeText=h('div',{class:'small'});
- const planned=n?addWork(o.started,meterOf(o)*n):null;
- const update=()=>{const now=Date.now(),total=meterOf(o),done=o.status==='curing'?total:n?Math.min(total,workSec(o.started,now)/n):null,pct=done==null?0:Math.round(done/total*100);
-  const[label,cls]=conditionOf(o,planned);state.textContent=label;state.className='tag '+cls;fill.style.width=pct+'%';icon_.parentElement?.setAttribute('data-state',cls);
+ const planned=n?printEnd(o,m,n):null;
+ const update=()=>{const now=Date.now(),total=meterOf(o),done=o.status==='curing'?total:n?Math.min(total,Math.max(0,workSec(o.started,now)-pausedSec(m,o.started)+(mt?Math.max(0,workSec(now,mt.expect)):0))/n):null,pct=done==null?0:Math.round(done/total*100);
+  const[label,cls]=mt?['Maintenance','bad']:conditionOf(o,planned);state.textContent=label;state.className='tag '+cls;fill.style.width=pct+'%';icon_.parentElement?.setAttribute('data-state',cls);
   meterText.textContent=done==null?'Norma waktu belum diatur':'±'+num(Math.floor(done*10)/10)+' m dari '+num(total)+' m ('+pct+'%)';
   timeText.textContent=!planned?'':curing(o)?'Cetak selesai '+clock(o.finished)+', sedang curing sampai ±'+clock(addWork(o.finished,cureSec(o)))+'. Tekan Selesai curing bila sudah rampung.':o.status==='curing'?'Cetak selesai, sedang powder dan curing.':now<=planned?'Sisa waktu cetak ±'+span(workSec(now,planned)*1000)+(workSec(now,now+60000)?'':' (di luar jam produksi)'):'Melewati perkiraan selesai '+span(now-planned)+'. Tekan selesai bila sudah rampung.';};
  const card_=h('div',{class:'monitor on'},icon_,h('div',{class:'info'},head,h('div',{},h('b',{},o.id),' · '+o.customer+' · Resi '+o.track),
-  h('div',{class:'progress',role:'img','aria-label':'Progres cetak'},fill),h('div',{class:'row'},meterText,h('span',{class:'tag'},STATUS[o.status][0])),timeText,
+  mtLine,h('div',{class:'progress',role:'img','aria-label':'Progres cetak'},fill),h('div',{class:'row'},meterText,h('span',{class:'tag'},STATUS[o.status][0])),timeText,
   hasMat()?h('div',{},h('span',{class:'small muted'},MATERIAL[o.stage]+':'),matView(o,o.stage)):null,h('div',{class:'small muted'},'Mulai '+dt(o.started)+' · Perkiraan selesai '+(planned?dt(planned):'belum dapat dihitung')+' · '+(o.deadline?'Deadline ':'SLA ')+dt(dueOf(o))),cureNote(m)));
  ticker.push(update);update();return card_;}
 function liveParts(svc){ticker=[];const rows=queueRows(svc),counts={};for(const r of rows){const k=conditionOf(r.o,r.end)[0];counts[k]=(counts[k]||0)+1;}
@@ -786,7 +791,7 @@ let prodSvc='all';
 V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h('h1',{},'Production Board'),h('p',{class:'muted'},'Estimasi mengikuti jam efektif dan hari libur di server. Satu mesin satu pekerjaan. Hanya order yang sudah lunas (dikonfirmasi CS) yang masuk antrian.'),svcTabs(prodSvc,k=>prodSvc=k),h('div',{id:'live'},liveParts(prodSvc)),prodSvc!=='sub'?dtfMaterials():null,prodSvc!=='dtf'?subMaterials():null,h('h2',{class:'mt'},'Tindakan per mesin'),Object.entries(MACHINES).filter(([,d])=>prodSvc==='all'||d.svc===prodSvc).map(([m,d])=>{const q=queueOf(m),n=S.settings[d.norm];
  const post=(o,path,body,msg)=>ev=>act(ev,()=>api('POST',`/api/orders/${o.dbId}/${path}`,body?body():{}),msg);
  const startMsg=r=>(m==='cal'?'Press dimulai.':'Cetak dimulai. Pastikan setting RIP: mirror'+(m==='dtf'?' dan white underbase.':'.'))+(r&&r.warn&&r.warn.length?' PERHATIAN: '+r.warn.join('; ')+'.':'');
- const action=o=>{if(o.source==='DTF Pro')return h('span',{class:'tag'},'Dikerjakan di DTF Pro');if(o.status==='antrian')return[run?h('button',{class:'pri',onclick:post(o,'start',null,startMsg)},m==='cal'?'Mulai press':'Mulai cetak'):null,lead?h('button',{onclick:post(o,'priority',()=>({on:!o.priority}),o.priority?'Prioritas dilepas.':'Order diprioritaskan.')},o.priority?'Lepas prioritas':'Prioritaskan'):null];
+ const action=o=>{if(o.source==='DTF Pro')return h('span',{class:'tag'},'Dikerjakan di DTF Pro');if(o.status==='antrian')return[run?(maintOf(m)?h('span',{class:'tag bad'},'Mesin maintenance'):h('button',{class:'pri',onclick:post(o,'start',null,startMsg)},m==='cal'?'Mulai press':'Mulai cetak')):null,lead?h('button',{onclick:post(o,'priority',()=>({on:!o.priority}),o.priority?'Prioritas dilepas.':'Order diprioritaskan.')},o.priority?'Lepas prioritas':'Prioritaskan'):null];
   if(!run)return null;
   if(curing(o))return h('button',{class:'pri',onclick:post(o,'cure',null,'Curing selesai. Order menunggu QC.')},'Selesai curing');
   const text=m==='cal'?'Selesai press':'Selesai cetak';
@@ -794,7 +799,38 @@ V.produksi=()=>{const est=estimates(),run=is('op','spv'),lead=is('spv');return[h
   if(m==='subp')return h('button',{class:'pri',onclick:post(o,'finish',null,'Print selesai. Order lanjut ke antrian press.')},text);
   const t=h('input',{type:'number',placeholder:'Suhu °C','aria-label':'Suhu',style:'width:95px'}),s=h('input',{type:'number',placeholder:'Detik','aria-label':'Lama detik',style:'width:85px'});
   return[t,s,h('button',{class:'pri',onclick:ev=>{if(!(Number(t.value)>0&&Number(s.value)>0))return toast('Isi suhu dan lama proses.');post(o,'finish',()=>({temp:Number(t.value),seconds:Number(s.value)}),'Selesai. Order menunggu QC.')(ev);}},text)];};
- return card(h('div',{class:'row'},h('h2',{},d.n),svcTag(d.svc),qcTag(m),h('span',{class:'tag'},n?num(n/60)+' menit per meter':'Norma belum diatur')),m==='dtf'?h('p',{class:'small muted'},'Curing standar: 130 sampai 150 °C, 60 sampai 90 detik, tekstur kulit jeruk merata.'):null,table([['Order',o=>h('span',{},o.id,o.priority?h('span',{class:'tag warn'},'Prioritas'):null,h('br'),h('span',{class:'small muted'},o.customer))],['Meter',o=>num(meterOf(o))],['File',fileView],['Bahan',o=>matView(o,m)],['Status',stTag],['Estimasi selesai',o=>dt(est[o.id])],['Deadline',o=>o.deadline?h('span',{},dlText(o.deadline),' ',lateTag(o,est[o.id])):'-'],['Aksi',o=>h('div',{class:'row'},action(o))]],q,'Antrian kosong'),curingList(m,run,post));}),(()=>{const o=finishForm&&S.orders.find(x=>x.dbId===finishForm.id&&busy(x)&&!curing(x));return o&&run?finishCard(o):null;})(),hasCap()?[card(h('h2',{},'Kapasitas 7 hari kerja'),capTable(prodSvc)),bookingCard(prodSvc),overtimeCard()]:null];};
+ return card(h('div',{class:'row'},h('h2',{},d.n),svcTag(d.svc),qcTag(m),h('span',{class:'tag'},n?num(n/60)+' menit per meter':'Norma belum diatur')),m==='dtf'?h('p',{class:'small muted'},'Curing standar: 130 sampai 150 °C, 60 sampai 90 detik, tekstur kulit jeruk merata.'):null,maintBox(m,run),table([['Order',o=>h('span',{},o.id,o.priority?h('span',{class:'tag warn'},'Prioritas'):null,h('br'),h('span',{class:'small muted'},o.customer))],['Meter',o=>num(meterOf(o))],['File',fileView],['Bahan',o=>matView(o,m)],['Status',stTag],['Estimasi selesai',o=>dt(est[o.id])],['Deadline',o=>o.deadline?h('span',{},dlText(o.deadline),' ',lateTag(o,est[o.id])):'-'],['Aksi',o=>h('div',{class:'row'},action(o))]],q,'Antrian kosong'),curingList(m,run,post));}),(()=>{const o=finishForm&&S.orders.find(x=>x.dbId===finishForm.id&&busy(x)&&!curing(x));return o&&run?finishCard(o):null;})(),hasCap()?[card(h('h2',{},'Kapasitas 7 hari kerja'),capTable(prodSvc)),bookingCard(prodSvc),overtimeCard()]:null];};
+
+// Panel maintenance per mesin: tandai mesin berhenti (penyebab, perkiraan menit), lalu Selesai dengan tindakan, PET film cek/test print, dan cetakan gagal.
+const MT_CAUSES=['Nozzle tersumbat / cek nozzle','Hasil print bergaris','Ganti / isi tinta','Head cleaning','Film / kertas macet','Heater / curing bermasalah','Kalibrasi / setting mesin','Listrik / komputer / RIP','Servis rutin','Lainnya'];
+const mtDur=min=>{min=Math.max(0,Math.round(min));return min<60?min+' menit':Math.floor(min/60)+' jam'+(min%60?' '+(min%60)+' menit':'');};
+let mtOpen='';
+function maintBox(m,run){if(!(S.api>=32))return null;const mt=maintOf(m),hist=(S.maintenance||[]).filter(x=>x.machine===m&&x.end!=null).slice(-5).reverse();
+ const histView=hist.length?h('details',{class:'mt'},h('summary',{class:'small'},'Riwayat maintenance mesin ini ('+hist.length+' terakhir)'),table([['No',x=>x.no],['Mulai',x=>dt(x.start)],['Lama',x=>mtDur((x.end-x.start)/60000)],['Penyebab',x=>x.cause+(x.note?' · '+x.note:'')],['Tindakan',x=>x.action||'-'],['PET film',x=>x.filmCm||x.rejectCm?[x.filmCm?num(x.filmCm)+' cm test':'',x.rejectCm?num(x.rejectCm)+' cm reject':''].filter(Boolean).join(', '):'-'],['Oleh',x=>x.by+(x.endBy&&x.endBy!==x.by?' / '+x.endBy:'')]],hist)):null;
+ if(!mt){if(!run)return histView;
+  if(mtOpen!==m)return h('div',{class:'row mt'},h('button',{onclick:()=>{mtOpen=m;render();}},'Mulai maintenance'),h('span',{class:'small muted'},'Pakai bila mesin berhenti di tengah produksi (nozzle, print bergaris, ganti tinta). Jadwal antrian ikut bergeser.'),histView);
+  const cause=sel('Penyebab',[['','Pilih penyebab'],...MT_CAUSES.map(x=>[x,x])],{style:'width:auto'}),est=h('input',{type:'number',min:5,step:5,value:30,inputmode:'numeric','aria-label':'Perkiraan lama perbaikan (menit)',style:'width:110px'}),note=h('input',{placeholder:'Keterangan (wajib untuk Lainnya)','aria-label':'Keterangan maintenance',maxlength:300});
+  return h('div',{class:'card notice mt'},h('h3',{},'Mulai maintenance · '+MACHINES[m].n),h('div',{class:'f'},lab('Penyebab',cause),lab('Perkiraan lama (menit)',est),lab('Keterangan',note)),
+   h('p',{class:'small muted'},'Selama maintenance mesin dianggap tidak mencetak: tombol Mulai cetak dikunci dan estimasi antrian bergeser sampai perkiraan selesai.'),
+   h('div',{class:'row'},h('button',{class:'d',onclick:ev=>{if(!cause.value)return toast('Pilih penyebab.');if(cause.value==='Lainnya'&&!note.value.trim())return toast('Isi keterangan untuk penyebab Lainnya.');const e=Math.round(Number(est.value));if(!(e>=5&&e<=4320))return toast('Perkiraan lama 5 sampai 4320 menit.');
+    act(ev,async()=>{const r=await api('POST','/api/maintenance/start',{machine:m,cause:cause.value,est_min:e,note:note.value.trim()||undefined});mtOpen='';return r;},r=>'Maintenance '+r.no+' dimulai. Perkiraan selesai '+dt(r.expect)+'.');}},'Mesin berhenti, mulai maintenance'),h('button',{onclick:()=>{mtOpen='';render();}},'Batal')),histView);}
+ const late=Date.now()>addWork(mt.start,mt.estMin*60);
+ const head=h('div',{class:'row'},h('span',{class:'tag bad'},'Maintenance '+mt.no),h('b',{},mt.cause),mt.note?h('span',{class:'small'},mt.note):null);
+ const info=h('p',{class:'small'},'Mulai '+dt(mt.start)+' oleh '+mt.by+' · sudah '+mtDur((Date.now()-mt.start)/60000)+' · perkiraan '+mtDur(mt.estMin)+(late?' (sudah lewat, jadwal dianggap selesai paling cepat 15 menit lagi)':', selesai ±'+dt(mt.expect)));
+ if(!run)return h('div',{class:'card notice mt'},head,info,histView);
+ const ext=h('input',{type:'number',min:5,step:5,value:mt.estMin,inputmode:'numeric','aria-label':'Perkiraan lama baru (menit, dihitung dari mulai)',style:'width:110px'});
+ const action=h('input',{placeholder:'Tindakan perbaikan (wajib), mis. head cleaning 2x, nozzle OK','aria-label':'Tindakan perbaikan',maxlength:300});
+ const cm=aria=>h('input',{type:'number',min:0,step:0.1,inputmode:'decimal','aria-label':aria,placeholder:'0',style:'width:110px'});
+ const film=cm('PET film untuk cek nozzle / test print (cm)'),rej=cm('Cetakan gagal / reject (cm)');
+ const dtfOrders=(S.orders||[]).filter(o=>o.service==='dtf'&&['antrian','produksi','curing','qc'].includes(o.status)),order=sel('Order yang terkena',[['','Tanpa order (Internal)'],...dtfOrders.map(o=>[o.id,o.id+' · '+o.customer])],{style:'width:auto'});
+ const roll=S.film?.loaded;
+ return h('div',{class:'card notice mt'},head,info,
+  h('div',{class:'row'},h('span',{class:'small'},'Perlu lebih lama? Perkiraan total'),ext,h('span',{class:'small'},'menit'),h('button',{onclick:ev=>{const e=Math.round(Number(ext.value));if(!(e>=5&&e<=4320))return toast('Perkiraan lama 5 sampai 4320 menit.');act(ev,()=>api('POST','/api/maintenance/extend',{id:mt.id,est_min:e}),r=>'Perkiraan selesai '+r.no+' menjadi '+dt(r.expect)+'.');}},'Ubah perkiraan')),
+  h('h3',{class:'mt'},'Selesai maintenance'),h('div',{class:'f'},lab('Tindakan perbaikan',action),
+   m==='dtf'?[lab('PET film cek / test print (cm)',film),lab('Cetakan gagal / reject (cm)',rej),lab('Order yang terkena reject',order)]:null),
+  m==='dtf'?h('p',{class:'small muted'},roll?'Dipotong dari roll terpasang '+roll.lot+' (sisa '+num3(roll.left)+' m): cek/test print masuk internal usage ("Test maintenance"), cetakan gagal masuk Reject dengan penyebab '+mt.cause+'. Kosongkan bila tidak ada.':'Belum ada roll PET film terpasang, kolom cm dikosongkan saja.'):null,
+  h('button',{class:'pri',onclick:ev=>{if(!action.value.trim())return toast('Isi tindakan perbaikan.');const f=m==='dtf'?Number(film.value)||0:0,r=m==='dtf'?Number(rej.value)||0:0;if(f<0||r<0)return toast('cm tidak boleh negatif.');
+   act(ev,()=>api('POST','/api/maintenance/end',{id:mt.id,action:action.value.trim(),...(f?{film_cm:Math.round(f*10)/10}:{}),...(r?{reject_cm:Math.round(r*10)/10}:{}),...(r&&order.value?{order_no:order.value}:{})}),x=>'Maintenance '+x.no+' selesai ('+mtDur(x.minutes)+'). Mesin siap mencetak lagi.'+(x.lot?' PET film dipotong dari '+x.lot+'.':''));}},'Selesai maintenance, mesin siap'),histView);}
 
 let qcMachine='dtf';
 // Isian QC pagi disimpan sementara per mesin dan hari, agar tidak hilang bila HP memuat ulang halaman setelah membuka kamera.
@@ -885,8 +921,8 @@ const dueShort=t=>new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassa
 const recentShifts=()=>(S?.shifts||[]).filter(x=>x.at>Date.now()-864e5);
 function shiftNotice(){const r=recentShifts();if(!(S?.api>=12)||!r.length||!is('spv','manager'))return null;
  return h('div',{class:'card notice',role:'status'},h('b',{},r.length+' geseran slot dalam 24 jam terakhir. '),'Terakhir oleh '+r[0].by+' untuk '+r[0].id_order+'. ',h('a',{href:'#papan'},'Lihat Capacity Board'));}
-function segEl(s){const tm=s.start&&s.end?hm(s.start)+'–'+hm(s.end):'';const wide=s.meter>=25,tip=s.order_no?s.order_no+' · '+(s.customer||'')+' · '+num(s.meter)+' m · batas '+dt(s.due)+(tm?' · jam '+tm:'')+(s.unpaid?' · belum lunas':''):({free:'Kosong ',done:'Selesai hari ini ',lost:'Waktu terlewat '}[s.kind]||'')+num(s.meter)+' m'+(tm?' · jam '+tm:'');
- const label={free:'Kosong',done:'Selesai',lost:'Terlewat'}[s.kind];
+function segEl(s){const tm=s.start&&s.end?hm(s.start)+'–'+hm(s.end):'';const wide=s.meter>=25,tip=s.order_no?s.order_no+' · '+(s.customer||'')+' · '+num(s.meter)+' m · batas '+dt(s.due)+(tm?' · jam '+tm:'')+(s.unpaid?' · belum lunas':''):({free:'Kosong ',done:'Selesai hari ini ',lost:'Waktu terlewat ',down:'Maintenance (mesin berhenti) '}[s.kind]||'')+num(s.meter)+' m'+(tm?' · jam '+tm:'');
+ const label={free:'Kosong',done:'Selesai',lost:'Terlewat',down:'Maintenance'}[s.kind];
  const body=s.order_no?[h('b',{},wide&&s.customer?s.customer:'#'+shortNo(s.order_no)),h('span',{},(wide?'#'+shortNo(s.order_no)+' · ':'')+num(s.meter)+' m'+(wide?' · '+dueShort(s.due):'')+(s.unpaid&&wide?' · belum lunas':'')),s.meter>=18&&tm?h('span',{class:'tm'},tm):null]:[h('span',{},s.meter>=12?label:''),s.meter>=12?h('b',{},num(s.meter)+' m'):null,s.meter>=18&&tm?h('span',{class:'tm'},tm):null];
  return h('div',{class:'seg '+s.kind+(s.unpaid?' unpaid':''),style:'flex:'+Math.max(s.meter,1)+' 1 0',title:tip},body);}
 V.papan=()=>{const cap=S.capacity;
@@ -905,11 +941,15 @@ V.papan=()=>{const cap=S.capacity;
  return[h('h1',{},'Capacity Board'),h('p',{class:'muted'},'Order yang sudah dinotakan mengambil slot kosong paling awal. Slot kuning masih bisa digeser sampai Operator menekan Mulai. Kapasitas dijual 90% dari jam efektif.'),
   shiftNotice(),
   card(chips,h('div',{class:'metrics mt'},metric('Kapasitas terjadwal',num(booked)+' m'),metric('Masih kosong',num(free)+' m','up'),metric('Melewati batas',late?late+' order':'Tidak ada',late?'down':'')),
-   h('div',{class:'blegend mt'},lg('free','Kosong'),lg('sch','Terjadwal, belum dimulai'),lg('run','Sedang berjalan'),lg('late','Melewati batas'),lg('unpaid','Garis putus: belum lunas'),lg('done','Selesai hari ini')),
+   h('div',{class:'blegend mt'},lg('free','Kosong'),lg('sch','Terjadwal, belum dimulai'),lg('run','Sedang berjalan'),lg('late','Melewati batas'),lg('unpaid','Garis putus: belum lunas'),lg('done','Selesai hari ini'),lg('down','Maintenance')),
    h('div',{class:'board mt'},ruler(),rows.map(r=>h('div',{class:'brow'},h('div',{class:'bday'},dayText(r.day),r.today?h('small',{},'Hari ini'):null),h('div',{class:'bbar'},r.segs.map(segEl)),h('div',{class:'bleft'},h('b',{},num(r.free)+' m'),'sisa'))))),
   h('h2',{},'Usulan geser slot'),h('p',{class:'small muted'},'Sistem hanya mengusulkan. Order yang sedang berjalan atau berprioritas SPV tidak digeser.'),...sugCards,
   card(h('h2',{},'Catatan geser slot'+(rec.length?' ('+rec.length+' dalam 24 jam)':'')),table([['Waktu',x=>dt(x.at)],['Oleh',x=>x.by],['Perubahan',x=>x.reason]],sh,'Belum ada geseran'))];};
 {const dash=V.dashboard;V.dashboard=()=>{const r=dash(),n=shiftNotice();return n?[n,...(Array.isArray(r)?r:[r])]:r;};}
+// Mesin yang sedang maintenance tampil paling atas di Dashboard.
+function maintNotice(){const list=S?.api>=32?(S.maintenance||[]).filter(x=>x.end==null):[];if(!list.length)return null;
+ return h('div',{class:'card notice',role:'status'},list.map(x=>h('div',{},h('span',{class:'tag bad'},'Maintenance'),' ',h('b',{},MACHINES[x.machine]?.n||x.machine),' · '+x.cause+' · sejak '+clock(x.start)+', perkiraan selesai '+dt(x.expect)+'. Estimasi antrian sudah digeser. ')),h('a',{href:'#produksi'},'Buka Production Board'));}
+{const dash=V.dashboard;V.dashboard=()=>{const r=dash(),n=maintNotice();return n?[n,...(Array.isArray(r)?r:[r])]:r;};}
 
 // ---------- Inventory per roll / kemasan ----------
 let stockTab='ringkas',stockSku='',grDone=null;
@@ -1482,7 +1522,7 @@ async function loadReport(){const key=repKey();rep={...rep,loading:true,error:''
  if(location.hash==='#laporan')render();}
 const ymdAdd=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*864e5).toISOString().slice(0,10);
 const daysOf=(a,b)=>{const out=[];for(let d=a;d<=b&&out.length<400;d=ymdAdd(d,1))out.push(d);return out;};
-const USE_GROUP=t=>t==='Produksi'?'Produksi (bagus)':['Cek nozzle','Test print QC','Test PET film baru','Margin akhir roll','Margin cetak','Pakai per m film','Internal'].includes(t)?'Internal usage':t==='Test print'?'Test print':t==='Reject'?'Reject':t==='Waste'?'Waste':'Lainnya';
+const USE_GROUP=t=>t==='Produksi'?'Produksi (bagus)':['Cek nozzle','Test print QC','Test PET film baru','Margin akhir roll','Margin cetak','Pakai per m film','Internal','Test maintenance'].includes(t)?'Internal usage':t==='Test print'?'Test print':t==='Reject'?'Reject':t==='Waste'?'Waste':'Lainnya';
 const USE_COLS=['Produksi (bagus)','Internal usage','Test print','Reject','Waste','Lainnya'];
 function repView(D){const f=o=>(rep.svc==='all'||o.service===rep.svc)&&(rep.store==='all'||o.store===rep.store);
  const inRange=d=>d&&d>=D.from&&d<=D.to,orders=D.orders.filter(f),created=orders.filter(o=>inRange(o.day)&&o.status!=='ditolak'),done=orders.filter(o=>inRange(o.doneDay));
@@ -1504,7 +1544,11 @@ function repView(D){const f=o=>(rep.svc==='all'||o.service===rep.svc)&&(rep.stor
  const adjust=D.adjust?D.adjust.filter(u=>rep.svc==='all'||(rep.svc==='dtf'?u.machine==='dtf':u.machine!=='dtf')):null,adjMap=new Map();
  for(const a of adjust||[]){const x=adjMap.get(a.sku)||adjMap.set(a.sku,{sku:a.sku,name:a.name,unit:a.unit,plus:0,minus:0,net:0}).get(a.sku);if(a.qty>0)x.plus=Math.round((x.plus+a.qty)*1000)/1000;else x.minus=Math.round((x.minus-a.qty)*1000)/1000;x.net=Math.round((x.plus-x.minus)*1000)/1000;}
  const adjBySku=[...adjMap.values()].sort((a,b)=>a.sku<b.sku?-1:1);
- return{created,done,pays,rejects,skus,loss,rows,adjust:adjust||[],
+ // Maintenance mesin: lama berhenti, jam produksi hilang, dan penyebab terbanyak.
+ const maint=D.maintenance?D.maintenance.filter(x=>rep.svc==='all'||(rep.svc==='dtf'?x.machine==='dtf':x.machine!=='dtf')):null;
+ const mtBy=(key,list)=>{const mp=new Map();for(const x of list){const k=key(x),y=mp.get(k)||mp.set(k,{name:k,count:0,minutes:0,lost:0,film:0,reject:0}).get(k);y.count++;y.minutes+=x.minutes;y.lost+=x.lost;y.film+=x.filmCm;y.reject+=x.rejectCm;}return[...mp.values()].sort((a,b)=>b.lost-a.lost||b.minutes-a.minutes);};
+ const mtMachines=maint?mtBy(x=>MACHINES[x.machine]?.n||x.machine,maint):[],mtCauses=maint?mtBy(x=>x.cause,maint):[];
+ return{created,done,pays,rejects,skus,loss,rows,adjust:adjust||[],maint:maint||[],mtMachines,mtCauses,
   view:[h('div',{class:'stats rep'},
    stat('plusbox','Order masuk',num(created.length),num(meter(created))+' m dipesan'),stat('coins','Nilai order',money(sumOf(created,o=>o.total)),'DTF '+money(sumOf(created.filter(o=>o.service==='dtf'),o=>o.total))),
    stat('wallet','Pembayaran diterima',money(sumOf(pays,p=>p.amount)),pays.length+' pembayaran (DTF Pro dianggap lunas)'),stat('layers','Meter selesai produksi',num(doneM)+' m','DTF '+num(meter(done.filter(o=>o.service==='dtf')))+' m · Sublim '+num(meter(done.filter(o=>o.service==='sub')))+' m'),
@@ -1523,6 +1567,11 @@ function repView(D){const f=o=>(rep.svc==='all'||o.service===rep.svc)&&(rep.stor
    adjust?card(h('div',{class:'row'},h('h2',{},'Adjustment stok dan selisih hitung'),h('span',{class:'tag'},adjust.length+' baris')),h('p',{class:'small muted'},'Koreksi stok dari Adjustment, Cycle Count, dan opname. Tidak dihitung sebagai pemakaian bahan.'),
     table([['SKU',x=>h('span',{},h('b',{},x.name),h('br'),h('span',{class:'small muted'},x.sku))],['Tambah',x=>x.plus?'+'+num(x.plus)+' '+unitName(x.unit):'-'],['Kurang',x=>x.minus?'-'+num(x.minus)+' '+unitName(x.unit):'-'],['Bersih',x=>h('b',{},(x.net>0?'+':'')+num(x.net)+' '+unitName(x.unit))]],adjBySku,'Tidak ada adjustment.'),
     table([['Waktu',x=>dt(x.at)],['No',x=>x.no||'-'],['Jenis',x=>x.type],['SKU',x=>x.name],['Roll',x=>x.lot||'-'],['Jumlah',x=>(x.qty>0?'+':'')+num(x.qty)+' '+unitName(x.unit)],['Keterangan',x=>x.note||'-'],['Oleh',x=>x.by||'-']],adjust.slice().reverse(),'Tidak ada adjustment pada rentang ini.')):null,
+   maint?card(h('div',{class:'row'},h('h2',{},'Maintenance mesin (downtime)'),h('span',{class:'tag '+(maint.length?'warn':'ok')},maint.length+' kejadian · '+mtDur(sumOf(maint,x=>x.lost))+' jam produksi hilang')),
+    h('p',{class:'small muted'},'Lama berhenti = jam dinding sejak Mulai sampai Selesai maintenance. Jam produksi hilang = bagian yang jatuh di jam produksi efektif. Maintenance yang masih berjalan dihitung sampai sekarang.'),
+    maint.length?[table([['Mesin',x=>h('b',{},x.name)],['Kejadian',x=>num(x.count)],['Lama berhenti',x=>mtDur(x.minutes)],['Jam produksi hilang',x=>mtDur(x.lost)],['PET film test',x=>x.film?num(x.film)+' cm':'-'],['Cetakan gagal',x=>x.reject?num(x.reject)+' cm':'-']],mtMachines),
+     h('h3',{class:'mt'},'Penyebab terbanyak'),barList(mtCauses.map(x=>({name:x.name,value:x.minutes,note:x.count+' kali · jam produksi hilang '+mtDur(x.lost)})),{format:v=>mtDur(v)+' berhenti',empty:'Belum ada durasi tercatat'}),
+     table([['No',x=>x.no],['Mulai',x=>dt(x.start)],['Selesai',x=>x.end?dt(x.end):h('span',{class:'tag bad'},'Masih berjalan')],['Mesin',x=>MACHINES[x.machine]?.n||x.machine],['Penyebab',x=>x.cause+(x.note?' · '+x.note:'')],['Tindakan',x=>x.action||'-'],['Lama',x=>mtDur(x.minutes)],['Jam produksi hilang',x=>mtDur(x.lost)],['PET film',x=>[x.filmCm?num(x.filmCm)+' cm test':'',x.rejectCm?num(x.rejectCm)+' cm reject':''].filter(Boolean).join(', ')||'-'],['Oleh',x=>x.by+(x.endBy&&x.endBy!==x.by?' / '+x.endBy:'')]],maint.slice().reverse())]:h('p',{class:'muted'},'Tidak ada maintenance pada rentang ini.')):null,
    loss.length?card(h('h2',{},'Loss sales'),table([['Waktu',x=>dt(x.at)],['Order',x=>x.order],['Alasan',x=>x.reason],['Nilai',x=>money(x.value)]],loss)):null]};}
 function repDownload(D,calc){const s=rep.svc==='all'?'Semua layanan':rep.svc==='dtf'?'DTF':'Sublim',t=rep.store==='all'?'Semua toko':'Toko '+rep.store;
  const daily2=daily.data&&daily.key===dailyKey()?recapOf(daily.data).filter(x=>rep.svc==='all'||x.service===rep.svc):null;
@@ -1534,6 +1583,9 @@ function repDownload(D,calc){const s=rep.svc==='all'?'Semua layanan':rep.svc==='
    ['Pemakaian bahan',['SKU','Nama','Satuan',...USE_COLS,'Total'],calc.skus.map(x=>[x.sku,x.name,x.unit,...USE_COLS.map(c=>x[c]),x.total])],
    ['Reject',['Tanggal','Order','Toko','Meter','Keterangan'],calc.rejects.map(x=>[x.day,x.order,x.store,x.meter,x.reason])],
    ['Adjustment stok dan selisih hitung',['Tanggal','No','Jenis','SKU','Nama','Roll','Jumlah','Satuan','Keterangan','Oleh'],calc.adjust.map(x=>[x.day,x.no||'',x.type,x.sku,x.name,x.lot||'',x.qty,x.unit,x.note||'',x.by||''])],
+   ['Maintenance mesin per mesin',['Mesin','Kejadian','Lama berhenti (menit)','Jam produksi hilang (menit)','PET film test (cm)','Cetakan gagal (cm)'],calc.mtMachines.map(x=>[x.name,x.count,x.minutes,x.lost,x.film,x.reject])],
+   ['Maintenance mesin per penyebab',['Penyebab','Kejadian','Lama berhenti (menit)','Jam produksi hilang (menit)'],calc.mtCauses.map(x=>[x.name,x.count,x.minutes,x.lost])],
+   ['Maintenance mesin',['No','Tanggal','Mulai','Selesai','Mesin','Penyebab','Keterangan','Tindakan','Lama (menit)','Jam produksi hilang (menit)','PET film test (cm)','Cetakan gagal (cm)','Order','Oleh','Diselesaikan'],calc.maint.map(x=>[x.no,x.day,dt(x.start),x.end?dt(x.end):'Masih berjalan',MACHINES[x.machine]?.n||x.machine,x.cause,x.note,x.action,x.minutes,x.lost,x.filmCm,x.rejectCm,x.order||'',x.by,x.endBy||''])],
    ['Loss sales',['Tanggal','Order','Alasan','Nilai (Rp)'],calc.loss.map(x=>[x.day,x.order,x.reason,x.value])]]:[]),
   ...(daily2?[['Produksi per customer',['Customer','Jumlah order','Total meter','No. order'],byCustomer(daily2).map(c=>[c.customer,c.orders.length,c.meter,c.orders.join(', ')])],
    ['Produksi per order (shift)',['Tanggal','Shift','Layanan','No. order','Customer','Meter','Hasil QC','Reject (m)'],daily2.map(x=>[x.day||daily.from,x.shift,x.service==='dtf'?'DTF':'Sublim',x.order_no,x.customer,x.meter,RESULT[x.result][0],x.rejectM||0])]]:[])]);}

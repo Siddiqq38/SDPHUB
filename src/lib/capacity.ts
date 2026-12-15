@@ -17,12 +17,44 @@ export interface PlanConfig {
   finDtf: number;   // menit finishing setelah curing (QC, kemas)
   cureDtf?: number; // menit curing setelah cetak DTF; mesin DTF sudah bebas
   finSub: number;
+  /** Maintenance per mesin: waktu mesin tidak mencetak. Yang masih berjalan memakai perkiraan selesai. */
+  down?: Partial<Record<Machine, Down[]>>;
 }
+export interface Down { start: number; end: number; open: boolean }
+/** Baris maintenance dari database. */
+export interface MaintRow { machine: string; started_at: number; ended_at: number | null; est_min: number | null }
 export interface Slot { id: number; order_no: string; machine: Machine; start: number; end: number; meter: number; hold: boolean }
 
 const DAY = 864e5;
 const CONFIRMED = ['antrian', 'produksi', 'curing'];
 const PENDING = ['cek', 'revisi', 'bayar'];
+/** Batas minimal sisa maintenance yang sudah melewati perkiraannya tetapi belum ditutup. */
+export const OVERDUE_MIN = 15;
+/** Perkiraan selesai maintenance yang masih berjalan: mulai + perkiraan menit (jam efektif), paling cepat 15 menit dari sekarang. */
+export function expectedEnd(r: MaintRow, now: number, cal: CalendarConfig): number {
+  const est = addWorkSeconds(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal);
+  return Math.max(est, addWorkSeconds(now, OVERDUE_MIN * 60, cal));
+}
+/** Jendela downtime per mesin untuk jadwal: yang berjalan, dan yang selesai dalam 3 hari terakhir (untuk order yang tertahan). */
+export function downWindows(rows: MaintRow[], now: number, cal: CalendarConfig): Partial<Record<Machine, Down[]>> {
+  const out: Partial<Record<Machine, Down[]>> = {};
+  for (const r of rows) {
+    if (!MACHINE_LIST.includes(r.machine as Machine)) continue;
+    if (r.ended_at != null && r.ended_at < now - 3 * DAY) continue;
+    const open = r.ended_at == null;
+    (out[r.machine as Machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now, cal) : r.ended_at!, open });
+  }
+  return out;
+}
+/** Akhir maintenance yang sedang berjalan di mesin ini (0 bila tidak ada). */
+const openEnd = (cfg: PlanConfig, m: Machine) => Math.max(0, ...(cfg.down?.[m] ?? []).filter((w) => w.open).map((w) => w.end));
+/** Detik kerja mesin berhenti karena maintenance sejak `from`. */
+const pausedSince = (cfg: PlanConfig, m: Machine, from: number) =>
+  (cfg.down?.[m] ?? []).reduce((a, w) => a + (w.end > from ? effectiveSeconds(Math.max(w.start, from), w.end, cfg.cal) : 0), 0);
+/** Detik kerja maintenance (yang masih berjalan) di dalam rentang [from, to). */
+const downIn = (cfg: PlanConfig, m: Machine, from: number, to: number) =>
+  (cfg.down?.[m] ?? []).filter((w) => w.open).reduce((a, w) => a + effectiveSeconds(Math.max(w.start, from), Math.min(w.end, to), cfg.cal), 0);
+
 const chainOf = (service: 'dtf' | 'sub', stage: Machine): Machine[] => (service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']);
 
 /** Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at). */
@@ -40,7 +72,8 @@ export function queueOrder(jobs: Job[]): Job[] {
 export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
   const confirmed = queueOrder(jobs);
   const pending: Job[] = [];
-  const cursor: Record<Machine, number> = { dtf: now, subp: now, cal: now };
+  // Mesin yang sedang maintenance baru bisa mencetak setelah perkiraan selesai.
+  const cursor: Record<Machine, number> = { dtf: Math.max(now, openEnd(cfg, 'dtf')), subp: Math.max(now, openEnd(cfg, 'subp')), cal: Math.max(now, openEnd(cfg, 'cal')) };
   const slots: Slot[] = [];
   const last = new Map<number, number>();
   for (const j of [...confirmed, ...pending]) {
@@ -51,7 +84,8 @@ export function plan(jobs: Job[], now: number, cfg: PlanConfig) {
       if (!norm) continue;
       const running = isRunning(j) && m === j.stage;
       const start = running ? j.started_at! : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now, addWorkSeconds(start, meter * norm, cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
+      // Order yang tertahan karena maintenance di tengah cetak: selesainya bergeser sepanjang downtime.
+      const end = running ? Math.max(now, openEnd(cfg, m), addWorkSeconds(start, meter * norm + pausedSince(cfg, m, start), cfg.cal)) : addWorkSeconds(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
@@ -104,8 +138,9 @@ export function days(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
       const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY), cfg.cal), 0) / perMeter;
       const isToday = start <= now;
       const done = isToday ? jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0) : 0;
-      let free = capacity - booked - done;
-      if (isToday) free = Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked);
+      const down = downIn(cfg, m, Math.max(start, now), start + DAY) / perMeter;
+      let free = capacity - booked - done - down;
+      if (isToday) free = Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked - down);
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   }
@@ -163,7 +198,7 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
   return out;
 }
 
-export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost';
+export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
 export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number }
 /** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
 export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
@@ -192,6 +227,12 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         doneM = jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0);
         if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
       }
+      // Maintenance yang sedang berjalan memakan jam mesin hari ini (dan hari berikutnya bila perkiraannya panjang).
+      const from0 = Math.max(start, now), downM = downIn(cfg, m, from0, start + DAY) / perMeter;
+      if (downM >= 0.05) {
+        const w = (cfg.down?.[m] ?? []).find((x) => x.open)!;
+        segs.push({ kind: 'down', meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY) });
+      }
       for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY).sort((a, b) => a.start - b.start)) {
         const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY), cfg.cal) / perMeter;
         if (meter < 0.05) continue;
@@ -202,10 +243,10 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         booked += meter;
         lastEnd = Math.max(lastEnd, to);
       }
-      let free = capacity - doneM - booked;
+      let free = capacity - doneM - booked - downM;
       let lost = 0;
       if (isToday) {
-        const fr = Math.max(0, Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked));
+        const fr = Math.max(0, Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked - downM));
         lost = free - fr;
         free = fr;
       }

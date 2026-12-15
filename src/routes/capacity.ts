@@ -8,6 +8,7 @@ import { DEADLINE_RE, buildItems, filesOf, filmMeter, meterOf, printMeter, total
 import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
+import { maintDown } from './maintenance.ts';
 import { deadlineTime, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
 
 export function planConfig(raw: Record<string, string>): PlanConfig {
@@ -32,8 +33,8 @@ export async function activeJobs(db: Db): Promise<Job[]> {
 
 /** Bandingkan waktu selesai order baru dengan deadline (atau SLA standar bila kosong). */
 export async function evaluate(db: Db, raw: Record<string, string>, service: 'dtf' | 'sub', meter: number, deadline: string | null) {
-  const cfg = planConfig(raw);
   const t = now();
+  const cfg = { ...planConfig(raw), down: await maintDown(db, t, calendarOf(raw)) };
   const ready = readyFor(await activeJobs(db), t, cfg, service, meter);
   const target = deadline ? deadlineTime(deadline, cfg.cal) : slaDue(t, cfg.cal);
   const fits = ready === null || ready <= target;
@@ -126,7 +127,7 @@ capacityRoutes.post('/shift', async (c) => {
   if (!Number.isInteger(id) || !Number.isInteger(before)) throw bad('Usulan tidak valid');
   const u = c.get('user');
   await c.env.DB.tx(async (db) => {
-    const raw = await loadSettings(db), cfg = planConfig(raw);
+    const raw = await loadSettings(db), cfg = { ...planConfig(raw), down: await maintDown(db, now(), calendarOf(raw)) };
     const jobs = await activeJobs(db);
     const hit = suggestShifts(jobs, now(), cfg, 50).find((s) => s.id === id && s.before === before);
     if (!hit) throw conflict('Usulan sudah tidak berlaku. Muat ulang papan kapasitas.');

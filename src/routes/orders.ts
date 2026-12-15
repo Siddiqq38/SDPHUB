@@ -10,6 +10,7 @@ import { consumeForOrder, materialData, reclassify } from './inventory.ts';
 import { cmOf, consumeLoaded } from './film.ts';
 import { consumeLoadedPaper, followMachine, startWarnings } from './supply.ts';
 import { NO_AREA } from './moka.ts';
+import { openMaint } from './maintenance.ts';
 import { candidates } from '../lib/materials.ts';
 import { CURING, DEADLINE_RE, FILE_CHECKS, QC_CHECKS, buildItems, filesOf, filmMeter, meterOf, newResi, printMeter, totalOf, type Item } from '../domain.ts';
 
@@ -255,6 +256,8 @@ orderRoutes.post('/:id/start', async (c) => {
     const qc = await db.prepare('SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1').bind(o.stage, day).first<{ status: string }>();
     if (qc?.status !== 'siap') throw conflict('QC pagi mesin ini belum disetujui leader');
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict('Mesin masih mengerjakan order lain');
+    const mt = await openMaint(db, o.stage);
+    if (mt) throw conflict(`Mesin sedang maintenance (${mt.mt_no}: ${mt.cause}). Tekan Selesai maintenance dulu.`);
     if (o.stage === 'dtf' && !(Number(o.rework_m) > 0) && !(Number(o.film_m ?? o.meter) > 0)) throw conflict('Area print order ini masih 0 m. CS isi area desain di Customer Service Desk (Ubah order Moka).');
     await db.prepare("UPDATE orders SET status = 'produksi', started_at = ? WHERE id = ?").bind(now(), o.id).run();
     await audit(db, c.get('user').id, 'production_start', 'order', o.id, { stage: o.stage });

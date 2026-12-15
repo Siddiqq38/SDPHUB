@@ -30,7 +30,8 @@ var SCHEMA = {
   cc_baselines: 'sku_code,method,tare_g#,ref_qty#,ref_g#,note,updated_by,updated_at#',
   cycle_counts: 'id#,cc_no,scope,status,note,created_by,created_at#,closed_by,closed_at#',
   cycle_lines: 'id#,cc_no,lot_code,sku_code,bin,system_qty#,gross_g#,counted_qty#,variance#,note,counted_by,counted_at#',
-  kpi_notes: 'id#,period,start,kpi,note,by_user,at#'
+  kpi_notes: 'id#,period,start,kpi,note,by_user,at#',
+  maintenance: 'id#,mt_no,machine,cause,note,est_min#,started_by,started_at#,ended_by,ended_at#,action,film_cm#,reject_cm#,order_no'
 };
 
 var PBKDF2_ITER = 20000;               // tersimpan per akun; server Supabase memverifikasi hash yang sama
@@ -134,7 +135,7 @@ function makeStore_() {
     var sh = ss.getSheetByName(name);
     if (!sh) {
       // Tabel yang ditambahkan versi baru dibuat sendiri, tanpa menjalankan setup() lagi.
-      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads', 'kpi_notes'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
+      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads', 'kpi_notes', 'maintenance'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
       sh = ss.insertSheet(name);
       var heads = columns_(name).map(function (c) { return c.n; });
       sh.getRange(1, 1, 1, heads.length).setNumberFormat('@').setValues([heads]).setFontWeight('bold');
@@ -405,10 +406,30 @@ function audit_(ctx, action, entity, id, detail) {
 // ---------- Kapasitas produksi (sama dengan src/lib/capacity.ts) ----------
 var MACHINE_LIST = ['dtf', 'subp', 'cal'];
 var CONFIRMED_ = ['antrian', 'produksi', 'curing'], PENDING_ = ['cek', 'revisi', 'bayar'];
-function planConfig_(raw) {
-  var s = numeric_(raw);
-  return { cal: calendar_(raw), norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub };
+// db diisi: jadwal ikut memperhitungkan maintenance mesin (downtime).
+function planConfig_(raw, db) {
+  var s = numeric_(raw), cal = calendar_(raw);
+  var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub };
+  if (db) cfg.down = downWindows_(db.all('maintenance'), Date.now(), cal);
+  return cfg;
 }
+// ---------- Maintenance mesin di jadwal (sama dengan src/lib/capacity.ts) ----------
+var OVERDUE_MIN_ = 15;
+// Perkiraan selesai maintenance yang masih berjalan: mulai + perkiraan menit (jam efektif), paling cepat 15 menit dari sekarang.
+function expectedEnd_(r, now, cal) { return Math.max(addWork_(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal), addWork_(now, OVERDUE_MIN_ * 60, cal)); }
+function downWindows_(rows, now, cal) {
+  var out = {};
+  rows.forEach(function (r) {
+    if (MACHINE_LIST.indexOf(r.machine) < 0) return;
+    var open = r.ended_at === null || r.ended_at === undefined || r.ended_at === '';
+    if (!open && r.ended_at < now - 3 * 864e5) return;
+    (out[r.machine] = out[r.machine] || []).push({ start: r.started_at, end: open ? expectedEnd_(r, now, cal) : r.ended_at, open: open });
+  });
+  return out;
+}
+function openEnd_(cfg, m) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }).reduce(function (a, w) { return Math.max(a, w.end); }, 0); }
+function pausedSince_(cfg, m, from) { return ((cfg.down || {})[m] || []).reduce(function (a, w) { return a + (w.end > from ? effective_(Math.max(w.start, from), w.end, cfg.cal) : 0); }, 0); }
+function downIn_(cfg, m, from, to) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }).reduce(function (a, w) { return a + effective_(Math.max(w.start, from), Math.min(w.end, to), cfg.cal); }, 0); }
 function activeJobs_(db) {
   var since = Date.now() - 864e5, paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
@@ -441,7 +462,8 @@ function queueOrder_(jobs) {
 }
 function plan_(jobs, now, cfg) {
   var confirmed = queueOrder_(jobs), pending = [];
-  var cursor = { dtf: now, subp: now, cal: now }, slots = [], last = {};
+  // Mesin yang sedang maintenance baru bisa mencetak setelah perkiraan selesai.
+  var cursor = { dtf: Math.max(now, openEnd_(cfg, 'dtf')), subp: Math.max(now, openEnd_(cfg, 'subp')), cal: Math.max(now, openEnd_(cfg, 'cal')) }, slots = [], last = {};
   confirmed.concat(pending).forEach(function (j) {
     var meter = j.rework_m == null ? j.meter : j.rework_m, previous = now;
     chainOf_(j.service, j.stage).forEach(function (m) {
@@ -449,7 +471,8 @@ function plan_(jobs, now, cfg) {
       if (!norm) return;
       var running = isRunning_(j) && m === j.stage;
       var start = running ? j.started_at : addWork_(Math.max(cursor[m], previous), 0, cfg.cal);
-      var end = running ? Math.max(now, addWork_(start, meter * norm, cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct, cfg.cal);
+      // Order yang tertahan karena maintenance di tengah cetak: selesainya bergeser sepanjang downtime.
+      var end = running ? Math.max(now, openEnd_(cfg, m), addWork_(start, meter * norm + pausedSince_(cfg, m, start), cfg.cal)) : addWork_(start, (meter * norm * 100) / cfg.pct, cfg.cal);
       cursor[m] = Math.max(cursor[m], end);
       previous = end;
       slots.push({ id: j.id, order_no: j.order_no, machine: m, start: start, end: end, meter: meter, hold: !j.paid });
@@ -492,8 +515,9 @@ function days_(jobs, now, cfg) {
       var booked = slots.filter(function (x) { return x.machine === m; }).reduce(function (a, x) { return a + effective_(Math.max(x.start, start), Math.min(x.end, start + D), cfg.cal); }, 0) / perMeter;
       var isToday = start <= now;
       var done = isToday ? jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0) : 0;
-      var free = capacity - booked - done;
-      if (isToday) free = Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked);
+      var down = downIn_(cfg, m, Math.max(start, now), start + D) / perMeter;
+      var free = capacity - booked - done - down;
+      if (isToday) free = Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked - down);
       out.push({ day: localDay_(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   });
@@ -558,6 +582,12 @@ function board_(jobs, now, cfg, count) {
         doneM = jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0);
         if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
       }
+      // Maintenance yang sedang berjalan memakan jam mesin hari ini (dan hari berikutnya bila perkiraannya panjang).
+      var downM = downIn_(cfg, m, Math.max(start, now), start + D) / perMeter;
+      if (downM >= 0.05) {
+        var w = cfg.down[m].filter(function (x) { return x.open; })[0];
+        segs.push({ kind: 'down', meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + D) });
+      }
       slots.filter(function (x) { return x.machine === m && x.end > start && x.start < start + D; }).sort(function (a, b) { return a.start - b.start; }).forEach(function (sl) {
         var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
         if (meter < 0.05) return;
@@ -567,9 +597,9 @@ function board_(jobs, now, cfg, count) {
         booked += meter;
         lastEnd = Math.max(lastEnd, to);
       });
-      var free = capacity - doneM - booked, lost = 0;
+      var free = capacity - doneM - booked - downM, lost = 0;
       if (isToday) {
-        var fr = Math.max(0, Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked));
+        var fr = Math.max(0, Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked - downM));
         lost = free - fr;
         free = fr;
       }
@@ -587,7 +617,7 @@ function suggestDeadline_(ready, cal) {
 function deadlineTime_(d, cal) { return Date.parse(d.slice(0, 10) + 'T' + (d.slice(11) || '23:59') + ':00Z') - cal.offsetMin * 60000; }
 function showTime_(ms, cal) { var s = new Date(ms + cal.offsetMin * 60000).toISOString(); return s.slice(8, 10) + '/' + s.slice(5, 7) + ' ' + s.slice(11, 16).replace(':', '.'); }
 function evaluate_(db, raw, service, meter, deadline) {
-  var cfg = planConfig_(raw), t = Date.now();
+  var cfg = planConfig_(raw, db), t = Date.now();
   var ready = readyFor_(activeJobs_(db), t, cfg, service, meter);
   var target = deadline ? deadlineTime_(deadline, cfg.cal) : slaDue_(t, cfg.cal);
   var fits = ready === null || ready <= target;
@@ -632,7 +662,7 @@ function capacityRoute_(ctx, action, b) {
     allow_(ctx, ['cs', 'spv'], 'papan');
     var sid = Number(b.order_id), before = Number(b.before_id);
     if (sid % 1 !== 0 || before % 1 !== 0 || !isFinite(sid) || !isFinite(before)) throw err_(400, 'Usulan tidak valid');
-    var sraw = settings_(db), scfg = planConfig_(sraw), sjobs = activeJobs_(db);
+    var sraw = settings_(db), scfg = planConfig_(sraw, db), sjobs = activeJobs_(db);
     var hit = suggestShifts_(sjobs, Date.now(), scfg, 50).filter(function (x) { return x.id === sid && x.before === before; })[0];
     if (!hit) throw err_(409, 'Usulan sudah tidak berlaku. Muat ulang papan kapasitas.');
     var K = sjobs.filter(function (j) { return j.id === before; })[0], target = db.find('orders', function (x) { return x.id === sid; });
@@ -790,7 +820,7 @@ function consumeForOrder_(ctx, o, input) {
 
 // ---------- PET film DTF: loading, kegiatan harian, potong otomatis, laporan per batch (sama dengan src/routes/film.ts dan src/lib/film.ts) ----------
 var FILM_ACTIVITY_ = { nozzle: ['Cek nozzle', 'filmNozzleCm'], qc: ['Test print QC', 'filmQcCm'], newfilm: ['Test PET film baru', 'filmNewCm'], testprint: ['Test print', null], reject: ['Reject', null] };
-var FILM_GROUPS_ = { yield: ['Produksi'], internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test print'], reject: ['Reject', 'Refund', 'Waste'], selisih: ['Habis', 'Opname', 'Cycle Count', 'Adjustment'] };
+var FILM_GROUPS_ = { yield: ['Produksi'], internal: ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test print', 'Test maintenance'], reject: ['Reject', 'Refund', 'Waste'], selisih: ['Habis', 'Opname', 'Cycle Count', 'Adjustment'] };
 // Koreksi stok (bukan pemakaian): tidak dihitung sebagai terpakai, masuk kelompok selisih.
 var SELISIH_TYPES_ = ['Cycle Count', 'Opname', 'Adjustment'];
 function printOf_(service, meter, computed, input) {
@@ -991,6 +1021,92 @@ function film_route_(ctx, action, b) {
   db.update('film_loads', rr.load, { unloaded_at: Date.now(), unloaded_by: u.code, result: finish ? 'habis' : 'rak' });
   audit_(ctx, 'film_unloaded', 'lot', ul.lot_code, { finish: finish });
   return { status: 200, data: { ok: true, lot: ul.lot_code, left: finish ? 0 : uleft } };
+}
+
+// ---------- Maintenance mesin / downtime (sama dengan src/routes/maintenance.ts) ----------
+// Operator menandai mesin berhenti (nozzle, print bergaris, ganti tinta, ...). Jadwal antrian bergeser selama perbaikan,
+// PET film untuk cek/test print terpotong sebagai internal usage, cetakan gagal tercatat sebagai reject, durasi masuk Report.
+var MT_CAUSES_ = ['Nozzle tersumbat / cek nozzle', 'Hasil print bergaris', 'Ganti / isi tinta', 'Head cleaning', 'Film / kertas macet', 'Heater / curing bermasalah', 'Kalibrasi / setting mesin', 'Listrik / komputer / RIP', 'Servis rutin', 'Lainnya'];
+var MT_FILM_ = 'Test maintenance';
+function isOpenMt_(r) { return r.ended_at === null || r.ended_at === undefined || r.ended_at === ''; }
+function openMaint_(db, machine) { return db.filter('maintenance', function (r) { return r.machine === machine && isOpenMt_(r); }).pop() || null; }
+function mtEst_(v) {
+  var n = Number(v);
+  if (!(n % 1 === 0 && n >= 5 && n <= 4320)) throw err_(400, 'Perkiraan lama perbaikan diisi menit, 5 sampai 4320');
+  return n;
+}
+function maintView_(r, t, cal) {
+  var open = isOpenMt_(r);
+  return { id: r.id, no: r.mt_no, machine: r.machine, cause: r.cause, note: r.note || '', estMin: Number(r.est_min), by: r.started_by, start: r.started_at,
+    end: open ? null : r.ended_at, expect: open ? expectedEnd_(r, t, cal) : null, endBy: r.ended_by || null, action: r.action || '',
+    filmCm: r.film_cm === '' || r.film_cm == null ? null : r.film_cm, rejectCm: r.reject_cm === '' || r.reject_cm == null ? null : r.reject_cm, order: r.order_no || null };
+}
+function maintState_(db, cal) {
+  var rows = db.all('maintenance'), t = Date.now(), recent = rows.slice(-30);
+  return rows.filter(function (r) { return isOpenMt_(r) || recent.indexOf(r) >= 0; }).sort(function (a, b) { return a.id - b.id; }).map(function (r) { return maintView_(r, t, cal); });
+}
+// Baris Report: minutes = lama berhenti di dalam rentang; lost = menit jam produksi efektif yang hilang di dalam rentang.
+function maintReport_(rows, from, to, t, cal) {
+  return rows.filter(function (r) { return r.started_at < to && (isOpenMt_(r) || r.ended_at >= from); }).sort(function (a, b) { return a.started_at - b.started_at || a.id - b.id; }).map(function (r) {
+    var open = isOpenMt_(r), s = Math.max(r.started_at, from), e = Math.min(open ? t : r.ended_at, to);
+    return { no: r.mt_no, day: localDay_(r.started_at, cal), machine: r.machine, cause: r.cause, note: r.note || '', action: r.action || '', start: r.started_at, end: open ? null : r.ended_at,
+      minutes: Math.max(0, Math.round((e - s) / 60000)), lost: Math.round(effective_(s, e, cal) / 60), filmCm: Number(r.film_cm) || 0, rejectCm: Number(r.reject_cm) || 0, by: r.started_by, endBy: r.ended_by || null, order: r.order_no || null };
+  });
+}
+function maintenance_(ctx, action, b) {
+  allow_(ctx, ['op', 'spv'], 'produksi');
+  var db = ctx.db, u = ctx.user, cal = calendar_(settings_(db)), t = Date.now();
+  if (action === 'start') {
+    var machine = one_(b, 'machine', MACHINE_LIST), cause = one_(b, 'cause', MT_CAUSES_), note = opt_(b, 'note', 300);
+    if (cause === 'Lainnya' && !note) throw err_(400, 'Isi keterangan untuk penyebab Lainnya');
+    var est = mtEst_(b.est_min), open = openMaint_(db, machine);
+    if (open) throw err_(409, 'Mesin ini sudah dalam maintenance (' + open.mt_no + '). Selesaikan dulu.');
+    var day = localDay_(t, cal), pre = 'MT-' + day.slice(2, 4) + day.slice(5, 7) + day.slice(8, 10) + '-', n = 0;
+    db.all('maintenance').forEach(function (r) { if (String(r.mt_no).indexOf(pre) === 0) n = Math.max(n, Number(String(r.mt_no).slice(pre.length)) || 0); });
+    var no = pre + ('0' + (n + 1)).slice(-2);
+    var row = db.insert('maintenance', { mt_no: no, machine: machine, cause: cause, note: note, est_min: est, started_by: u.code, started_at: t });
+    audit_(ctx, 'maintenance_start', 'maintenance', no, { machine: machine, cause: cause, est: est });
+    return { status: 201, data: { ok: true, no: no, expect: expectedEnd_(row, t, cal) } };
+  }
+  var r = db.find('maintenance', function (x) { return x.id === Number(b.id); });
+  if (!r) throw err_(404, 'Maintenance tidak ditemukan');
+  if (!isOpenMt_(r)) throw err_(409, 'Maintenance ini sudah selesai');
+  if (action === 'extend') {
+    var est2 = mtEst_(b.est_min);
+    db.update('maintenance', r, { est_min: est2 });
+    audit_(ctx, 'maintenance_extend', 'maintenance', r.mt_no, { est: est2 });
+    return { status: 200, data: { ok: true, no: r.mt_no, expect: expectedEnd_(r, t, cal) } };
+  }
+  // end: tindakan, PET film cek/test print (internal usage) dan cetakan gagal (reject) dari roll terpasang.
+  var act = str_(b, 'action', 300);
+  var filmCm = b.film_cm == null || b.film_cm === 0 ? 0 : filmCm_(b.film_cm, 'PET film cek / test print');
+  var rejectCm = b.reject_cm == null || b.reject_cm === 0 ? 0 : filmCm_(b.reject_cm, 'Cetakan gagal');
+  var orderNo = opt_(b, 'order_no', 40), customer = 'Internal';
+  if ((filmCm || rejectCm) && r.machine !== 'dtf') throw err_(400, 'Potongan PET film hanya untuk mesin DTF');
+  if (orderNo) {
+    var o = db.find('orders', function (x) { return x.order_no === orderNo; });
+    if (!o || o.service !== 'dtf') throw err_(400, 'Nomor order DTF tidak ditemukan');
+    customer = o.customer_name;
+  }
+  var left = null, lot = null;
+  if (filmCm || rejectCm) {
+    var roll = loadedRoll_(db, true);
+    if (!roll) throw err_(409, 'Belum ada roll PET film terpasang di mesin DTF. Kosongkan cm PET film atau lakukan loading dulu.');
+    var why = r.mt_no + ': ' + r.cause;
+    lot = roll.lot.lot_code;
+    var parts = [];
+    if (filmCm) parts.push({ label: MT_FILM_, qty: round3_(filmCm / 100) });
+    if (rejectCm) parts.push({ label: 'Reject', qty: round3_(rejectCm / 100) });
+    totalParts_(roll.lot, parts);
+    if (filmCm) left = consume_(ctx, roll.lot, [parts[0]], r.mt_no, why, null);
+    if (rejectCm) {
+      left = consume_(ctx, roll.lot, [parts[parts.length - 1]], orderNo || r.mt_no, why + ' · Customer: ' + customer, null);
+      db.insert('logs', { order_no: orderNo || '-', type: 'Reject', reason: ('Reject ' + round3_(rejectCm / 100) + ' m (' + rejectCm + ' cm) karena maintenance ' + why + ' · Customer: ' + customer).slice(0, 500), value: null, counted: 0, by_user: u.code, at: Date.now() });
+    }
+  }
+  db.update('maintenance', r, { ended_at: t, ended_by: u.code, action: act, film_cm: filmCm || null, reject_cm: rejectCm || null, order_no: orderNo });
+  audit_(ctx, 'maintenance_end', 'maintenance', r.mt_no, { filmCm: filmCm, rejectCm: rejectCm });
+  return { status: 200, data: { ok: true, no: r.mt_no, minutes: Math.round((t - r.started_at) / 60000), lot: lot, left: left } };
 }
 
 // ---------- Tinta, powder, kertas sublim, dan kertas pelindung per botol / pack / roll: pasang di mesin, titik pengajuan (sama dengan src/routes/supply.ts dan src/lib/supply.ts) ----------
@@ -1213,7 +1329,7 @@ function ranges_(period, date, cal) {
   var prev = period === 'day' ? { from: dayStart_(previous, cal), to: dayStart_(previous, cal) + D } : { from: dayStart_(previous, cal), to: current.from };
   return { current: current, previous: prev };
 }
-var FILM_INTERNAL_ = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak'];
+var FILM_INTERNAL_ = ['Cek nozzle', 'Test print QC', 'Test PET film baru', 'Margin akhir roll', 'Margin cetak', 'Test maintenance'];
 // Head to head PET film: print bagus dibanding semua pemakaian lain.
 function film_(data, range, skus) {
   skus = skus || data.filmSkus;
@@ -1470,7 +1586,8 @@ function rangeReport_(ctx, b) {
     rejects: logs.filter(function (l) { return l.type === 'Reject'; }).map(function (l) { var o = byNo[l.order_no]; return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, meter: meterOf(l.reason), service: o ? o.service : null, store: (o && o.store) || '-' }; }),
     loss: logs.filter(function (l) { return l.type === 'Loss Sales' && l.counted; }).map(function (l) { return { day: dayOf(l.at), at: l.at, order: l.order_no, reason: l.reason, value: l.value || 0 }; }),
     usage: usage.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, qty: Math.round(-(l.qty || 0) * 1000) / 1000 }; }),
-    adjust: adjust.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, lot: l.lot_code, qty: round3_(l.qty), note: l.note, by: l.by_user }; })
+    adjust: adjust.map(function (l) { var k = skus[l.sku_code]; return { day: dayOf(l.at), at: l.at, no: l.ref, sku: l.sku_code, name: k.name, unit: k.unit, machine: k.machine, type: l.type, lot: l.lot_code, qty: round3_(l.qty), note: l.note, by: l.by_user }; }),
+    maintenance: maintReport_(db.all('maintenance'), from, to, Date.now(), cal)
   } };
 }
 
@@ -1873,6 +1990,8 @@ function orderAction_(ctx, id, action, b) {
     var reports = db.filter('qc_reports', function (r) { return r.machine === o.stage && r.day === day; });
     need(reports.length && reports[reports.length - 1].status === 'siap', 'QC pagi mesin ini belum disetujui leader');
     need(!db.find('orders', function (x) { return x.stage === o.stage && busy(x); }), 'Mesin masih mengerjakan order lain');
+    var mt = openMaint_(db, o.stage);
+    if (mt) throw err_(409, 'Mesin sedang maintenance (' + mt.mt_no + ': ' + mt.cause + '). Tekan Selesai maintenance dulu.');
     need(o.stage !== 'dtf' || o.rework_m > 0 || (o.film_m == null ? o.meter : o.film_m) > 0, 'Area print order ini masih 0 m. CS isi area desain di Customer Service Desk (Ubah order Moka).');
     db.update('orders', o, { status: 'produksi', started_at: now });
     return done({ ok: true, stage: o.stage, warn: o.stage === 'dtf' ? startWarnings_(db) : [] });
@@ -2460,7 +2579,7 @@ function manage_(ctx, method, path, b) {
   if (method === 'POST' && path === '/api/manage/reset') {
     if (b.confirm !== 'HAPUS SEMUA') throw err_(400, 'Ketik HAPUS SEMUA untuk melanjutkan');
     // Berkas di Drive tidak dihapus; hanya catatannya di spreadsheet.
-    ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'film_loads', 'supply_loads', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
+    ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'film_loads', 'supply_loads', 'maintenance', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
     mokaUnlink_(db);
     db.all('skus').forEach(function (k) { db.update('skus', k, { stock: 0 }); });
     audit_(ctx, 'manage_reset', 'all', null, { customers: b.customers === true });
@@ -2475,7 +2594,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 31, features: ['putawayMany', 'report', 'kpi', 'adjustment'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2511,7 +2630,7 @@ function state_(ctx) {
   if (has('cycle')) out.cycle = cycleState_(db, u.role);
   if (has('bayar')) out.moka = mokaState_(db);
   if (has('input', 'dashboard', 'produksi', 'papan')) {
-    var cfg = planConfig_(raw), jobs = activeJobs_(db), t = Date.now();
+    var cfg = planConfig_(raw, db), jobs = activeJobs_(db), t = Date.now();
     out.capacity = { days: days_(jobs, t, cfg), slots: plan_(jobs, t, cfg).slots, slaDue: slaDue_(t, cfg.cal), overtime: overtimeOf_(raw).filter(function (o) { return o.day >= out.today; }) };
     if (has('papan')) {
       out.capacity.board = board_(jobs, t, cfg);
@@ -2528,6 +2647,8 @@ function state_(ctx) {
   }
   if (has('produksi', 'stok')) out.film = filmState_(db, dayStart_(out.today, cal));
   if (has('produksi', 'stok', 'dashboard')) out.supply = supplyState_(db, dayStart_(out.today, cal));
+  // Maintenance mesin: yang berjalan (mesin tidak mencetak) dan riwayat terakhir.
+  if (has('produksi', 'dashboard', 'papan', 'input')) out.maintenance = maintState_(db, cal);
   if (has('loss', 'dashboard', 'laporan')) out.loss = db.filter('logs', function (l) { return l.type !== 'Geser Slot'; }).slice(-300).reverse().map(function (l) { return { logId: l.id, id: l.order_no, type: l.type, reason: l.reason, value: l.value, count: l.counted, at: l.at }; });
   var driveIds = {};
   if (has('qc', 'produksi')) db.all('files').forEach(function (f) { if (f.kind === 'qc_photo') driveIds[f.key] = f.drive_id; });
@@ -2774,6 +2895,7 @@ function route_(req, holder) {
   if (method === 'POST' && (m = /^\/api\/cycle\/(baseline|start|count|post|cancel)$/.exec(path))) return cycle_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report|day)$/.exec(path))) return film_route_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/supply\/(load|unload)$/.exec(path))) return supply_route_(ctx, m[1], b);
+  if (method === 'POST' && (m = /^\/api\/maintenance\/(start|extend|end)$/.exec(path))) return maintenance_(ctx, m[1], b);
   if (method === 'PUT' && (m = /^\/api\/stock\/sku\/([A-Za-z0-9._-]+)$/.exec(path))) {
     allow_(ctx, KEEPERS_, 'stok');
     var min = num_(b, 'min', true);
@@ -3450,7 +3572,7 @@ function sqlValue_(v) { return v === null || v === undefined ? 'NULL' : typeof v
 /** SQL berisi seluruh data. Jalankan di Supabase SQL Editor SETELAH migrations 0001 dan 0002, pada database kosong. */
 function buatSqlSupabase_() {
   var db = makeStore_(), lines = ['BEGIN;'];
-  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'moka_notes'].forEach(function (name) {
+  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance'].forEach(function (name) {
     var cols = columns_(name).map(function (c) { return c.n; }).filter(function (n) { return n !== 'drive_id'; });
     var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : name === 'cc_baselines' ? 'sku_code' : null; // settings, skus, bin Rak A1, dan baseline PET film awal sudah diisi migrasi 0002, 0010, 0011
     db.all(name).forEach(function (r) {
@@ -3459,7 +3581,7 @@ function buatSqlSupabase_() {
       lines.push(sql + ';');
     });
   });
-  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines', 'moka_notes'].forEach(function (name) {
+  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance'].forEach(function (name) {
     lines.push("SELECT setval(pg_get_serial_sequence('" + name + "', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM " + name + '), false);');
   });
   lines.push('UPDATE bootstrap SET used_at = ' + Date.now() + ' WHERE id = 1;', 'COMMIT;');

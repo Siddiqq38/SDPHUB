@@ -17,6 +17,7 @@ import { reportRoutes } from './routes/report.ts';
 import { customerRoutes } from './routes/customers.ts';
 import { cycleRoutes } from './routes/cycle.ts';
 import { mokaRoutes } from './routes/moka.ts';
+import { maintenanceRoutes } from './routes/maintenance.ts';
 
 /** Aplikasi dibuat dengan penyedia lingkungan (DB, storage, secret) agar sama untuk Vercel, server dev, dan uji. */
 export function createApp(getEnv: () => Promise<Env>) {
@@ -50,6 +51,7 @@ app.route('/api/report', reportRoutes);
 app.route('/api/customers', customerRoutes);
 app.route('/api/cycle', cycleRoutes);
 app.route('/api/moka', mokaRoutes);
+app.route('/api/maintenance', maintenanceRoutes);
 app.route('/api/files', fileRoutes);
 app.route('/api/manage', manageRoutes);
 app.route('/api', opsRoutes);

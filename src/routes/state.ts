@@ -8,6 +8,7 @@ import { cycleState } from './cycle.ts';
 import { mokaState } from './moka.ts';
 import { filmState } from './film.ts';
 import { supplyState } from './supply.ts';
+import { maintDown, maintState } from './maintenance.ts';
 import { SHIFT2_DEFAULT } from './daily.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { soldOf } from '../lib/sold.ts';
@@ -26,8 +27,8 @@ stateRoutes.get('/', async (c) => {
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    features: ['putawayMany', 'report', 'kpi', 'adjustment'],
-    api: 31, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'],
+    api: 32, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -62,7 +63,7 @@ stateRoutes.get('/', async (c) => {
   }
   // Jadwal kapasitas memakai semua order (tanpa nama customer), agar Store Head melihat sisa slot yang benar.
   if (has('input', 'dashboard', 'produksi', 'papan')) {
-    const cfg = planConfig(raw), jobs = await activeJobs(db), t = now();
+    const t = now(), jobs = await activeJobs(db), cfg = { ...planConfig(raw), down: await maintDown(db, t, calendarOf(raw)) };
     out.capacity = {
       days: days(jobs, t, cfg), slots: plan(jobs, t, cfg).slots, slaDue: slaDue(t, cfg.cal),
       overtime: overtimeOf(raw).filter((o) => o.day >= (out.today as string)),
@@ -110,6 +111,8 @@ stateRoutes.get('/', async (c) => {
     const cal = calendarOf(raw);
     out.film = await filmState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000);
   }
+  // Maintenance mesin: yang berjalan (mesin tidak mencetak) dan riwayat terakhir.
+  if (has('produksi', 'dashboard', 'papan', 'input')) out.maintenance = await maintState(db, calendarOf(raw));
   // Tinta dan powder DTF: botol / pack terpasang di mesin dan sisa di rak.
   if (has('produksi', 'stok', 'dashboard')) { const cal = calendarOf(raw); out.supply = await supplyState(db, Date.parse(localDay(now(), cal) + 'T00:00:00Z') - cal.offsetMin * 60000); }
   if (has('loss', 'dashboard', 'laporan')) {
