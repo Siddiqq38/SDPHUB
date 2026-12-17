@@ -9,7 +9,7 @@ import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
 import { maintDown } from './maintenance.ts';
-import { deadlineTime, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
+import { bookingJobs, deadlineTime, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
 
 export function planConfig(raw: Record<string, string>): PlanConfig {
   const s = numericSettings(raw);
@@ -28,7 +28,11 @@ export async function activeJobs(db: Db): Promise<Job[]> {
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`,
   ).bind(now() - 864e5).all<any>();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
+  const t = now();
+  // Booking customer yang masih aktif ikut memakai slot (lihat routes/bookings.ts).
+  const bk = (await db.prepare("SELECT id, bk_no, customer_id, customer_name, service, meter, status, created_at, expires_at FROM bookings WHERE status = 'aktif' AND expires_at > ? ORDER BY id").bind(t).all<any>()).results
+    .map((r) => ({ ...r, id: Number(r.id), customer_id: Number(r.customer_id), meter: Number(r.meter), created_at: Number(r.created_at), expires_at: Number(r.expires_at) }));
+  return [...rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total })), ...bookingJobs(bk, t)];
 }
 
 /** Bandingkan waktu selesai order baru dengan deadline (atau SLA standar bila kosong). */

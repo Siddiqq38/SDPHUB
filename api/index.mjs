@@ -15317,9 +15317,9 @@ var require_GoTrueAdminApi = __commonJS({
           const total = (_e = response.headers.get("x-total-count")) !== null && _e !== void 0 ? _e : 0;
           const links = (_g = (_f = response.headers.get("link")) === null || _f === void 0 ? void 0 : _f.split(",")) !== null && _g !== void 0 ? _g : [];
           if (links.length > 0) {
-            links.forEach((link) => {
-              const page = parseInt(link.split(";")[0].split("=")[1].substring(0, 1));
-              const rel = JSON.parse(link.split(";")[1].split("=")[1]);
+            links.forEach((link2) => {
+              const page = parseInt(link2.split(";")[0].split("=")[1].substring(0, 1));
+              const rel = JSON.parse(link2.split(";")[1].split("=")[1]);
               pagination[`${rel}Page`] = page;
             });
             pagination.total = parseInt(total);
@@ -15687,9 +15687,9 @@ var require_GoTrueAdminApi = __commonJS({
           const total = (_e = response.headers.get("x-total-count")) !== null && _e !== void 0 ? _e : 0;
           const links = (_g = (_f = response.headers.get("link")) === null || _f === void 0 ? void 0 : _f.split(",")) !== null && _g !== void 0 ? _g : [];
           if (links.length > 0) {
-            links.forEach((link) => {
-              const page = parseInt(link.split(";")[0].split("=")[1].substring(0, 1));
-              const rel = JSON.parse(link.split(";")[1].split("=")[1]);
+            links.forEach((link2) => {
+              const page = parseInt(link2.split(";")[0].split("=")[1].substring(0, 1));
+              const rel = JSON.parse(link2.split(";")[1].split("=")[1]);
               pagination[`${rel}Page`] = page;
             });
             pagination.total = parseInt(total);
@@ -31942,8 +31942,8 @@ function validUsername(u) {
 }
 
 // src/domain.ts
-var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "gudang", "fat"];
-var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan", "cycle"];
+var ROLES = ["master", "manager", "spv", "cs", "crm", "store", "op", "qc", "gudang", "fat", "customer"];
+var GRANTABLE = ["dashboard", "harian", "laporan", "analysis", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "stok", "loss", "layanan", "lacak", "papan", "cycle", "booking"];
 var ACCESS_DEFAULT = {
   manager: ["dashboard", "papan", "harian", "laporan", "analysis", "pelanggan", "produksi", "bayar", "stok", "cycle", "loss", "layanan", "lacak"],
   spv: ["dashboard", "papan", "harian", "laporan", "analysis", "cs", "produksi", "qc", "serah", "stok", "cycle", "loss", "layanan", "lacak"],
@@ -31953,7 +31953,8 @@ var ACCESS_DEFAULT = {
   op: ["harian", "produksi", "qc", "stok"],
   qc: ["qc", "harian", "produksi"],
   gudang: ["stok", "cycle", "serah"],
-  fat: ["bayar", "harian", "laporan", "analysis", "cycle", "layanan", "lacak"]
+  fat: ["bayar", "harian", "laporan", "analysis", "cycle", "layanan", "lacak"],
+  customer: ["booking"]
 };
 var ORDER_PAGES = ["dashboard", "laporan", "input", "cs", "toko", "pelanggan", "produksi", "qc", "serah", "bayar", "papan"];
 var RETAIL = {
@@ -32121,8 +32122,8 @@ function addWorkSeconds(startMs, workSeconds, cfg = DEFAULT_CALENDAR) {
   let remaining = workSeconds * 1e3;
   let { dayIndex, minOfDay, weekday } = local(startMs, cfg);
   let cursorMs = startMs;
-  let guard = 0;
-  while (guard++ < 3650) {
+  let guard2 = 0;
+  while (guard2++ < 3650) {
     {
       for (const [a, b] of blocksOf(dayIndex, weekday, cfg)) {
         const from = Math.max(minOfDay, a);
@@ -32233,7 +32234,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { bookingMin: 30, bookingMax: 2, bookingMaxM: 100, capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -32256,6 +32257,7 @@ function calendarOf(s) {
 }
 async function pagesOf(db, role) {
   if (role === "master") return [];
+  if (role === "customer") return ["booking"];
   const row = await db.prepare("SELECT pages FROM role_access WHERE role = ?").bind(role).first();
   const pages = row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role];
   return pages.filter((p) => GRANTABLE.includes(p));
@@ -32391,12 +32393,254 @@ bootstrapRoutes.post("/", async (c) => {
   return c.json({ ok: true });
 });
 
+// src/lib/capacity.ts
+var MACHINE_LIST = ["dtf", "subp", "cal"];
+var DAY2 = 864e5;
+var CONFIRMED = ["antrian", "produksi", "curing"];
+var PENDING = ["cek", "revisi", "bayar"];
+var OVERDUE_MIN = 15;
+function expectedEnd(r, now2, cal) {
+  const est = addWorkSeconds(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal);
+  return Math.max(est, addWorkSeconds(now2, OVERDUE_MIN * 60, cal));
+}
+function downWindows(rows, now2, cal) {
+  const out = {};
+  for (const r of rows) {
+    if (!MACHINE_LIST.includes(r.machine)) continue;
+    if (r.ended_at != null && r.ended_at < now2 - 3 * DAY2) continue;
+    const open = r.ended_at == null;
+    (out[r.machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now2, cal) : r.ended_at, open });
+  }
+  return out;
+}
+var openEnd = (cfg, m) => Math.max(0, ...(cfg.down?.[m] ?? []).filter((w) => w.open).map((w) => w.end));
+var pausedSince = (cfg, m, from) => (cfg.down?.[m] ?? []).reduce((a, w) => a + (w.end > from ? effectiveSeconds(Math.max(w.start, from), w.end, cfg.cal) : 0), 0);
+var downIn = (cfg, m, from, to) => (cfg.down?.[m] ?? []).filter((w) => w.open).reduce((a, w) => a + effectiveSeconds(Math.max(w.start, from), Math.min(w.end, to), cfg.cal), 0);
+var BK_ID = 1e6;
+var bkJobId = (id) => -(BK_ID + id);
+var bkActive = (r, now2) => r.status === "aktif" && r.expires_at > now2;
+function bookingJobs(rows, now2) {
+  return rows.filter((r) => bkActive(r, now2)).map((r) => ({
+    id: bkJobId(r.id),
+    order_no: r.bk_no,
+    service: r.service,
+    status: "booking",
+    stage: r.service === "dtf" ? "dtf" : "subp",
+    meter: Number(r.meter),
+    rework_m: null,
+    priority: 0,
+    approved_at: null,
+    started_at: null,
+    created_at: r.created_at,
+    finished_at: null,
+    paid: false,
+    booking: true,
+    expires_at: r.expires_at,
+    customer_id: r.customer_id,
+    customer_name: r.customer_name,
+    deadline: null,
+    slot_at: null
+  }));
+}
+var chainOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
+var slotKey = (j) => j.slot_at ?? j.created_at;
+var curingAfterPrint = (j) => j.status === "curing" && !!j.finished_at;
+var isRunning = (j) => j.status === "produksi" || j.status === "curing" && !j.finished_at;
+function queueOrder(jobs) {
+  return jobs.filter((j) => CONFIRMED.includes(j.status) && !curingAfterPrint(j) || PENDING.includes(j.status) || j.status === "booking").sort((a, b) => Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
+}
+function plan(jobs, now2, cfg) {
+  const confirmed = queueOrder(jobs);
+  const pending = [];
+  const cursor = { dtf: Math.max(now2, openEnd(cfg, "dtf")), subp: Math.max(now2, openEnd(cfg, "subp")), cal: Math.max(now2, openEnd(cfg, "cal")) };
+  const slots = [];
+  const last = /* @__PURE__ */ new Map();
+  for (const j of [...confirmed, ...pending]) {
+    const meter = j.rework_m ?? j.meter;
+    let previous = now2;
+    for (const m of chainOf(j.service, j.stage)) {
+      const norm3 = cfg.norms[m];
+      if (!norm3) continue;
+      const running = isRunning(j) && m === j.stage;
+      const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
+      const end = running ? Math.max(now2, openEnd(cfg, m), addWorkSeconds(start, meter * norm3 + pausedSince(cfg, m, start), cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
+      cursor[m] = Math.max(cursor[m], end);
+      previous = end;
+      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
+    }
+    last.set(j.id, previous);
+  }
+  return { slots, cursor, last };
+}
+function readyFor(jobs, now2, cfg, service, meter) {
+  const stages = chainOf(service, service === "dtf" ? "dtf" : "subp").filter((m) => cfg.norms[m]);
+  if (!stages.length) return null;
+  const probe = { id: -1, order_no: "", service, status: "cek", stage: service === "dtf" ? "dtf" : "subp", meter, rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: now2, finished_at: null, paid: true };
+  const printed = plan([...jobs, probe], now2, cfg).last.get(-1);
+  return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
+}
+var dayStart = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
+function slaDue(now2, cal) {
+  const today2 = dayStart(localDay(now2, cal), cal);
+  let from = now2 - today2 < 12 * 36e5 ? today2 : today2 + DAY2;
+  for (let i = 0; i < 60; i++, from += DAY2) if (effectiveSeconds(from, from + DAY2, cal)) return closing(from, cal);
+  return from;
+}
+function closing(start, cal) {
+  const index = Math.floor((start + cal.offsetMin * 6e4) / DAY2);
+  const blocks = cal.days?.[index] ?? cal.blocks;
+  return start + Math.max(...blocks.map((b) => b[1])) * 6e4;
+}
+function days(jobs, now2, cfg, count = 7) {
+  const { slots } = plan(jobs, now2, cfg);
+  const out = [];
+  const round = (n) => Math.round(n * 10) / 10;
+  for (const m of MACHINE_LIST) {
+    const norm3 = cfg.norms[m];
+    if (!norm3) continue;
+    const perMeter = norm3 * 100 / cfg.pct;
+    let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
+    for (let n = 0, guard2 = 0; n < count && guard2 < 60; guard2++, start += DAY2) {
+      const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
+      if (!seconds) continue;
+      n++;
+      const capacity = seconds / perMeter;
+      const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY2), cfg.cal), 0) / perMeter;
+      const isToday = start <= now2;
+      const done = isToday ? jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0) : 0;
+      const down = downIn(cfg, m, Math.max(start, now2), start + DAY2) / perMeter;
+      let free = capacity - booked - done - down;
+      if (isToday) free = Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - down);
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
+    }
+  }
+  return out;
+}
+function suggestDeadline(ready, cal) {
+  const step2 = 30 * 6e4;
+  const t = Math.ceil((ready + 15 * 6e4) / step2) * step2 + cal.offsetMin * 6e4;
+  return new Date(t).toISOString().slice(0, 16).replace("T", " ");
+}
+var deadlineTime = (d, cal) => Date.parse(`${d.slice(0, 10)}T${d.slice(11) || "23:59"}:00Z`) - cal.offsetMin * 6e4;
+var showTime = (ms, cal) => {
+  const s = new Date(ms + cal.offsetMin * 6e4).toISOString();
+  return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16).replace(":", ".")}`;
+};
+var RUNNING = ["produksi", "curing"];
+var finMin = (service, cfg) => service === "dtf" ? cfg.finDtf + (cfg.cureDtf ?? 0) : cfg.finSub;
+var dueOf = (j, cal) => j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal);
+var finishOf = (j, last, cfg) => addWorkSeconds(last.get(j.id), finMin(j.service, cfg) * 60, cfg.cal);
+function suggestShifts(jobs, now2, cfg, limit = 5) {
+  const base = plan(jobs, now2, cfg);
+  const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
+  const finish0 = new Map(queue.map((j) => [j.id, finishOf(j, base.last, cfg)]));
+  const late = queue.filter((j) => !j.booking && finish0.get(j.id) > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
+  const out = [];
+  for (const L of late.slice(0, limit)) {
+    const idx = queue.findIndex((j) => j.id === L.id);
+    for (let p = idx - 1; p >= 0; p--) {
+      const K = queue[p];
+      if (K.priority > L.priority) break;
+      const trial = jobs.map((j) => j.id === L.id ? { ...j, slot_at: slotKey(K) - 1 } : j);
+      const t = plan(trial, now2, cfg);
+      const fin = (j) => finishOf(j, t.last, cfg);
+      if (fin(L) > dueOf(L, cfg.cal)) continue;
+      const harmed = queue.some((j) => j.id !== L.id && !j.booking && finish0.get(j.id) <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
+      if (harmed) continue;
+      out.push({
+        id: L.id,
+        order_no: L.order_no,
+        meter: L.rework_m ?? L.meter,
+        due: dueOf(L, cfg.cal),
+        before: K.id,
+        before_no: K.order_no,
+        finish_now: finish0.get(L.id),
+        finish_after: fin(L),
+        moved: queue.slice(p, idx).map((j) => ({ id: j.id, order_no: j.order_no, meter: j.rework_m ?? j.meter, due: dueOf(j, cfg.cal), finish_now: finish0.get(j.id), finish_after: fin(j) }))
+      });
+      break;
+    }
+  }
+  return out;
+}
+function board(jobs, now2, cfg, count = 7) {
+  const { slots, last } = plan(jobs, now2, cfg);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  const round = (n) => Math.round(n * 10) / 10;
+  const lateIds = new Set(jobs.filter((j) => !j.booking && !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
+  const out = [];
+  for (const m of MACHINE_LIST) {
+    const norm3 = cfg.norms[m];
+    if (!norm3) continue;
+    const perMeter = norm3 * 100 / cfg.pct;
+    let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
+    for (let n = 0, guard2 = 0; n < count && guard2 < 60; guard2++, start += DAY2) {
+      const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
+      if (!seconds) continue;
+      n++;
+      const capacity = seconds / perMeter;
+      const isToday = start <= now2;
+      const segs = [];
+      let doneM = 0;
+      let booked = 0;
+      const open = addWorkSeconds(start, 0, cfg.cal);
+      let lastEnd = open;
+      if (isToday) {
+        doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
+        if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
+      }
+      const from0 = Math.max(start, now2), downM = downIn(cfg, m, from0, start + DAY2) / perMeter;
+      if (downM >= 0.05) {
+        const w = (cfg.down?.[m] ?? []).find((x) => x.open);
+        segs.push({ kind: "down", meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY2) });
+      }
+      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
+        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY2), cfg.cal) / perMeter;
+        if (meter < 0.05) continue;
+        const j = byId.get(sl.id);
+        const kind = j.booking ? "book" : RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
+        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY2);
+        const seg = { kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: j.booking ? null : dueOf(j, cfg.cal), unpaid: !j.paid && !j.booking, start: from, end: to };
+        if (j.booking) Object.assign(seg, { expires: j.expires_at, cust: j.customer_id });
+        segs.push(seg);
+        booked += meter;
+        lastEnd = Math.max(lastEnd, to);
+      }
+      let free = capacity - doneM - booked - downM;
+      let lost = 0;
+      if (isToday) {
+        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - downM));
+        lost = free - fr;
+        free = fr;
+      }
+      if (free > 0.05) segs.push({ kind: "free", meter: round(free), start: Math.max(lastEnd, isToday ? now2 : open), end: closing(start, cfg.cal) });
+      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost), start: open, end: now2 });
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
+    }
+  }
+  return out;
+}
+function bkBoard(rows, custId) {
+  return rows.map((row) => ({
+    day: row.day,
+    machine: row.machine,
+    today: row.today,
+    capacity: row.capacity,
+    free: row.free,
+    segs: row.segs.map((g) => {
+      if (g.kind === "book" && g.cust === custId) return { kind: "book", mine: true, meter: g.meter, order_no: g.order_no, expires: g.expires, start: g.start, end: g.end };
+      if (["run", "sch", "late", "book", "down"].includes(g.kind)) return { kind: "busy", meter: g.meter, start: g.start, end: g.end };
+      return { kind: g.kind, meter: g.meter, start: g.start, end: g.end };
+    })
+  }));
+}
+
 // src/lib/materials.ts
 var PACKAGE_SKUS = ["SDP-SUB-TSU-01"];
 var isMaterial = (k) => !k.kind || k.kind === "rm";
 var round3 = (n) => Math.round(n * 1e3) / 1e3;
-var CONFIRMED = ["antrian", "produksi", "curing"];
-var PENDING = ["cek", "revisi", "bayar"];
+var CONFIRMED2 = ["antrian", "produksi", "curing"];
+var PENDING2 = ["cek", "revisi", "bayar"];
 function candidates(skus, stage, fabric) {
   const list = skus.filter((k) => isMaterial(k) && k.machine === stage && k.unit === "meter" && !PACKAGE_SKUS.includes(k.code)).map((k) => k.code);
   return stage === "cal" && fabric && list.includes(fabric) ? [fabric] : list;
@@ -32405,8 +32649,8 @@ var stagesOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal"
 function allocate(jobs, lots, skus, now2, holdMin) {
   const left = new Map(lots.filter((l) => l.status === "tersedia" && l.qty_left > 0).map((l) => [l.lot_code, l.qty_left]));
   const usable = lots.filter((l) => left.has(l.lot_code)).sort((a, b) => a.received_at - b.received_at || (a.lot_code < b.lot_code ? -1 : 1));
-  const confirmed = jobs.filter((j) => CONFIRMED.includes(j.status) && !(j.status === "curing" && j.finished_at)).sort((a, b) => Number(b.status !== "antrian") - Number(a.status !== "antrian") || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
-  const pending = jobs.filter((j) => PENDING.includes(j.status) && (j.paid || now2 - j.created_at < holdMin * 6e4)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
+  const confirmed = jobs.filter((j) => CONFIRMED2.includes(j.status) && !(j.status === "curing" && j.finished_at)).sort((a, b) => Number(b.status !== "antrian") - Number(a.status !== "antrian") || b.priority - a.priority || (a.approved_at ?? 0) - (b.approved_at ?? 0) || a.id - b.id);
+  const pending = jobs.filter((j) => PENDING2.includes(j.status) && (j.paid || now2 - j.created_at < holdMin * 6e4)).sort((a, b) => a.created_at - b.created_at || a.id - b.id);
   const needs = [];
   const booked = {};
   for (const j of [...confirmed, ...pending]) {
@@ -33052,206 +33296,6 @@ inventoryRoutes.post("/adjustment", async (c) => {
   return c.json(out, 201);
 });
 
-// src/lib/capacity.ts
-var MACHINE_LIST = ["dtf", "subp", "cal"];
-var DAY2 = 864e5;
-var CONFIRMED2 = ["antrian", "produksi", "curing"];
-var PENDING2 = ["cek", "revisi", "bayar"];
-var OVERDUE_MIN = 15;
-function expectedEnd(r, now2, cal) {
-  const est = addWorkSeconds(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal);
-  return Math.max(est, addWorkSeconds(now2, OVERDUE_MIN * 60, cal));
-}
-function downWindows(rows, now2, cal) {
-  const out = {};
-  for (const r of rows) {
-    if (!MACHINE_LIST.includes(r.machine)) continue;
-    if (r.ended_at != null && r.ended_at < now2 - 3 * DAY2) continue;
-    const open = r.ended_at == null;
-    (out[r.machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now2, cal) : r.ended_at, open });
-  }
-  return out;
-}
-var openEnd = (cfg, m) => Math.max(0, ...(cfg.down?.[m] ?? []).filter((w) => w.open).map((w) => w.end));
-var pausedSince = (cfg, m, from) => (cfg.down?.[m] ?? []).reduce((a, w) => a + (w.end > from ? effectiveSeconds(Math.max(w.start, from), w.end, cfg.cal) : 0), 0);
-var downIn = (cfg, m, from, to) => (cfg.down?.[m] ?? []).filter((w) => w.open).reduce((a, w) => a + effectiveSeconds(Math.max(w.start, from), Math.min(w.end, to), cfg.cal), 0);
-var chainOf = (service, stage) => service === "dtf" ? ["dtf"] : stage === "cal" ? ["cal"] : ["subp", "cal"];
-var slotKey = (j) => j.slot_at ?? j.created_at;
-var curingAfterPrint = (j) => j.status === "curing" && !!j.finished_at;
-var isRunning = (j) => j.status === "produksi" || j.status === "curing" && !j.finished_at;
-function queueOrder(jobs) {
-  return jobs.filter((j) => CONFIRMED2.includes(j.status) && !curingAfterPrint(j) || PENDING2.includes(j.status)).sort((a, b) => Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
-}
-function plan(jobs, now2, cfg) {
-  const confirmed = queueOrder(jobs);
-  const pending = [];
-  const cursor = { dtf: Math.max(now2, openEnd(cfg, "dtf")), subp: Math.max(now2, openEnd(cfg, "subp")), cal: Math.max(now2, openEnd(cfg, "cal")) };
-  const slots = [];
-  const last = /* @__PURE__ */ new Map();
-  for (const j of [...confirmed, ...pending]) {
-    const meter = j.rework_m ?? j.meter;
-    let previous = now2;
-    for (const m of chainOf(j.service, j.stage)) {
-      const norm3 = cfg.norms[m];
-      if (!norm3) continue;
-      const running = isRunning(j) && m === j.stage;
-      const start = running ? j.started_at : addWorkSeconds(Math.max(cursor[m], previous), 0, cfg.cal);
-      const end = running ? Math.max(now2, openEnd(cfg, m), addWorkSeconds(start, meter * norm3 + pausedSince(cfg, m, start), cfg.cal)) : addWorkSeconds(start, meter * norm3 * 100 / cfg.pct, cfg.cal);
-      cursor[m] = Math.max(cursor[m], end);
-      previous = end;
-      slots.push({ id: j.id, order_no: j.order_no, machine: m, start, end, meter, hold: !j.paid });
-    }
-    last.set(j.id, previous);
-  }
-  return { slots, cursor, last };
-}
-function readyFor(jobs, now2, cfg, service, meter) {
-  const stages = chainOf(service, service === "dtf" ? "dtf" : "subp").filter((m) => cfg.norms[m]);
-  if (!stages.length) return null;
-  const probe = { id: -1, order_no: "", service, status: "cek", stage: service === "dtf" ? "dtf" : "subp", meter, rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: now2, finished_at: null, paid: true };
-  const printed = plan([...jobs, probe], now2, cfg).last.get(-1);
-  return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
-}
-var dayStart = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
-function slaDue(now2, cal) {
-  const today2 = dayStart(localDay(now2, cal), cal);
-  let from = now2 - today2 < 12 * 36e5 ? today2 : today2 + DAY2;
-  for (let i = 0; i < 60; i++, from += DAY2) if (effectiveSeconds(from, from + DAY2, cal)) return closing(from, cal);
-  return from;
-}
-function closing(start, cal) {
-  const index = Math.floor((start + cal.offsetMin * 6e4) / DAY2);
-  const blocks = cal.days?.[index] ?? cal.blocks;
-  return start + Math.max(...blocks.map((b) => b[1])) * 6e4;
-}
-function days(jobs, now2, cfg, count = 7) {
-  const { slots } = plan(jobs, now2, cfg);
-  const out = [];
-  const round = (n) => Math.round(n * 10) / 10;
-  for (const m of MACHINE_LIST) {
-    const norm3 = cfg.norms[m];
-    if (!norm3) continue;
-    const perMeter = norm3 * 100 / cfg.pct;
-    let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
-    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
-      const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
-      if (!seconds) continue;
-      n++;
-      const capacity = seconds / perMeter;
-      const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY2), cfg.cal), 0) / perMeter;
-      const isToday = start <= now2;
-      const done = isToday ? jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0) : 0;
-      const down = downIn(cfg, m, Math.max(start, now2), start + DAY2) / perMeter;
-      let free = capacity - booked - done - down;
-      if (isToday) free = Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - down);
-      out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
-    }
-  }
-  return out;
-}
-function suggestDeadline(ready, cal) {
-  const step2 = 30 * 6e4;
-  const t = Math.ceil((ready + 15 * 6e4) / step2) * step2 + cal.offsetMin * 6e4;
-  return new Date(t).toISOString().slice(0, 16).replace("T", " ");
-}
-var deadlineTime = (d, cal) => Date.parse(`${d.slice(0, 10)}T${d.slice(11) || "23:59"}:00Z`) - cal.offsetMin * 6e4;
-var showTime = (ms, cal) => {
-  const s = new Date(ms + cal.offsetMin * 6e4).toISOString();
-  return `${s.slice(8, 10)}/${s.slice(5, 7)} ${s.slice(11, 16).replace(":", ".")}`;
-};
-var RUNNING = ["produksi", "curing"];
-var finMin = (service, cfg) => service === "dtf" ? cfg.finDtf + (cfg.cureDtf ?? 0) : cfg.finSub;
-var dueOf = (j, cal) => j.deadline ? deadlineTime(j.deadline, cal) : slaDue(j.created_at, cal);
-var finishOf = (j, last, cfg) => addWorkSeconds(last.get(j.id), finMin(j.service, cfg) * 60, cfg.cal);
-function suggestShifts(jobs, now2, cfg, limit = 5) {
-  const base = plan(jobs, now2, cfg);
-  const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
-  const finish0 = new Map(queue.map((j) => [j.id, finishOf(j, base.last, cfg)]));
-  const late = queue.filter((j) => finish0.get(j.id) > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
-  const out = [];
-  for (const L of late.slice(0, limit)) {
-    const idx = queue.findIndex((j) => j.id === L.id);
-    for (let p = idx - 1; p >= 0; p--) {
-      const K = queue[p];
-      if (K.priority > L.priority) break;
-      const trial = jobs.map((j) => j.id === L.id ? { ...j, slot_at: slotKey(K) - 1 } : j);
-      const t = plan(trial, now2, cfg);
-      const fin = (j) => finishOf(j, t.last, cfg);
-      if (fin(L) > dueOf(L, cfg.cal)) continue;
-      const harmed = queue.some((j) => j.id !== L.id && finish0.get(j.id) <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
-      if (harmed) continue;
-      out.push({
-        id: L.id,
-        order_no: L.order_no,
-        meter: L.rework_m ?? L.meter,
-        due: dueOf(L, cfg.cal),
-        before: K.id,
-        before_no: K.order_no,
-        finish_now: finish0.get(L.id),
-        finish_after: fin(L),
-        moved: queue.slice(p, idx).map((j) => ({ id: j.id, order_no: j.order_no, meter: j.rework_m ?? j.meter, due: dueOf(j, cfg.cal), finish_now: finish0.get(j.id), finish_after: fin(j) }))
-      });
-      break;
-    }
-  }
-  return out;
-}
-function board(jobs, now2, cfg, count = 7) {
-  const { slots, last } = plan(jobs, now2, cfg);
-  const byId = new Map(jobs.map((j) => [j.id, j]));
-  const round = (n) => Math.round(n * 10) / 10;
-  const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
-  const out = [];
-  for (const m of MACHINE_LIST) {
-    const norm3 = cfg.norms[m];
-    if (!norm3) continue;
-    const perMeter = norm3 * 100 / cfg.pct;
-    let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
-    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
-      const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
-      if (!seconds) continue;
-      n++;
-      const capacity = seconds / perMeter;
-      const isToday = start <= now2;
-      const segs = [];
-      let doneM = 0;
-      let booked = 0;
-      const open = addWorkSeconds(start, 0, cfg.cal);
-      let lastEnd = open;
-      if (isToday) {
-        doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
-        if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
-      }
-      const from0 = Math.max(start, now2), downM = downIn(cfg, m, from0, start + DAY2) / perMeter;
-      if (downM >= 0.05) {
-        const w = (cfg.down?.[m] ?? []).find((x) => x.open);
-        segs.push({ kind: "down", meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY2) });
-      }
-      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
-        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY2), cfg.cal) / perMeter;
-        if (meter < 0.05) continue;
-        const j = byId.get(sl.id);
-        const kind = RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
-        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY2);
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
-        booked += meter;
-        lastEnd = Math.max(lastEnd, to);
-      }
-      let free = capacity - doneM - booked - downM;
-      let lost = 0;
-      if (isToday) {
-        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - downM));
-        lost = free - fr;
-        free = fr;
-      }
-      if (free > 0.05) segs.push({ kind: "free", meter: round(free), start: Math.max(lastEnd, isToday ? now2 : open), end: closing(start, cfg.cal) });
-      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost), start: open, end: now2 });
-      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
-    }
-  }
-  return out;
-}
-
 // src/lib/film.ts
 var FILM_ACTIVITY = {
   nozzle: { label: "Cek nozzle", setting: "filmNozzleCm" },
@@ -33712,7 +33756,9 @@ async function activeJobs(db) {
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
   ).bind(now() - 864e5).all();
-  return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
+  const t = now();
+  const bk = (await db.prepare("SELECT id, bk_no, customer_id, customer_name, service, meter, status, created_at, expires_at FROM bookings WHERE status = 'aktif' AND expires_at > ? ORDER BY id").bind(t).all()).results.map((r) => ({ ...r, id: Number(r.id), customer_id: Number(r.customer_id), meter: Number(r.meter), created_at: Number(r.created_at), expires_at: Number(r.expires_at) }));
+  return [...rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total })), ...bookingJobs(bk, t)];
 }
 async function evaluate(db, raw2, service, meter, deadline) {
   const t = now();
@@ -33814,6 +33860,128 @@ capacityRoutes.post("/shift", async (c) => {
     await audit(db, u.id, "slot_shifted", "order", id, { before });
   });
   return c.json({ ok: true });
+});
+
+// src/routes/bookings.ts
+var STAFF = ["cs", "spv"];
+var DONE_STATUS = ["produksi", "curing", "qc", "serah", "selesai", "ditolak"];
+async function bookingRows(db, where = "", ...binds) {
+  const rows = (await db.prepare(`SELECT * FROM bookings ${where}`).bind(...binds).all()).results;
+  return rows.map((r) => ({ ...r, id: Number(r.id), customer_id: Number(r.customer_id), meter: Number(r.meter), created_at: Number(r.created_at), expires_at: Number(r.expires_at), closed_at: r.closed_at == null ? null : Number(r.closed_at) }));
+}
+var bkStatus = (r, t) => r.status === "aktif" && r.expires_at <= t ? "hangus" : r.status;
+var bkView = (r, t) => ({
+  id: r.id,
+  no: r.bk_no,
+  custCode: r.customer_code,
+  customer: r.customer_name,
+  service: r.service,
+  meter: r.meter,
+  note: r.note ?? "",
+  status: bkStatus(r, t),
+  by: r.created_by,
+  created: r.created_at,
+  expires: r.expires_at,
+  closedBy: r.closed_by ?? null,
+  closed: r.closed_at ?? null,
+  order: r.order_no ?? null
+});
+async function bookingState(db, t) {
+  const rows = await bookingRows(db, "WHERE (status = 'aktif' AND expires_at > ?) OR id IN (SELECT id FROM bookings WHERE NOT (status = 'aktif' AND expires_at > ?) ORDER BY id DESC LIMIT 50) ORDER BY id DESC", t, t);
+  return rows.map((r) => bkView(r, t));
+}
+async function customerOf(db, u) {
+  const code = (u.store ?? "").trim().toUpperCase();
+  return code ? db.prepare("SELECT id, code, name FROM customers WHERE UPPER(code) = ?").bind(code).first() : null;
+}
+async function customerCode(db, code) {
+  const c = await customerOf(db, { store: code });
+  if (!c) throw bad("Akun customer wajib diisi kode customer yang ada di Database Customer");
+  return c.code;
+}
+async function sweep(db, t) {
+  await db.prepare("UPDATE bookings SET status = 'hangus', closed_at = expires_at, closed_by = 'SISTEM' WHERE status = 'aktif' AND expires_at <= ?").bind(t).run();
+}
+async function link(db, r, o, by, t) {
+  if (!DONE_STATUS.includes(o.status) && r.created_at < Number(o.slot_at ?? o.created_at)) await db.prepare("UPDATE orders SET slot_at = ? WHERE id = ?").bind(r.created_at, o.id).run();
+  await db.prepare("UPDATE bookings SET status = 'order', order_no = ?, closed_by = ?, closed_at = ? WHERE id = ?").bind(o.order_no, by, t, r.id).run();
+}
+async function autoLink(db, orderId, by) {
+  const o = await db.prepare("SELECT id, order_no, service, status, customer_id, created_at, slot_at FROM orders WHERE id = ?").bind(orderId).first();
+  if (!o?.customer_id) return null;
+  const t = now();
+  const [r] = await bookingRows(db, "WHERE status = 'aktif' AND expires_at > ? AND customer_id = ? AND service = ? ORDER BY created_at, id LIMIT 1", t, o.customer_id, o.service);
+  if (!r) return null;
+  await link(db, r, o, by, t);
+  return r.bk_no;
+}
+var bookingRoutes = new Hono3();
+bookingRoutes.use("*", authn);
+var guard = async (c) => {
+  const u = c.get("user");
+  if (u.role === "customer") await allow(c, ["customer"], "booking");
+  else await allow(c, [...STAFF], "papan");
+  return u;
+};
+bookingRoutes.post("/", async (c) => {
+  const u = await guard(c);
+  const b = await readJson(c);
+  const service = oneOf(b, "service", ["dtf", "sub"]);
+  const meter = Math.round(reqNum(b, "meter") * 100) / 100;
+  const note = optStr(b, "note", 300);
+  const out = await c.env.DB.tx(async (db) => {
+    await db.prepare("SELECT pg_advisory_xact_lock(7314)").run();
+    const t = now();
+    await sweep(db, t);
+    const cust = u.role === "customer" ? await customerOf(db, u) : await customerOf(db, { store: reqStr(b, "customer_code", 40) });
+    if (!cust) throw u.role === "customer" ? forbidden("Akun ini belum terhubung ke data customer. Hubungi CS SDP.") : bad("Kode customer tidak ditemukan");
+    const raw2 = await loadSettings(db), s = numericSettings(raw2);
+    if (meter < 0.1) throw bad("Panjang booking minimal 0,1 m");
+    if (meter > s.bookingMaxM) throw bad(`Panjang booking maksimal ${s.bookingMaxM} m. Untuk lebih panjang hubungi CS SDP.`);
+    const mine = (await bookingRows(db, "WHERE customer_id = ? AND status = 'aktif' AND expires_at > ?", cust.id, t)).length;
+    if (mine >= s.bookingMax) throw conflict(`Customer ini sudah punya ${mine} booking aktif (maksimal ${s.bookingMax}). Selesaikan atau batalkan dulu.`);
+    const cal = calendarOf(raw2), cfg = { ...planConfig(raw2), down: await maintDown(db, t, cal) };
+    const ready = readyFor(await activeJobs(db), t, cfg, service, meter);
+    const day = localDay(t, cal), pre = `BK-${day.slice(2, 4)}${day.slice(5, 7)}${day.slice(8, 10)}-`;
+    const last = await db.prepare("SELECT bk_no FROM bookings WHERE bk_no LIKE ? ORDER BY bk_no DESC LIMIT 1").bind(pre + "%").first();
+    const no = pre + String((last ? Number(last.bk_no.slice(pre.length)) || 0 : 0) + 1).padStart(2, "0");
+    const expires = t + s.bookingMin * 6e4;
+    await db.prepare(`INSERT INTO bookings (bk_no, customer_id, customer_code, customer_name, service, meter, note, status, created_by, created_at, expires_at)
+      VALUES (?,?,?,?,?,?,?, 'aktif', ?,?,?)`).bind(no, cust.id, cust.code, cust.name, service, meter, note, u.code, t, expires).run();
+    await audit(db, u.id, "booking_created", "booking", no, { customer: cust.code, service, meter });
+    return { ok: true, no, expires, ready };
+  });
+  return c.json(out, 201);
+});
+bookingRoutes.post("/:id/:action{cancel|link}", async (c) => {
+  const u = await guard(c);
+  const id = intParam(c, "id");
+  const action = c.req.param("action");
+  const b = await readJson(c);
+  const out = await c.env.DB.tx(async (db) => {
+    const t = now();
+    await sweep(db, t);
+    const [r] = await bookingRows(db, "WHERE id = ? FOR UPDATE", id);
+    if (!r) throw notFound("Booking tidak ditemukan");
+    if (u.role === "customer" && r.customer_id !== (await customerOf(db, u))?.id) throw notFound("Booking tidak ditemukan");
+    if (r.status !== "aktif") throw conflict(`Booking ${r.bk_no} sudah ${r.status === "order" ? "jadi order " + r.order_no : r.status}`);
+    if (action === "cancel") {
+      await db.prepare("UPDATE bookings SET status = 'batal', closed_by = ?, closed_at = ? WHERE id = ?").bind(u.code, t, id).run();
+      await audit(db, u.id, "booking_cancelled", "booking", r.bk_no);
+      return { ok: true };
+    }
+    if (u.role === "customer") throw forbidden();
+    const orderNo = reqStr(b, "order_no", 40);
+    const o = await db.prepare("SELECT id, order_no, service, status, created_at, slot_at FROM orders WHERE order_no = ?").bind(orderNo).first();
+    if (!o) throw notFound(`Order ${orderNo} tidak ditemukan`);
+    if (o.service !== r.service) throw bad("Layanan order berbeda dengan booking");
+    if (o.status === "selesai" || o.status === "ditolak") throw conflict("Order ini sudah " + o.status);
+    if (await db.prepare("SELECT 1 FROM bookings WHERE order_no = ?").bind(orderNo).first()) throw conflict("Order ini sudah ditautkan ke booking lain");
+    await link(db, r, o, u.code, t);
+    await audit(db, u.id, "booking_linked", "booking", r.bk_no, { order: orderNo });
+    return { ok: true, order: orderNo };
+  });
+  return c.json(out);
 });
 
 // src/lib/sold.ts
@@ -34221,7 +34389,8 @@ orderRoutes.post("/", async (c) => {
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, "0")}`;
     await db.prepare("UPDATE orders SET order_no = ? WHERE id = ?").bind(orderNo, id).run();
     await audit(db, u.id, "order_created", "order", id);
-    return { id, order_no: orderNo, track_code: track, total, film: film2 };
+    const booking = await autoLink(db, id, u.code);
+    return { id, order_no: orderNo, track_code: track, total, film: film2, booking };
   });
   return c.json(result, 201);
 });
@@ -34827,7 +34996,7 @@ opsRoutes.post("/admin/users", async (c) => {
   if (problem) throw bad(problem);
   if (await c.env.DB.prepare("SELECT 1 FROM users WHERE code = ?").bind(code).first()) throw conflict("Kode sudah dipakai");
   const h = await hashPassword(password);
-  const r = await c.env.DB.prepare("INSERT INTO users (code, name, role, store, active, pass_hash, pass_salt, pass_iter, must_change_password, created_at) VALUES (?,?,?,?,1,?,?,?,1,?)").bind(code, reqStr(b, "name", 120), role, optStr(b, "store", 100), h.hash, h.salt, h.iter, now()).run();
+  const r = await c.env.DB.prepare("INSERT INTO users (code, name, role, store, active, pass_hash, pass_salt, pass_iter, must_change_password, created_at) VALUES (?,?,?,?,1,?,?,?,1,?)").bind(code, reqStr(b, "name", 120), role, role === "customer" ? await customerCode(c.env.DB, optStr(b, "store", 100)) : optStr(b, "store", 100), h.hash, h.salt, h.iter, now()).run();
   await audit(c.env.DB, c.get("user").id, "user_created", "user", r.meta.last_row_id, { role });
   return c.json({ ok: true }, 201);
 });
@@ -34852,7 +35021,12 @@ opsRoutes.patch("/admin/users/:id", async (c) => {
     sets.push("name = ?");
     vals.push(reqStr(b, "name", 120));
   }
-  if (b.store !== void 0) {
+  const target = await c.env.DB.prepare("SELECT role, store FROM users WHERE id = ?").bind(id).first();
+  const newRole = b.role !== void 0 ? b.role : target.role;
+  if (newRole === "customer" && (b.store !== void 0 || b.role !== void 0)) {
+    sets.push("store = ?");
+    vals.push(await customerCode(c.env.DB, b.store !== void 0 ? optStr(b, "store", 100) : target.store));
+  } else if (b.store !== void 0) {
     sets.push("store = ?");
     vals.push(optStr(b, "store", 100));
   }
@@ -34876,7 +35050,7 @@ opsRoutes.patch("/admin/users/:id", async (c) => {
 opsRoutes.put("/admin/access", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
-  const role = oneOf(b, "role", ROLES.filter((r) => r !== "master"));
+  const role = oneOf(b, "role", ROLES.filter((r) => r !== "master" && r !== "customer"));
   if (!Array.isArray(b.pages) || !b.pages.length || !b.pages.every((p) => GRANTABLE.includes(p))) throw bad("Daftar menu tidak valid (minimal satu)");
   await c.env.DB.prepare("INSERT INTO role_access (role, pages) VALUES (?,?) ON CONFLICT (role) DO UPDATE SET pages = excluded.pages").bind(role, JSON.stringify([...new Set(b.pages)])).run();
   await audit(c.env.DB, c.get("user").id, "access_updated", "role", role, b.pages);
@@ -34897,7 +35071,7 @@ var validBlocks = (v) => {
   });
 };
 var FILM_CUT_KEYS = ["filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm"];
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi", "bookingMin", "bookingMax", "bookingMaxM"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -34915,6 +35089,8 @@ opsRoutes.put("/admin/settings", async (c) => {
     } else if (k === "work_blocks") {
       if (typeof v !== "string" || !validBlocks(v)) throw bad("Jam produksi ditulis seperti 09:00-12:00,13:00-21:30");
     } else if (k === "capPct" && v !== null && v > 100) throw bad("Persen kapasitas maksimal 100");
+    if (k === "bookingMin" && v !== null && !(Number.isInteger(v) && v >= 1 && v <= 1440)) throw bad("Batas waktu booking diisi 1 sampai 1440 menit");
+    if (k === "bookingMax" && v !== null && !(Number.isInteger(v) && v >= 1 && v <= 20)) throw bad("Booking aktif per customer diisi 1 sampai 20");
     const margin = k === "filmGapCm" || k === "filmNameCm";
     if (margin && v !== null && !(typeof v === "number" && v >= 0 && v <= 20)) throw bad("Margin film diisi 0 sampai 20 cm");
     const cut = FILM_CUT_KEYS.includes(k);
@@ -35234,12 +35410,12 @@ stateRoutes.get("/", async (c) => {
   const db = c.env.DB;
   const u = c.get("user");
   const master = u.role === "master";
-  const pages = master ? [...GRANTABLE, "atur", "pengguna", "akses", "data", "akun"] : [...await pagesOf(db, u.role), "akun"];
+  const pages = master ? [...GRANTABLE.filter((p) => p !== "booking"), "atur", "pengguna", "akses", "data", "akun"] : [...(await pagesOf(db, u.role)).filter((p) => p !== "booking" || u.role === "customer"), "akun"];
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance"],
-    api: 32,
+    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance", "booking"],
+    api: 33,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
@@ -35319,7 +35495,19 @@ stateRoutes.get("/", async (c) => {
     if (has("papan")) {
       Object.assign(out.capacity, { board: board(jobs, t, cfg), suggest: suggestShifts(jobs, t, cfg) });
       out.shifts = (await db.prepare("SELECT id, order_no AS id_order, reason, by_user AS by, at FROM logs WHERE type = 'Geser Slot' ORDER BY id DESC LIMIT 30").all()).results;
+      out.bookings = await bookingState(db, t);
     }
+  }
+  if (u.role === "customer" && has("booking")) {
+    const t = now(), cal = calendarOf(raw2), jobs = await activeJobs(db), cfg = { ...planConfig(raw2), down: await maintDown(db, t, cal) };
+    const cust = await customerOf(db, u), s = out.settings;
+    out.settings = { bookingMin: s.bookingMin, bookingMax: s.bookingMax, bookingMaxM: s.bookingMaxM, capPct: s.capPct };
+    out.kpi = null;
+    out.booking = {
+      customer: cust ? { code: cust.code, name: cust.name } : null,
+      board: bkBoard(board(jobs, t, cfg), cust ? Number(cust.id) : -1),
+      mine: cust ? (await bookingRows(db, "WHERE customer_id = ? ORDER BY id DESC LIMIT 20", cust.id)).map((r) => bkView(r, t)) : []
+    };
   }
   out.workBlocks = raw2.work_blocks || WORK_BLOCKS_DEFAULT;
   out.shift2Start = raw2.shift2_start || SHIFT2_DEFAULT;
@@ -35521,7 +35709,7 @@ manageRoutes.post("/reset", async (c) => {
   const b = await readJson(c);
   if (b.confirm !== "HAPUS SEMUA") throw bad("Ketik HAPUS SEMUA untuk melanjutkan");
   await c.env.DB.tx(async (db) => {
-    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "supply_loads", "maintenance", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
+    for (const t of ["payments", "logs", "stock_ledger", "cycle_lines", "cycle_counts", "film_loads", "supply_loads", "maintenance", "bookings", "lots", "qc_reports", "shift_reports", "orders", "files"]) await db.prepare(`DELETE FROM ${t}`).run();
     if (b.customers === true) await db.prepare("DELETE FROM customers").run();
     await db.prepare("UPDATE skus SET stock = 0").run();
     await audit(db, c.get("user").id, "manage_reset", "all", void 0, { customers: b.customers === true });
@@ -35966,6 +36154,7 @@ function createApp(getEnv) {
   app2.route("/api/cycle", cycleRoutes);
   app2.route("/api/moka", mokaRoutes);
   app2.route("/api/maintenance", maintenanceRoutes);
+  app2.route("/api/bookings", bookingRoutes);
   app2.route("/api/files", fileRoutes);
   app2.route("/api/manage", manageRoutes);
   app2.route("/api", opsRoutes);

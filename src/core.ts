@@ -105,7 +105,8 @@ export function numericSettings(s: Record<string, string>): Record<string, numbe
 // normSubPrint dan normPress: estimasi umum (menit per meter x 60) sampai norma aktual diukur; bisa diubah di Pengaturan.
 // filmGapCm dan filmNameCm: margin PET film DTF (spasi antar file per file, ruang nama customer per order), 0 = tidak dipakai.
 // filmNozzleCm, filmQcCm, filmNewCm, filmEndCm: potongan bawaan cek nozzle, test print QC, test PET film baru, margin akhir roll (cm).
-export const PLAN_DEFAULT: Record<string, number> = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+// bookingMin: booking customer hangus bila belum jadi order dalam sekian menit; bookingMax: booking aktif per customer; bookingMaxM: meter per booking.
+export const PLAN_DEFAULT: Record<string, number> = { bookingMin: 30, bookingMax: 2, bookingMaxM: 100, capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 /** Jam produksi efektif (menit prepare dan test print sudah dikeluarkan). */
 export const WORK_BLOCKS_DEFAULT = '09:00-12:00,13:00-21:30';
 export function overtimeOf(s: Record<string, string>): { day: string; start: string; end: string; reason: string; by: string }[] {
@@ -131,6 +132,8 @@ export function calendarOf(s: Record<string, string>): CalendarConfig {
 /** Menu yang boleh dibuka sebuah peran (pengaturan master, atau bawaan). */
 export async function pagesOf(db: Db, role: Role): Promise<Page[]> {
   if (role === 'master') return [];
+  // Akun customer selalu hanya menu Booking; Hak Akses tidak bisa menambah menu staf.
+  if (role === 'customer') return ['booking'];
   const row = await db.prepare('SELECT pages FROM role_access WHERE role = ?').bind(role).first<{ pages: string }>();
   const pages = row ? (JSON.parse(row.pages) as Page[]) : ACCESS_DEFAULT[role];
   return pages.filter((p) => (GRANTABLE as readonly string[]).includes(p)); // menu yang sudah dihapus (cekfile) diabaikan

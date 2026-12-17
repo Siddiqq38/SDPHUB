@@ -1,9 +1,10 @@
 // Aturan bisnis SDP (alur WIC-OPR-005). Fungsi murni dan konstanta; dipakai server dan diuji unit.
 
-export const ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'] as const;
+// 'customer': akun customer B2B (kolom store = kode customer); hanya papan kapasitas tanpa nama dan booking slot.
+export const ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat', 'customer'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle'] as const;
+export const GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle', 'booking'] as const;
 // 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk ke operator sudah final.
 export type Page = (typeof GRANTABLE)[number] | 'atur' | 'pengguna' | 'akses' | 'data' | 'akun';
 
@@ -17,6 +18,7 @@ export const ACCESS_DEFAULT: Record<Exclude<Role, 'master'>, Page[]> = {
   qc: ['qc', 'harian', 'produksi'],
   gudang: ['stok', 'cycle', 'serah'],
   fat: ['bayar', 'harian', 'laporan', 'analysis', 'cycle', 'layanan', 'lacak'],
+  customer: ['booking'],
 };
 
 // Menu yang menampilkan data order. Tanpa salah satunya, data order tidak dikirim ke browser.

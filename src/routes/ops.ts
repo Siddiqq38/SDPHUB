@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { customerCode } from './bookings.ts';
 import { hashPassword, passwordProblem, validUsername } from '../lib/auth.ts';
 import { localDay } from '../lib/calendar.ts';
 import { kpiCheck } from '../lib/analytics.ts';
@@ -107,7 +108,7 @@ opsRoutes.post('/admin/users', async (c) => {
   if (await c.env.DB.prepare('SELECT 1 FROM users WHERE code = ?').bind(code).first()) throw conflict('Kode sudah dipakai');
   const h = await hashPassword(password);
   const r = await c.env.DB.prepare('INSERT INTO users (code, name, role, store, active, pass_hash, pass_salt, pass_iter, must_change_password, created_at) VALUES (?,?,?,?,1,?,?,?,1,?)')
-    .bind(code, reqStr(b, 'name', 120), role, optStr(b, 'store', 100), h.hash, h.salt, h.iter, now()).run();
+    .bind(code, reqStr(b, 'name', 120), role, role === 'customer' ? await customerCode(c.env.DB, optStr(b, 'store', 100)) : optStr(b, 'store', 100), h.hash, h.salt, h.iter, now()).run();
   await audit(c.env.DB, c.get('user').id, 'user_created', 'user', r.meta.last_row_id, { role });
   return c.json({ ok: true }, 201);
 });
@@ -125,7 +126,10 @@ opsRoutes.patch('/admin/users/:id', async (c) => {
   if (b.active !== undefined) { sets.push('active = ?'); vals.push(b.active ? 1 : 0); }
   if (b.role !== undefined) { sets.push('role = ?'); vals.push(oneOf(b, 'role', ROLES)); }
   if (b.name !== undefined) { sets.push('name = ?'); vals.push(reqStr(b, 'name', 120)); }
-  if (b.store !== undefined) { sets.push('store = ?'); vals.push(optStr(b, 'store', 100)); }
+  const target = await c.env.DB.prepare('SELECT role, store FROM users WHERE id = ?').bind(id).first<{ role: string; store: string | null }>();
+  const newRole = b.role !== undefined ? b.role : target!.role;
+  if (newRole === 'customer' && (b.store !== undefined || b.role !== undefined)) { sets.push('store = ?'); vals.push(await customerCode(c.env.DB, b.store !== undefined ? optStr(b, 'store', 100) : target!.store)); }
+  else if (b.store !== undefined) { sets.push('store = ?'); vals.push(optStr(b, 'store', 100)); }
   if (b.new_password !== undefined) {
     const p = reqStr(b, 'new_password', 200);
     const problem = passwordProblem(p);
@@ -147,7 +151,7 @@ opsRoutes.patch('/admin/users/:id', async (c) => {
 opsRoutes.put('/admin/access', async (c) => {
   await allow(c, []);
   const b = await readJson(c);
-  const role = oneOf(b, 'role', ROLES.filter((r) => r !== 'master'));
+  const role = oneOf(b, 'role', ROLES.filter((r) => r !== 'master' && r !== 'customer'));
   if (!Array.isArray(b.pages) || !b.pages.length || !b.pages.every((p: any) => (GRANTABLE as readonly string[]).includes(p))) throw bad('Daftar menu tidak valid (minimal satu)');
   await c.env.DB.prepare('INSERT INTO role_access (role, pages) VALUES (?,?) ON CONFLICT (role) DO UPDATE SET pages = excluded.pages').bind(role, JSON.stringify([...new Set(b.pages)])).run();
   await audit(c.env.DB, c.get('user').id, 'access_updated', 'role', role, b.pages);
@@ -169,7 +173,7 @@ const validBlocks = (v: string) => {
   });
 };
 const FILM_CUT_KEYS = ['filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm'];
-const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'];
+const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi', 'bookingMin', 'bookingMax', 'bookingMaxM'];
 opsRoutes.put('/admin/settings', async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -187,6 +191,8 @@ opsRoutes.put('/admin/settings', async (c) => {
     } else if (k === 'work_blocks') {
       if (typeof v !== 'string' || !validBlocks(v)) throw bad('Jam produksi ditulis seperti 09:00-12:00,13:00-21:30');
     } else if (k === 'capPct' && v !== null && (v as number) > 100) throw bad('Persen kapasitas maksimal 100');
+    if (k === 'bookingMin' && v !== null && !(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 1440)) throw bad('Batas waktu booking diisi 1 sampai 1440 menit');
+    if (k === 'bookingMax' && v !== null && !(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 20)) throw bad('Booking aktif per customer diisi 1 sampai 20');
     const margin = k === 'filmGapCm' || k === 'filmNameCm';
     if (margin && v !== null && !(typeof v === 'number' && v >= 0 && v <= 20)) throw bad('Margin film diisi 0 sampai 20 cm');
     const cut = FILM_CUT_KEYS.includes(k);

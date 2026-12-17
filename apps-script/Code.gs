@@ -31,7 +31,8 @@ var SCHEMA = {
   cycle_counts: 'id#,cc_no,scope,status,note,created_by,created_at#,closed_by,closed_at#',
   cycle_lines: 'id#,cc_no,lot_code,sku_code,bin,system_qty#,gross_g#,counted_qty#,variance#,note,counted_by,counted_at#',
   kpi_notes: 'id#,period,start,kpi,note,by_user,at#',
-  maintenance: 'id#,mt_no,machine,cause,note,est_min#,started_by,started_at#,ended_by,ended_at#,action,film_cm#,reject_cm#,order_no'
+  maintenance: 'id#,mt_no,machine,cause,note,est_min#,started_by,started_at#,ended_by,ended_at#,action,film_cm#,reject_cm#,order_no',
+  bookings: 'id#,bk_no,customer_id#,customer_code,customer_name,service,meter#,note,status,created_by,created_at#,expires_at#,closed_by,closed_at#,order_no'
 };
 
 var PBKDF2_ITER = 20000;               // tersimpan per akun; server Supabase memverifikasi hash yang sama
@@ -43,8 +44,9 @@ var MAX_PHOTO_BYTES = 20 * 1024 * 1024; // foto QC dari HP disimpan sesuai aslin
 var PHOTO_TYPES = /^image\/(jpeg|png|webp|heic|heif)$/;
 
 // ---------- Aturan bisnis (harus sama dengan src/domain.ts) ----------
-var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat'];
-var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle'];
+// 'customer': akun customer B2B (kolom store = kode customer); hanya melihat papan kapasitas tanpa nama dan booking slot.
+var ROLES = ['master', 'manager', 'spv', 'cs', 'crm', 'store', 'op', 'qc', 'gudang', 'fat', 'customer'];
+var GRANTABLE = ['dashboard', 'harian', 'laporan', 'analysis', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'stok', 'loss', 'layanan', 'lacak', 'papan', 'cycle', 'booking'];
 // 'cekfile' dihapus: CS sudah memfilter desain, file yang masuk operator sudah final.
 var ACCESS_DEFAULT = {
   manager: ['dashboard', 'papan', 'harian', 'laporan', 'analysis', 'pelanggan', 'produksi', 'bayar', 'stok', 'cycle', 'loss', 'layanan', 'lacak'],
@@ -55,7 +57,8 @@ var ACCESS_DEFAULT = {
   op: ['harian', 'produksi', 'qc', 'stok'],
   qc: ['qc', 'harian', 'produksi'],
   gudang: ['stok', 'cycle', 'serah'],
-  fat: ['bayar', 'harian', 'laporan', 'analysis', 'cycle', 'layanan', 'lacak']
+  fat: ['bayar', 'harian', 'laporan', 'analysis', 'cycle', 'layanan', 'lacak'],
+  customer: ['booking']
 };
 var ORDER_PAGES = ['dashboard', 'laporan', 'input', 'cs', 'toko', 'pelanggan', 'produksi', 'qc', 'serah', 'bayar', 'papan'];
 var RETAIL = {
@@ -72,7 +75,8 @@ var NORM_KEY = { dtf: 'normDtf', subp: 'normSubPrint', cal: 'normPress' };
 var EXTRA_PHOTOS = ['Bukti tambahan 1', 'Bukti tambahan 2', 'Bukti tambahan 3'];
 var SHIFT2_DEFAULT = '16:30';
 // normSubPrint dan normPress: estimasi umum (detik per meter) sampai norma aktual diukur; bisa diubah di Pengaturan.
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+// bookingMin: booking customer hangus bila belum jadi order dalam sekian menit; bookingMax: booking aktif per customer; bookingMaxM: meter per booking.
+var PLAN_DEFAULT = { bookingMin: 30, bookingMax: 2, bookingMaxM: 100, capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 // Margin PET film per order DTF: spasi antar file (per file) + ruang tulis nama customer (sekali per order).
 // Contoh: order 1 m dengan 3 file = 1 + (3 x 2 + 2) / 100 = 1,08 m film. Bisa diubah di Pengaturan (0 = tidak dipakai).
 function filmOf_(service, meter, files, s) {
@@ -135,7 +139,7 @@ function makeStore_() {
     var sh = ss.getSheetByName(name);
     if (!sh) {
       // Tabel yang ditambahkan versi baru dibuat sendiri, tanpa menjalankan setup() lagi.
-      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads', 'kpi_notes', 'maintenance'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
+      if (['bins', 'lots', 'shift_reports', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'film_loads', 'supply_loads', 'kpi_notes', 'maintenance', 'bookings'].indexOf(name) < 0) throw err_(500, 'Sheet "' + name + '" belum ada. Jalankan setup().');
       sh = ss.insertSheet(name);
       var heads = columns_(name).map(function (c) { return c.n; });
       sh.getRange(1, 1, 1, heads.length).setNumberFormat('@').setValues([heads]).setFontWeight('bold');
@@ -390,6 +394,8 @@ function childFolder_(parent, name) {
   return it.hasNext() ? it.next() : parent.createFolder(name);
 }
 function pages_(db, role) {
+  // Akun customer selalu hanya menu Booking; Hak Akses tidak bisa menambah menu staf.
+  if (role === 'customer') return ['booking'];
   var row = db.find('role_access', function (r) { return r.role === role; });
   return (row ? JSON.parse(row.pages) : ACCESS_DEFAULT[role] || []).filter(function (p) { return GRANTABLE.indexOf(p) >= 0; });
 }
@@ -435,7 +441,17 @@ function activeJobs_(db) {
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
     return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.film_m || o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: o.source === 'DTF Pro' || (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
-  }).sort(function (a, b) { return a.id - b.id; });
+  }).sort(function (a, b) { return a.id - b.id; }).concat(bookingJobs_(db.all('bookings'), Date.now()));
+}
+// ---------- Booking kapasitas oleh customer (sama dengan src/lib/capacity.ts bookingJobs) ----------
+// Booking aktif memakai slot seperti order belum lunas, sampai hangus (expires_at) atau ditautkan ke order.
+var BK_ID_ = 1000000;
+function bkJobId_(id) { return -(BK_ID_ + id); }
+function bkActive_(r, now) { return r.status === 'aktif' && r.expires_at > now; }
+function bookingJobs_(rows, now) {
+  return rows.filter(function (r) { return bkActive_(r, now); }).map(function (r) {
+    return { id: bkJobId_(r.id), order_no: r.bk_no, service: r.service, status: 'booking', stage: r.service === 'dtf' ? 'dtf' : 'subp', meter: Number(r.meter), rework_m: null, priority: 0, approved_at: null, started_at: null, created_at: r.created_at, finished_at: null, paid: false, booking: true, expires_at: r.expires_at, customer_id: r.customer_id, customer_name: r.customer_name, deadline: null, slot_at: null };
+  });
 }
 function effective_(start, end, c) {
   if (end <= start) return 0;
@@ -456,7 +472,7 @@ function curingAfterPrint_(j) { return j.status === 'curing' && !!j.finished_at;
 function isRunning_(j) { return j.status === 'produksi' || (j.status === 'curing' && !j.finished_at); }
 // Urutan jadwal: yang berjalan dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot.
 function queueOrder_(jobs) {
-  return jobs.filter(function (j) { return (CONFIRMED_.indexOf(j.status) >= 0 && !curingAfterPrint_(j)) || PENDING_.indexOf(j.status) >= 0; }).sort(function (a, b) {
+  return jobs.filter(function (j) { return (CONFIRMED_.indexOf(j.status) >= 0 && !curingAfterPrint_(j)) || PENDING_.indexOf(j.status) >= 0 || j.status === 'booking'; }).sort(function (a, b) {
     return (isRunning_(b) - isRunning_(a)) || b.priority - a.priority || slotKey_(a) - slotKey_(b) || a.id - b.id;
   });
 }
@@ -535,7 +551,8 @@ function suggestShifts_(jobs, now, cfg, limit) {
   var queue = queueOrder_(jobs).filter(function (j) { return RUNNING_.indexOf(j.status) < 0 && base.last[j.id] !== undefined; });
   var finish0 = {};
   queue.forEach(function (j) { finish0[j.id] = finishOf_(j, base.last, cfg); });
-  var late = queue.filter(function (j) { return finish0[j.id] > dueOf_(j, cfg.cal); }).sort(function (a, b) { return dueOf_(a, cfg.cal) - dueOf_(b, cfg.cal); });
+  // Booking belum punya batas selesai: tidak diusulkan maju dan tidak dihitung dirugikan.
+  var late = queue.filter(function (j) { return !j.booking && finish0[j.id] > dueOf_(j, cfg.cal); }).sort(function (a, b) { return dueOf_(a, cfg.cal) - dueOf_(b, cfg.cal); });
   var out = [];
   late.slice(0, limit).forEach(function (L) {
     var idx = queue.findIndex(function (j) { return j.id === L.id; });
@@ -546,7 +563,7 @@ function suggestShifts_(jobs, now, cfg, limit) {
       var t = plan_(trial, now, cfg);
       var fin = function (j) { return finishOf_(j, t.last, cfg); };
       if (fin(L) > dueOf_(L, cfg.cal)) continue;
-      var harmed = queue.some(function (j) { return j.id !== L.id && finish0[j.id] <= dueOf_(j, cfg.cal) && fin(j) > dueOf_(j, cfg.cal); });
+      var harmed = queue.some(function (j) { return j.id !== L.id && !j.booking && finish0[j.id] <= dueOf_(j, cfg.cal) && fin(j) > dueOf_(j, cfg.cal); });
       if (harmed) continue;
       out.push({
         id: L.id, order_no: L.order_no, meter: L.rework_m == null ? L.meter : L.rework_m, due: dueOf_(L, cfg.cal), before: K.id, before_no: K.order_no, finish_now: finish0[L.id], finish_after: fin(L),
@@ -568,7 +585,7 @@ function board_(jobs, now, cfg, count) {
   jobs.forEach(function (j) { byId[j.id] = j; });
   var round = function (n) { return Math.round(n * 10) / 10; };
   var lateIds = {};
-  jobs.forEach(function (j) { if (RUNNING_.indexOf(j.status) < 0 && last[j.id] !== undefined && finishOf_(j, last, cfg) > dueOf_(j, cfg.cal)) lateIds[j.id] = true; });
+  jobs.forEach(function (j) { if (!j.booking && RUNNING_.indexOf(j.status) < 0 && last[j.id] !== undefined && finishOf_(j, last, cfg) > dueOf_(j, cfg.cal)) lateIds[j.id] = true; });
   MACHINE_LIST.forEach(function (m) {
     var norm = cfg.norms[m];
     if (!norm) return;
@@ -591,9 +608,11 @@ function board_(jobs, now, cfg, count) {
       slots.filter(function (x) { return x.machine === m && x.end > start && x.start < start + D; }).sort(function (a, b) { return a.start - b.start; }).forEach(function (sl) {
         var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
         if (meter < 0.05) return;
-        var j = byId[sl.id], kind = RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
+        var j = byId[sl.id], kind = j.booking ? 'book' : RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
         var from = Math.max(sl.start, start), to = Math.min(sl.end, start + D);
-        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
+        var seg = { kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: j.booking ? null : dueOf_(j, cfg.cal), unpaid: !j.paid && !j.booking, start: from, end: to };
+        if (j.booking) { seg.expires = j.expires_at; seg.cust = j.customer_id; }
+        segs.push(seg);
         booked += meter;
         lastEnd = Math.max(lastEnd, to);
       });
@@ -1107,6 +1126,97 @@ function maintenance_(ctx, action, b) {
   db.update('maintenance', r, { ended_at: t, ended_by: u.code, action: act, film_cm: filmCm || null, reject_cm: rejectCm || null, order_no: orderNo });
   audit_(ctx, 'maintenance_end', 'maintenance', r.mt_no, { filmCm: filmCm, rejectCm: rejectCm });
   return { status: 200, data: { ok: true, no: r.mt_no, minutes: Math.round((t - r.started_at) / 60000), lot: lot, left: left } };
+}
+
+// ---------- Booking kapasitas oleh customer (sama dengan src/routes/bookings.ts) ----------
+// Customer (atau CS/SPV atas nama customer) menahan slot di Capacity Board. Booking hangus otomatis setelah
+// Pengaturan bookingMin menit (default 30) bila belum jadi order; order yang ditautkan mewarisi urutan antrian booking.
+var BK_STAFF_ = ['cs', 'spv'];
+function bkSweep_(db, now) {
+  db.filter('bookings', function (r) { return r.status === 'aktif' && r.expires_at <= now; }).forEach(function (r) { db.update('bookings', r, { status: 'hangus', closed_at: r.expires_at, closed_by: 'SISTEM' }); });
+}
+function bkStatus_(r, now) { return r.status === 'aktif' && r.expires_at <= now ? 'hangus' : r.status; }
+function bkView_(r, now) {
+  return { id: r.id, no: r.bk_no, custCode: r.customer_code, customer: r.customer_name, service: r.service, meter: Number(r.meter), note: r.note || '', status: bkStatus_(r, now),
+    by: r.created_by, created: r.created_at, expires: r.expires_at, closedBy: r.closed_by || null, closed: r.closed_at === '' || r.closed_at == null ? null : r.closed_at, order: r.order_no || null };
+}
+// Customer milik akun: role customer, kolom store = kode customer.
+function bkCustomer_(db, u) {
+  var code = String(u.store || '').toUpperCase();
+  var c = code ? db.find('customers', function (x) { return String(x.code || '').toUpperCase() === code; }) : null;
+  if (!c) throw err_(403, 'Akun ini belum terhubung ke data customer. Hubungi CS SDP.');
+  return c;
+}
+// Tautkan booking ke order: booking selesai, order memakai urutan antrian booking bila lebih awal.
+function bkLink_(db, r, o, by, now) {
+  var started = ['produksi', 'curing', 'qc', 'serah', 'selesai', 'ditolak'].indexOf(o.status) >= 0;
+  if (!started && r.created_at < (o.slot_at == null || o.slot_at === '' ? o.created_at : o.slot_at)) db.update('orders', o, { slot_at: r.created_at });
+  db.update('bookings', r, { status: 'order', order_no: o.order_no, closed_by: by, closed_at: now });
+}
+// Order baru dari Input Order untuk customer yang punya booking aktif layanan sama: otomatis ditautkan (booking terlama).
+function bkAutoLink_(db, o, by) {
+  if (!o.customer_id) return null;
+  var now = Date.now(), r = db.filter('bookings', function (x) { return bkActive_(x, now) && x.customer_id === o.customer_id && x.service === o.service; }).sort(function (a, b) { return a.created_at - b.created_at; })[0];
+  if (!r) return null;
+  bkLink_(db, r, o, by, now);
+  return r.bk_no;
+}
+function bookings_(ctx, id, action, b) {
+  var db = ctx.db, u = ctx.user, now = Date.now(), cust = u.role === 'customer';
+  if (cust) allow_(ctx, ['customer'], 'booking'); else allow_(ctx, BK_STAFF_, 'papan');
+  bkSweep_(db, now);
+  var raw = settings_(db), s = numeric_(raw);
+  if (action === 'create') {
+    var c = cust ? bkCustomer_(db, u) : (function () {
+      var code = str_(b, 'customer_code', 40).toUpperCase();
+      var x = db.find('customers', function (y) { return String(y.code || '').toUpperCase() === code; });
+      if (!x) throw err_(400, 'Kode customer tidak ditemukan');
+      return x;
+    })();
+    var service = one_(b, 'service', ['dtf', 'sub']), meter = num_(b, 'meter');
+    meter = Math.round(meter * 100) / 100;
+    if (meter < 0.1) throw err_(400, 'Panjang booking minimal 0,1 m');
+    if (meter > s.bookingMaxM) throw err_(400, 'Panjang booking maksimal ' + s.bookingMaxM + ' m. Untuk lebih panjang hubungi CS SDP.');
+    var mine = db.filter('bookings', function (x) { return x.customer_id === c.id && bkActive_(x, now); }).length;
+    if (mine >= s.bookingMax) throw err_(409, 'Customer ini sudah punya ' + mine + ' booking aktif (maksimal ' + s.bookingMax + '). Selesaikan atau batalkan dulu.');
+    var cfg = planConfig_(raw, db);
+    var ready = readyFor_(activeJobs_(db), now, cfg, service, meter);
+    var day = localDay_(now, cfg.cal), pre = 'BK-' + day.slice(2, 4) + day.slice(5, 7) + day.slice(8, 10) + '-', n = 0;
+    db.all('bookings').forEach(function (r) { if (String(r.bk_no).indexOf(pre) === 0) n = Math.max(n, Number(String(r.bk_no).slice(pre.length)) || 0); });
+    var no = pre + ('0' + (n + 1)).slice(-2), expires = now + s.bookingMin * 60000;
+    db.insert('bookings', { bk_no: no, customer_id: c.id, customer_code: c.code, customer_name: c.name, service: service, meter: meter, note: opt_(b, 'note', 300), status: 'aktif', created_by: u.code, created_at: now, expires_at: expires });
+    audit_(ctx, 'booking_created', 'booking', no, { customer: c.code, service: service, meter: meter });
+    return { status: 201, data: { ok: true, no: no, expires: expires, ready: ready } };
+  }
+  var r = db.find('bookings', function (x) { return x.id === Number(id); });
+  if (!r || (cust && r.customer_id !== bkCustomer_(db, u).id)) throw err_(404, 'Booking tidak ditemukan');
+  if (r.status !== 'aktif') throw err_(409, 'Booking ' + r.bk_no + ' sudah ' + (r.status === 'order' ? 'jadi order ' + r.order_no : r.status));
+  if (action === 'cancel') {
+    db.update('bookings', r, { status: 'batal', closed_by: u.code, closed_at: now });
+    audit_(ctx, 'booking_cancelled', 'booking', r.bk_no);
+    return { status: 200, data: { ok: true } };
+  }
+  // link: CS/SPV menautkan booking ke order yang sudah dibuat (Input Order atau nota Moka).
+  if (cust) throw err_(403, 'Tidak punya hak akses');
+  var orderNo = str_(b, 'order_no', 40);
+  var o = db.find('orders', function (x) { return x.order_no === orderNo; });
+  if (!o) throw err_(404, 'Order ' + orderNo + ' tidak ditemukan');
+  if (o.service !== r.service) throw err_(400, 'Layanan order berbeda dengan booking');
+  if (o.status === 'selesai' || o.status === 'ditolak') throw err_(409, 'Order ini sudah ' + o.status);
+  if (db.find('bookings', function (x) { return x.order_no === orderNo; })) throw err_(409, 'Order ini sudah ditautkan ke booking lain');
+  bkLink_(db, r, o, u.code, now);
+  audit_(ctx, 'booking_linked', 'booking', r.bk_no, { order: orderNo });
+  return { status: 200, data: { ok: true, order: orderNo } };
+}
+// Papan untuk customer: slot order lain hanya "Terisi" tanpa nomor dan nama; booking miliknya tampil lengkap.
+function bkBoard_(board, custId) {
+  return board.map(function (row) {
+    return { day: row.day, machine: row.machine, today: row.today, capacity: row.capacity, free: row.free, segs: row.segs.map(function (g) {
+      if (g.kind === 'book' && g.cust === custId) return { kind: 'book', mine: true, meter: g.meter, order_no: g.order_no, expires: g.expires, start: g.start, end: g.end };
+      if (['run', 'sch', 'late', 'book', 'down'].indexOf(g.kind) >= 0) return { kind: 'busy', meter: g.meter, start: g.start, end: g.end };
+      return { kind: g.kind, meter: g.meter, start: g.start, end: g.end };
+    }) };
+  });
 }
 
 // ---------- Tinta, powder, kertas sublim, dan kertas pelindung per botol / pack / roll: pasang di mesin, titik pengajuan (sama dengan src/routes/supply.ts dan src/lib/supply.ts) ----------
@@ -1900,7 +2010,8 @@ function createOrder_(ctx, b) {
     deadline: deadline, note: opt_(b, 'note', 500), status: 'bayar', stage: svc === 'dtf' ? 'dtf' : 'subp', priority: 0, created_by: u.code, created_at: t, request_key: requestKey, fabric_sku: fabric, files: files, film_m: film
   });
   audit_(ctx, 'order_created', 'order', id);
-  return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total, meter: meter, film: film } };
+  var bk = bkAutoLink_(db, db.find('orders', function (x) { return x.id === id; }), u.code);
+  return { status: 201, data: { id: id, order_no: orderNo, track_code: track, total: total, meter: meter, film: film, booking: bk } };
 }
 
 function orderAction_(ctx, id, action, b) {
@@ -2579,7 +2690,7 @@ function manage_(ctx, method, path, b) {
   if (method === 'POST' && path === '/api/manage/reset') {
     if (b.confirm !== 'HAPUS SEMUA') throw err_(400, 'Ketik HAPUS SEMUA untuk melanjutkan');
     // Berkas di Drive tidak dihapus; hanya catatannya di spreadsheet.
-    ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'film_loads', 'supply_loads', 'maintenance', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
+    ['payments', 'logs', 'stock_ledger', 'cycle_lines', 'cycle_counts', 'film_loads', 'supply_loads', 'maintenance', 'bookings', 'lots', 'qc_reports', 'shift_reports', 'orders', 'files'].concat(b.customers === true ? ['customers'] : []).forEach(function (t2) { db.remove(t2, function () { return true; }); });
     mokaUnlink_(db);
     db.all('skus').forEach(function (k) { db.update('skus', k, { stock: 0 }); });
     audit_(ctx, 'manage_reset', 'all', null, { customers: b.customers === true });
@@ -2591,10 +2702,11 @@ function manage_(ctx, method, path, b) {
 // ---------- Potret data untuk layar ----------
 function state_(ctx) {
   var db = ctx.db, u = ctx.user, master = u.role === 'master';
-  var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
+  // Menu Booking hanya untuk akun customer.
+  var pages = master ? GRANTABLE.filter(function (p) { return p !== 'booking'; }).concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).filter(function (p) { return p !== 'booking' || u.role === 'customer'; }).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 33, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'booking'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2636,7 +2748,18 @@ function state_(ctx) {
       out.capacity.board = board_(jobs, t, cfg);
       out.capacity.suggest = suggestShifts_(jobs, t, cfg);
       out.shifts = db.filter('logs', function (l) { return l.type === 'Geser Slot'; }).slice(-30).reverse().map(function (l) { return { id: l.id, id_order: l.order_no, reason: l.reason, by: l.by_user, at: l.at }; });
+      // Booking customer: yang masih aktif dan 50 terakhir yang sudah selesai (jadi order, hangus, batal).
+      var bks = db.all('bookings'), closedBk = bks.filter(function (r) { return !bkActive_(r, t); }).slice(-50);
+      out.bookings = bks.filter(function (r) { return bkActive_(r, t) || closedBk.indexOf(r) >= 0; }).reverse().map(function (r) { return bkView_(r, t); });
     }
+  }
+  if (u.role === 'customer' && has('booking')) {
+    // Customer hanya menerima papan tanpa nama, booking miliknya, dan aturan booking. Harga dan KPI tidak dikirim.
+    var bt = Date.now(), bcfg = planConfig_(raw, db), bjobs = activeJobs_(db), bc = db.find('customers', function (x) { return String(x.code || '').toUpperCase() === String(u.store || '').toUpperCase(); });
+    out.settings = { bookingMin: out.settings.bookingMin, bookingMax: out.settings.bookingMax, bookingMaxM: out.settings.bookingMaxM, capPct: out.settings.capPct };
+    out.kpi = null;
+    out.booking = { customer: bc ? { code: bc.code, name: bc.name } : null, board: bkBoard_(board_(bjobs, bt, bcfg), bc ? bc.id : -1),
+      mine: bc ? db.filter('bookings', function (r) { return r.customer_id === bc.id; }).slice(-20).reverse().map(function (r) { return bkView_(r, bt); }) : [] };
   }
   if (has('input', 'produksi', 'stok', 'dashboard')) {
     var mp = materialPlan_(db);
@@ -2661,6 +2784,13 @@ function state_(ctx) {
 }
 
 // ---------- Rute ----------
+// Akun customer wajib menunjuk kode customer yang ada di Database Customer.
+function bkCustCode_(db, code) {
+  var c = String(code || '').trim().toUpperCase();
+  var x = c ? db.find('customers', function (y) { return String(y.code || '').toUpperCase() === c; }) : null;
+  if (!x) throw err_(400, 'Akun customer wajib diisi kode customer yang ada di Database Customer');
+  return x.code;
+}
 function findUser_(db, code) { var c = String(code).toUpperCase(); return db.find('users', function (u) { return u.code.toUpperCase() === c; }); }
 function addUser_(db, code, name, role, store, password, mustChange) {
   var h = hashPassword_(password);
@@ -2896,6 +3026,8 @@ function route_(req, holder) {
   if (method === 'POST' && (m = /^\/api\/film\/(load|activity|unload|report|day)$/.exec(path))) return film_route_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/supply\/(load|unload)$/.exec(path))) return supply_route_(ctx, m[1], b);
   if (method === 'POST' && (m = /^\/api\/maintenance\/(start|extend|end)$/.exec(path))) return maintenance_(ctx, m[1], b);
+  if (method === 'POST' && path === '/api/bookings') return bookings_(ctx, null, 'create', b);
+  if (method === 'POST' && (m = /^\/api\/bookings\/(\d+)\/(cancel|link)$/.exec(path))) return bookings_(ctx, m[1], m[2], b);
   if (method === 'PUT' && (m = /^\/api\/stock\/sku\/([A-Za-z0-9._-]+)$/.exec(path))) {
     allow_(ctx, KEEPERS_, 'stok');
     var min = num_(b, 'min', true);
@@ -2921,7 +3053,9 @@ function route_(req, holder) {
     var role = one_(b, 'role', ROLES), pp = passwordProblem_(b.password);
     if (pp) throw err_(400, pp);
     if (findUser_(db, nc)) throw err_(409, 'Kode sudah dipakai');
-    var nu = addUser_(db, nc, str_(b, 'name', 120), role, opt_(b, 'store', 100), b.password, 1);
+    var nstore = opt_(b, 'store', 100);
+    if (role === 'customer') nstore = bkCustCode_(db, nstore);
+    var nu = addUser_(db, nc, str_(b, 'name', 120), role, nstore, b.password, 1);
     audit_(ctx, 'user_created', 'user', nu.id, { role: role });
     return { status: 201, data: { ok: true } };
   }
@@ -2935,6 +3069,7 @@ function route_(req, holder) {
     if (b.role !== undefined) patch.role = one_(b, 'role', ROLES);
     if (b.name !== undefined) patch.name = str_(b, 'name', 120);
     if (b.store !== undefined) patch.store = opt_(b, 'store', 100);
+    if ((patch.role || target.role) === 'customer' && (b.store !== undefined || b.role !== undefined)) patch.store = bkCustCode_(db, b.store !== undefined ? patch.store : target.store);
     if (b.new_password !== undefined) {
       var np = passwordProblem_(b.new_password);
       if (np) throw err_(400, np);
@@ -2950,7 +3085,7 @@ function route_(req, holder) {
   }
   if (path === '/api/admin/access' && method === 'PUT') {
     allow_(ctx, []);
-    var ar = one_(b, 'role', ROLES.filter(function (x) { return x !== 'master'; }));
+    var ar = one_(b, 'role', ROLES.filter(function (x) { return x !== 'master' && x !== 'customer'; }));
     if (!Array.isArray(b.pages) || !b.pages.length || !b.pages.every(function (x) { return GRANTABLE.indexOf(x) >= 0; })) throw err_(400, 'Daftar menu tidak valid (minimal satu)');
     var list = JSON.stringify(b.pages.filter(function (x, i) { return b.pages.indexOf(x) === i; }));
     var row = db.find('role_access', function (x) { return x.role === ar; });
@@ -2969,11 +3104,13 @@ function route_(req, holder) {
     if (!keys.length) throw err_(400, 'Tidak ada perubahan');
     keys.forEach(function (key2) {
       var v = b[key2];
-      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi', 'bookingMin', 'bookingMax', 'bookingMaxM'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
       if (key2 === 'kpi') { b.kpi = kpiCheck_(v); return; }
       if (key2 === 'shift2_start') { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw err_(400, 'Jam mulai shift 2 ditulis seperti 16:30'); return; }
       if (key2 === 'work_blocks') { if (typeof v !== 'string' || !validBlocks_(v)) throw err_(400, 'Jam produksi ditulis seperti 09:00-12:00,13:00-21:30'); return; }
       if (key2 === 'capPct' && v !== null && v > 100) throw err_(400, 'Persen kapasitas maksimal 100');
+      if (key2 === 'bookingMin' && v !== null && !(typeof v === 'number' && v % 1 === 0 && v >= 1 && v <= 1440)) throw err_(400, 'Batas waktu booking diisi 1 sampai 1440 menit');
+      if (key2 === 'bookingMax' && v !== null && !(typeof v === 'number' && v % 1 === 0 && v >= 1 && v <= 20)) throw err_(400, 'Booking aktif per customer diisi 1 sampai 20');
       if ((key2 === 'filmGapCm' || key2 === 'filmNameCm') && v !== null) { if (!(typeof v === 'number' && v >= 0 && v <= 20)) throw err_(400, 'Margin film diisi 0 sampai 20 cm'); return; }
       if (['filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm'].indexOf(key2) >= 0 && v !== null) { if (!(typeof v === 'number' && v >= 0 && v <= 500)) throw err_(400, 'Potongan PET film diisi 0 sampai 500 cm'); return; }
       if (v !== null && !(typeof v === 'number' && isFinite(v) && v > 0 && v < 1e9)) throw err_(400, 'Nilai "' + key2 + '" harus angka lebih dari 0, atau kosong');
@@ -3572,7 +3709,7 @@ function sqlValue_(v) { return v === null || v === undefined ? 'NULL' : typeof v
 /** SQL berisi seluruh data. Jalankan di Supabase SQL Editor SETELAH migrations 0001 dan 0002, pada database kosong. */
 function buatSqlSupabase_() {
   var db = makeStore_(), lines = ['BEGIN;'];
-  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance'].forEach(function (name) {
+  ['users', 'settings', 'role_access', 'customers', 'orders', 'payments', 'skus', 'bins', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'files', 'audit_log', 'cc_baselines', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance', 'bookings'].forEach(function (name) {
     var cols = columns_(name).map(function (c) { return c.n; }).filter(function (n) { return n !== 'drive_id'; });
     var key = name === 'settings' ? 'key' : name === 'skus' || name === 'bins' ? 'code' : name === 'cc_baselines' ? 'sku_code' : null; // settings, skus, bin Rak A1, dan baseline PET film awal sudah diisi migrasi 0002, 0010, 0011
     db.all(name).forEach(function (r) {
@@ -3581,7 +3718,7 @@ function buatSqlSupabase_() {
       lines.push(sql + ';');
     });
   });
-  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance'].forEach(function (name) {
+  ['users', 'customers', 'orders', 'payments', 'lots', 'film_loads', 'supply_loads', 'stock_ledger', 'qc_reports', 'shift_reports', 'logs', 'audit_log', 'cycle_counts', 'cycle_lines', 'moka_notes', 'kpi_notes', 'maintenance', 'bookings'].forEach(function (name) {
     lines.push("SELECT setval(pg_get_serial_sequence('" + name + "', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM " + name + '), false);');
   });
   lines.push('UPDATE bootstrap SET used_at = ' + Date.now() + ' WHERE id = 1;', 'COMMIT;');

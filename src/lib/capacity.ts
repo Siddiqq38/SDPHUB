@@ -8,6 +8,8 @@ export interface Job {
   id: number; order_no: string; service: 'dtf' | 'sub'; status: string; stage: Machine; meter: number; rework_m: number | null;
   priority: number; approved_at: number | null; started_at: number | null; created_at: number; finished_at: number | null; paid: boolean; fabric_sku?: string | null;
   deadline?: string | null; customer_name?: string; slot_at?: number | null;
+  /** Booking customer (belum jadi order): id negatif, status 'booking'. */
+  booking?: boolean; expires_at?: number; customer_id?: number;
 }
 export interface PlanConfig {
   cal: CalendarConfig;
@@ -55,6 +57,21 @@ const pausedSince = (cfg: PlanConfig, m: Machine, from: number) =>
 const downIn = (cfg: PlanConfig, m: Machine, from: number, to: number) =>
   (cfg.down?.[m] ?? []).filter((w) => w.open).reduce((a, w) => a + effectiveSeconds(Math.max(w.start, from), Math.min(w.end, to), cfg.cal), 0);
 
+// ---------- Booking kapasitas oleh customer (Apps Script: bookingJobs_) ----------
+/** Id job booking negatif agar tidak bentrok dengan id order (dan probe -1). */
+export const BK_ID = 1000000;
+export const bkJobId = (id: number) => -(BK_ID + id);
+export interface BookingRow { id: number; bk_no: string; customer_id: number; customer_name: string; service: 'dtf' | 'sub'; meter: number; status: string; created_at: number; expires_at: number }
+export const bkActive = (r: { status: string; expires_at: number }, now: number) => r.status === 'aktif' && r.expires_at > now;
+/** Booking aktif memakai slot seperti order belum lunas, sampai hangus atau ditautkan ke order. */
+export function bookingJobs(rows: BookingRow[], now: number): Job[] {
+  return rows.filter((r) => bkActive(r, now)).map((r) => ({
+    id: bkJobId(r.id), order_no: r.bk_no, service: r.service, status: 'booking', stage: r.service === 'dtf' ? 'dtf' : 'subp', meter: Number(r.meter), rework_m: null, priority: 0,
+    approved_at: null, started_at: null, created_at: r.created_at, finished_at: null, paid: false, booking: true, expires_at: r.expires_at, customer_id: r.customer_id,
+    customer_name: r.customer_name, deadline: null, slot_at: null,
+  }));
+}
+
 const chainOf = (service: 'dtf' | 'sub', stage: Machine): Machine[] => (service === 'dtf' ? ['dtf'] : stage === 'cal' ? ['cal'] : ['subp', 'cal']);
 
 /** Titik urut di antrian: waktu nota dibuat, kecuali sudah digeser (slot_at). */
@@ -64,7 +81,7 @@ export const curingAfterPrint = (j: { status: string; finished_at?: number | nul
 const isRunning = (j: Job) => j.status === 'produksi' || (j.status === 'curing' && !j.finished_at);
 /** Urutan jadwal: yang sedang berjalan lebih dulu, lalu prioritas SPV, lalu urutan nota. Order belum lunas tetap memakai slot. */
 export function queueOrder(jobs: Job[]): Job[] {
-  return jobs.filter((j) => (CONFIRMED.includes(j.status) && !curingAfterPrint(j)) || PENDING.includes(j.status)).sort((a, b) =>
+  return jobs.filter((j) => (CONFIRMED.includes(j.status) && !curingAfterPrint(j)) || PENDING.includes(j.status) || j.status === 'booking').sort((a, b) =>
     Number(isRunning(b)) - Number(isRunning(a)) || b.priority - a.priority || slotKey(a) - slotKey(b) || a.id - b.id);
 }
 
@@ -175,7 +192,8 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
   const base = plan(jobs, now, cfg);
   const queue = queueOrder(jobs).filter((j) => !RUNNING.includes(j.status) && base.last.has(j.id));
   const finish0 = new Map(queue.map((j) => [j.id, finishOf(j, base.last, cfg)]));
-  const late = queue.filter((j) => finish0.get(j.id)! > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
+  // Booking belum punya batas selesai: tidak diusulkan maju dan tidak dihitung dirugikan.
+  const late = queue.filter((j) => !j.booking && finish0.get(j.id)! > dueOf(j, cfg.cal)).sort((a, b) => dueOf(a, cfg.cal) - dueOf(b, cfg.cal));
   const out: Suggestion[] = [];
   for (const L of late.slice(0, limit)) {
     const idx = queue.findIndex((j) => j.id === L.id);
@@ -186,7 +204,7 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
       const t = plan(trial, now, cfg);
       const fin = (j: Job) => finishOf(j, t.last, cfg);
       if (fin(L) > dueOf(L, cfg.cal)) continue;
-      const harmed = queue.some((j) => j.id !== L.id && finish0.get(j.id)! <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
+      const harmed = queue.some((j) => j.id !== L.id && !j.booking && finish0.get(j.id)! <= dueOf(j, cfg.cal) && fin(j) > dueOf(j, cfg.cal));
       if (harmed) continue;
       out.push({
         id: L.id, order_no: L.order_no, meter: L.rework_m ?? L.meter, due: dueOf(L, cfg.cal), before: K.id, before_no: K.order_no, finish_now: finish0.get(L.id)!, finish_after: fin(L),
@@ -198,14 +216,14 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
   return out;
 }
 
-export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
-export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number }
+export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down' | 'book' | 'busy';
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number | null; unpaid?: boolean; start?: number; end?: number; expires?: number; cust?: number; mine?: boolean }
 /** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
 export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
   const { slots, last } = plan(jobs, now, cfg);
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const round = (n: number) => Math.round(n * 10) / 10;
-  const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
+  const lateIds = new Set(jobs.filter((j) => !j.booking && !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
   const out: { day: string; machine: Machine; today: boolean; capacity: number; free: number; segs: Seg[] }[] = [];
   for (const m of MACHINE_LIST) {
     const norm = cfg.norms[m];
@@ -237,9 +255,11 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
         const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY), cfg.cal) / perMeter;
         if (meter < 0.05) continue;
         const j = byId.get(sl.id)!;
-        const kind: SegKind = RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
+        const kind: SegKind = j.booking ? 'book' : RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
         const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY);
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
+        const seg: Seg = { kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: j.booking ? null : dueOf(j, cfg.cal), unpaid: !j.paid && !j.booking, start: from, end: to };
+        if (j.booking) Object.assign(seg, { expires: j.expires_at, cust: j.customer_id });
+        segs.push(seg);
         booked += meter;
         lastEnd = Math.max(lastEnd, to);
       }
@@ -256,4 +276,17 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
     }
   }
   return out;
+}
+
+export type BoardRow = ReturnType<typeof board>[number];
+/** Papan untuk customer: slot order lain hanya "Terisi" tanpa nomor dan nama; booking miliknya tampil lengkap. */
+export function bkBoard(rows: BoardRow[], custId: number) {
+  return rows.map((row) => ({
+    day: row.day, machine: row.machine, today: row.today, capacity: row.capacity, free: row.free,
+    segs: row.segs.map((g): Seg => {
+      if (g.kind === 'book' && g.cust === custId) return { kind: 'book', mine: true, meter: g.meter, order_no: g.order_no, expires: g.expires, start: g.start, end: g.end };
+      if (['run', 'sch', 'late', 'book', 'down'].includes(g.kind)) return { kind: 'busy', meter: g.meter, start: g.start, end: g.end };
+      return { kind: g.kind, meter: g.meter, start: g.start, end: g.end };
+    }),
+  }));
 }
