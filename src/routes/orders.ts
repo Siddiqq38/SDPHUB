@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { autoLink } from './bookings.ts';
 import { localDay } from '../lib/calendar.ts';
 import type { Db } from '../db.ts';
 import {
@@ -120,7 +121,8 @@ orderRoutes.post('/', async (c) => {
     const orderNo = `SDP-${ymd}-${String(id).padStart(3, '0')}`;
     await db.prepare('UPDATE orders SET order_no = ? WHERE id = ?').bind(orderNo, id).run();
     await audit(db, u.id, 'order_created', 'order', id);
-    return { id, order_no: orderNo, track_code: track, total, film };
+    const booking = await autoLink(db, id, u.code);
+    return { id, order_no: orderNo, track_code: track, total, film, booking };
   });
   return c.json(result, 201);
 });

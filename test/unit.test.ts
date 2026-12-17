@@ -158,3 +158,27 @@ test('baseline tinta otomatis dari loading berurutan: isi botol / cm hasil cetak
   assert.deepEqual([b.qty, b.cm, b.perCm, b.perM, b.n], [1000, 8000, 0.125, 12.5, 1]);
   assert.equal(inkBaselines(loads.slice(2), printed).perCm, null); // satu loading saja: belum ada baseline
 });
+
+import { bkBoard, board, bookingJobs, plan, type PlanConfig } from '../src/lib/capacity.ts';
+import { DEFAULT_CALENDAR } from '../src/lib/calendar.ts';
+test('booking customer: memakai slot sampai hangus, papan customer tanpa nama orang lain', () => {
+  const now = Date.parse('2026-12-17T02:00:00Z'); // Kamis 10.00 WITA
+  const cfg: PlanConfig = { cal: DEFAULT_CALENDAR, norms: { dtf: 240, subp: null, cal: null }, pct: 90, holdMin: 120, finDtf: 30, finSub: 60 };
+  const rows = [
+    { id: 1, bk_no: 'BK-261217-01', customer_id: 7, customer_name: 'A', service: 'dtf' as const, meter: 5, status: 'aktif', created_at: now - 60000, expires_at: now + 29 * 60000 },
+    { id: 2, bk_no: 'BK-261217-02', customer_id: 8, customer_name: 'B', service: 'dtf' as const, meter: 5, status: 'aktif', created_at: now - 40 * 60000, expires_at: now - 10 * 60000 },
+    { id: 3, bk_no: 'BK-261217-03', customer_id: 8, customer_name: 'B', service: 'dtf' as const, meter: 5, status: 'order', created_at: now - 60000, expires_at: now + 60000 },
+  ];
+  const jobs = bookingJobs(rows, now);
+  assert.deepEqual(jobs.map((j) => j.order_no), ['BK-261217-01'], 'hangus dan sudah jadi order tidak memakai slot');
+  assert.ok(jobs[0].id < -1000000);
+  const p = plan(jobs, now, cfg);
+  assert.equal(p.slots.length, 1);
+  const rowsB = board(jobs, now, cfg);
+  const seg = rowsB[0].segs.find((g) => g.kind === 'book')!;
+  assert.equal(seg.order_no, 'BK-261217-01');
+  assert.equal(seg.expires, now + 29 * 60000);
+  const mine = bkBoard(rowsB, 7)[0].segs.find((g) => g.kind === 'book')!, other = bkBoard(rowsB, 8)[0].segs;
+  assert.equal(mine.mine, true);
+  assert.ok(other.every((g) => g.kind !== 'book' && g.customer === undefined && g.order_no === undefined));
+});

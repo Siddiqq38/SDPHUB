@@ -404,7 +404,7 @@ async function main() {
   r = await call(anon, 'GET', '/api/public/track/' + resi.toLowerCase());
   check('lacak dengan resi, huruf kecil diterima', r.status === 200 && r.data.status === 'antrian', r);
   check('resi acak lain 404', (await call(anon, 'GET', '/api/public/track/RS-00000-00000')).status === 404);
-  check('versi server dikirim', (await state(C.CS)).api === 32);
+  check('versi server dikirim', (await state(C.CS)).api === 33);
 
   console.log('# Kapasitas produksi');
   let cap = (await state(C.CS)).capacity;
@@ -1019,6 +1019,73 @@ async function main() {
     check('kalibrasi tinta sublim: 1000 ml untuk 5 m kertas = 200 ml/m', slotOf(st, SCY).last?.meters === 5 && slotOf(st, SCY).last.perM === 200, slotOf(st, SCY).last);
     await call(C.GDG, 'PUT', '/api/stock/sku/' + SCY, { min: 0, per_m: null });
     await call(C.GDG, 'PUT', '/api/stock/sku/' + TSU, { min: 0, per_m: null });
+  }
+
+  console.log('# Booking kapasitas oleh customer');
+  {
+    const bk = (cl, path, b) => call(cl, 'POST', '/api/bookings' + path, b);
+    check('akun customer tanpa kode customer valid ditolak', (await call(master, 'POST', '/api/admin/users', { code: 'CUST1', name: 'Konveksi Uji', role: 'customer', store: 'TIDAK-ADA', password: PW })).status === 400);
+    let r = await call(master, 'POST', '/api/admin/users', { code: 'CUST1', name: 'Konveksi Uji', role: 'customer', store: 'tk-0001', password: PW });
+    check('master membuat akun customer terhubung ke TK-0001', r.status === 201, r);
+    await call(master, 'POST', '/api/admin/users', { code: 'CUST2', name: 'Jersey Uji', role: 'customer', store: 'TK-0002', password: PW });
+    const K1 = client(), K2 = client();
+    for (const [cl, code] of [[K1, 'CUST1'], [K2, 'CUST2']]) {
+      await login(cl, code, PW);
+      await call(cl, 'POST', '/api/auth/change-password', { current_password: PW, new_password: PW2 });
+      await login(cl, code, PW2);
+    }
+    check('hak akses customer tidak bisa diubah', (await call(master, 'PUT', '/api/admin/access', { role: 'customer', pages: ['dashboard'] })).status === 400);
+    let ks = await state(K1);
+    check('customer hanya mendapat menu Booking', JSON.stringify(ks.pages) === '["booking","akun"]', ks.pages);
+    check('customer tidak menerima order, harga, atau kapasitas staf', ks.orders.length === 0 && ks.settings.priceDtf === undefined && ks.capacity === undefined && ks.booking.customer.code === 'TK-0001', ks.settings);
+    check('papan customer tanpa nama customer lain', ks.booking.board.length > 0 && ks.booking.board.every((d) => d.segs.every((g) => g.customer === undefined && (g.kind !== 'busy' || g.order_no === undefined))));
+    check('customer tidak bisa input order', (await call(K1, 'POST', '/api/orders', order({ customer_code: 'TK-0001' }))).status === 403);
+    check('customer tidak bisa cek kapasitas staf', (await call(K1, 'POST', '/api/capacity/check', { service: 'dtfm', meter: 1 })).status === 403);
+    check('Gudang tidak bisa booking', (await bk(C.GDG, '', { service: 'dtf', meter: 1, customer_code: 'TK-0001' })).status === 403);
+    check('batas waktu booking 0 menit ditolak', (await call(master, 'PUT', '/api/admin/settings', { bookingMin: 0 })).status === 400);
+    check('batas waktu booking pecahan ditolak', (await call(master, 'PUT', '/api/admin/settings', { bookingMin: 1.5 })).status === 400);
+    check('master mengatur SLA booking 45 menit, maks 2 booking, 50 m', (await call(master, 'PUT', '/api/admin/settings', { bookingMin: 45, bookingMax: 2, bookingMaxM: 50 })).status === 200);
+    check('booking melebihi panjang maksimal ditolak', (await bk(K1, '', { service: 'dtf', meter: 60 })).status === 400);
+    const t0 = Date.now();
+    r = await bk(K1, '', { service: 'dtf', meter: 5, note: 'kaos event' });
+    const no1 = r.data?.no;
+    check('customer booking 5 m DTF bernomor BK, hangus 45 menit', r.status === 201 && /^BK-\d{6}-01$/.test(no1) && Math.abs(r.data.expires - t0 - 45 * 60000) < 30000 && r.data.ready > t0, r);
+    let st = await state(master);
+    check('Capacity Board staf menampilkan booking sebagai segmen book', st.capacity.board.some((d) => d.machine === 'dtf' && d.segs.some((g) => g.kind === 'book' && g.order_no === no1 && g.customer === 'Konveksi Uji' && g.expires === r.data.expires)), st.capacity.board.find((d) => d.machine === 'dtf')?.segs);
+    check('booking aktif tercatat di daftar booking', st.bookings.some((b) => b.no === no1 && b.status === 'aktif' && b.custCode === 'TK-0001' && b.meter === 5));
+    check('booking ikut memakai slot jadwal', st.capacity.slots.some((x) => x.order_no === no1 && x.hold));
+    ks = await state(K2);
+    check('customer lain melihat booking itu hanya sebagai Terisi', !JSON.stringify(ks.booking.board).includes(no1) && ks.booking.board.some((d) => d.segs.some((g) => g.kind === 'busy')));
+    ks = await state(K1);
+    check('customer melihat booking miliknya', ks.booking.board.some((d) => d.segs.some((g) => g.kind === 'book' && g.mine && g.order_no === no1)) && ks.booking.mine[0].no === no1);
+    r = await bk(K1, '', { service: 'sub', meter: 2 });
+    const id2 = (await state(K1)).booking.mine.find((b) => b.no === r.data.no).id;
+    check('booking kedua (sublim) diterima', r.status === 201, r);
+    check('booking ketiga melebihi batas per customer ditolak', (await bk(K1, '', { service: 'dtf', meter: 1 })).status === 409);
+    check('customer lain tidak bisa membatalkan booking orang lain', (await bk(K2, '/' + id2 + '/cancel', {})).status === 404);
+    check('customer tidak bisa menautkan booking', (await bk(K1, '/' + id2 + '/link', { order_no: 'x' })).status === 403);
+    check('customer membatalkan bookingnya', (await bk(K1, '/' + id2 + '/cancel', {})).status === 200);
+    check('booking yang sudah batal tidak bisa dibatalkan lagi', (await bk(K1, '/' + id2 + '/cancel', {})).status === 409);
+    r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 5 }));
+    st = await state(master);
+    const b1 = st.bookings.find((b) => b.no === no1), o1 = st.orders.find((o) => o.dbId === r.data.id);
+    check('order baru customer yang sama otomatis menautkan booking', r.status === 201 && r.data.booking === no1 && b1.status === 'order' && b1.order === r.data.order_no, [r.data, b1]);
+    check('order mewarisi urutan antrian booking', o1.slotAt === b1.created, [o1.slotAt, b1.created]);
+    check('booking yang sudah jadi order tidak lagi memakai slot', !st.capacity.slots.some((x) => x.order_no === no1));
+    r = await bk(C.CS, '', { service: 'dtf', meter: 3, customer_code: 'TK-0002' });
+    const id3 = (await state(master)).bookings.find((b) => b.no === r.data.no).id;
+    check('CS booking atas nama customer', r.status === 201, r);
+    check('CS booking untuk kode customer tidak dikenal ditolak', (await bk(C.CS, '', { service: 'dtf', meter: 1, customer_code: 'NOPE' })).status === 400);
+    const sub = await call(C.CS, 'POST', '/api/orders', order({ service: 'sub', width: 'priceSub160', meter: 3, name: 'Pembeli Sublim', wa: '0876' }));
+    check('menautkan order beda layanan ditolak', (await bk(C.CS, '/' + id3 + '/link', { order_no: sub.data.order_no })).status === 400);
+    const walk = await call(C.CS, 'POST', '/api/orders', order({ meter: 3, name: 'Pembeli Moka', wa: '0877' }));
+    check('order tanpa kode customer tidak otomatis menautkan', walk.status === 201 && !walk.data.booking);
+    r = await bk(C.CS, '/' + id3 + '/link', { order_no: walk.data.order_no });
+    check('CS menautkan booking ke order (mis. dari nota Moka)', r.status === 200 && (await state(master)).bookings.find((b) => b.id === id3).status === 'order', r);
+    r = await bk(C.CS, '', { service: 'dtf', meter: 1, customer_code: 'TK-0002' });
+    const id4 = (await state(master)).bookings.find((b) => b.no === r.data.no).id;
+    check('order yang sudah ditautkan tidak bisa ditautkan ke booking lain', (await bk(C.CS, '/' + id4 + '/link', { order_no: walk.data.order_no })).status === 409);
+    await bk(C.CS, '/' + id4 + '/cancel', {});
   }
 
   console.log('# Kelola Data (khusus master)');

@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { localDay } from '../lib/calendar.ts';
 import { kpiConfig } from '../lib/analytics.ts';
-import { board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
+import { bkBoard, board, days, plan, slaDue, suggestShifts } from '../lib/capacity.ts';
+import { bkView, bookingRows, bookingState, customerOf } from './bookings.ts';
 import { activeJobs, planConfig } from './capacity.ts';
 import { materialPlan } from './inventory.ts';
 import { cycleState } from './cycle.ts';
@@ -23,12 +24,13 @@ stateRoutes.get('/', async (c) => {
   const db = c.env.DB;
   const u = c.get('user');
   const master = u.role === 'master';
-  const pages: Page[] = master ? [...GRANTABLE, 'atur', 'pengguna', 'akses', 'data', 'akun'] : [...(await pagesOf(db, u.role)), 'akun'];
+  // Menu Booking hanya untuk akun customer.
+  const pages: Page[] = master ? [...GRANTABLE.filter((p) => p !== 'booking'), 'atur', 'pengguna', 'akses', 'data', 'akun'] : [...(await pagesOf(db, u.role)).filter((p) => p !== 'booking' || u.role === 'customer'), 'akun'];
   const has = (...p: Page[]) => p.some((x) => pages.includes(x));
   const raw = await loadSettings(db);
   const out: Record<string, unknown> = {
-    features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'],
-    api: 32, // versi kontrak; layar memberi peringatan bila server belum diperbarui
+    features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'booking'],
+    api: 33, // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
     pages,
     today: localDay(now(), calendarOf(raw)),
@@ -71,7 +73,20 @@ stateRoutes.get('/', async (c) => {
     if (has('papan')) {
       Object.assign(out.capacity as object, { board: board(jobs, t, cfg), suggest: suggestShifts(jobs, t, cfg) });
       out.shifts = (await db.prepare("SELECT id, order_no AS id_order, reason, by_user AS by, at FROM logs WHERE type = 'Geser Slot' ORDER BY id DESC LIMIT 30").all()).results;
+      out.bookings = await bookingState(db, t);
     }
+  }
+  if (u.role === 'customer' && has('booking')) {
+    // Customer hanya menerima papan tanpa nama, booking miliknya, dan aturan booking. Harga dan KPI tidak dikirim.
+    const t = now(), cal = calendarOf(raw), jobs = await activeJobs(db), cfg = { ...planConfig(raw), down: await maintDown(db, t, cal) };
+    const cust = await customerOf(db, u), s = out.settings as Record<string, number | null>;
+    out.settings = { bookingMin: s.bookingMin, bookingMax: s.bookingMax, bookingMaxM: s.bookingMaxM, capPct: s.capPct };
+    out.kpi = null;
+    out.booking = {
+      customer: cust ? { code: cust.code, name: cust.name } : null,
+      board: bkBoard(board(jobs, t, cfg), cust ? Number(cust.id) : -1),
+      mine: cust ? (await bookingRows(db, 'WHERE customer_id = ? ORDER BY id DESC LIMIT 20', cust.id)).map((r) => bkView(r, t)) : [],
+    };
   }
   out.workBlocks = raw.work_blocks || WORK_BLOCKS_DEFAULT;
   out.shift2Start = raw.shift2_start || SHIFT2_DEFAULT;
