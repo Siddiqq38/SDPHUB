@@ -119,7 +119,7 @@ export async function startWarnings(db: Db) {
     if (any) warn.push('Roll PET film belum dipasang di mesin (Panel PET film > Loading roll)');
   }
   const loaded = await loadedSupplies(db);
-  const sup = (await supplySkus(db)).filter((k) => k.machine === 'dtf' && !film.includes(k.code) && k.code !== 'SDP-DTF-CLN-01');
+  const sup = (await supplySkus(db)).filter((k) => k.machine === 'dtf' && !film.includes(k.code) && !/^SDP-DTF-CLN-/.test(k.code));
   const noRate = sup.filter((k) => !(Number(k.use_per_m) > 0)).map((k) => k.name);
   const notLoaded = sup.filter((k) => Number(k.use_per_m) > 0 && !loaded.has(k.code)).map((k) => k.name);
   if (noRate.length) warn.push('Pakai per m belum diisi di Master SKU: ' + noRate.join(', '));

@@ -91,11 +91,11 @@ var MORNING_TEXT = {
   cal: ['Mesin dan area bersih dan aman', 'Suhu dan kecepatan sesuai instruksi', 'Hasil transfer pada kain uji rata dan warna sesuai']
 };
 var SKU_SEED = [
-  ['SDP-DTF-FLM-60', 'PET Film DTF 60 cm', 'dtf', 'meter', 'dtf'], ['SDP-DTF-INK-WH', 'Tinta DTF White', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-CY', 'Tinta DTF Cyan', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-MG', 'Tinta DTF Magenta', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-YL', 'Tinta DTF Yellow', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-BK', 'Tinta DTF Black', 'dtf', 'ml', 'dtf'], ['SDP-DTF-PWD-01', 'Powder Hot Melt', 'dtf', 'gram', 'dtf'], ['SDP-DTF-CLN-01', 'Cairan Cleaning DTF', 'dtf', 'ml', 'dtf'],
+  ['SDP-DTF-FLM-60', 'PET Film DTF 60 cm', 'dtf', 'meter', 'dtf'], ['SDP-DTF-INK-WH', 'Tinta DTF White', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-CY', 'Tinta DTF Cyan', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-MG', 'Tinta DTF Magenta', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-YL', 'Tinta DTF Yellow', 'dtf', 'ml', 'dtf'], ['SDP-DTF-INK-BK', 'Tinta DTF Black', 'dtf', 'ml', 'dtf'], ['SDP-DTF-PWD-01', 'Powder Hot Melt', 'dtf', 'gram', 'dtf'], ['SDP-DTF-CLN-01', 'Cairan Cleaning DTF', 'dtf', 'ml', 'dtf'], ['SDP-DTF-CLN-02', 'Hard Cleaner DTF 100 ML', 'dtf', 'ml', 'dtf'],
   ['SDP-SUB-PPR-01', 'Kertas Sublim Roll', 'sub', 'meter', 'subp'], ['SDP-SUB-INK-CY', 'Tinta Sublim Cyan', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-MG', 'Tinta Sublim Magenta', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-YL', 'Tinta Sublim Yellow', 'sub', 'ml', 'subp'], ['SDP-SUB-INK-BK', 'Tinta Sublim Black', 'sub', 'ml', 'subp'], ['SDP-SUB-TSU-01', 'Kertas Pelindung Press', 'sub', 'meter', 'cal']
 ];
-// Isi standar per kemasan untuk GR (bisa diubah di Master SKU): PET film 1 roll 100 m, tinta 1 botol 1000 ml.
-var PACK_SEED_ = { 'SDP-DTF-FLM-60': 100, 'SDP-DTF-INK-WH': 1000, 'SDP-DTF-INK-CY': 1000, 'SDP-DTF-INK-MG': 1000, 'SDP-DTF-INK-YL': 1000, 'SDP-DTF-INK-BK': 1000, 'SDP-SUB-INK-CY': 1000, 'SDP-SUB-INK-MG': 1000, 'SDP-SUB-INK-YL': 1000, 'SDP-SUB-INK-BK': 1000 };
+// Isi standar per kemasan untuk GR (bisa diubah di Master SKU): PET film 1 roll 100 m, tinta dan cairan cleaning 1 botol 1000 ml, hard cleaner 1 botol 100 ml.
+var PACK_SEED_ = { 'SDP-DTF-FLM-60': 100, 'SDP-DTF-INK-WH': 1000, 'SDP-DTF-INK-CY': 1000, 'SDP-DTF-INK-MG': 1000, 'SDP-DTF-INK-YL': 1000, 'SDP-DTF-INK-BK': 1000, 'SDP-DTF-CLN-01': 1000, 'SDP-DTF-CLN-02': 100, 'SDP-SUB-INK-CY': 1000, 'SDP-SUB-INK-MG': 1000, 'SDP-SUB-INK-YL': 1000, 'SDP-SUB-INK-BK': 1000 };
 // SKU barang jadi (fg) dan jasa (svc): nama sama dengan item di Moka (outlet TIGALAPAN GRAFIKA). Bukan bahan baku, tidak dipotong sebagai bahan.
 var SKU_FG_SEED = [
   ['SDP-DTF-MKL-CM', 'MAKLON DTF', 'dtf', 'cm', 'dtf', 'svc'],
@@ -1834,7 +1834,7 @@ function startWarnings_(db) {
   var warn = [], filmCodes = filmSkus_(db);
   if (!loadedRoll_(db, false) && db.find('lots', function (l) { return l.status === 'tersedia' && filmCodes.indexOf(l.sku_code) >= 0; })) warn.push('Roll PET film belum dipasang di mesin (Panel PET film > Loading roll)');
   var main = mainCodes_(db, 'dtf'), loaded = loadedSupplies_(db, false);
-  var sup = supplySkus_(db).filter(function (k) { return k.machine === 'dtf' && main.indexOf(k.code) < 0 && k.code !== 'SDP-DTF-CLN-01'; });
+  var sup = supplySkus_(db).filter(function (k) { return k.machine === 'dtf' && main.indexOf(k.code) < 0 && !/^SDP-DTF-CLN-/.test(k.code); });
   var noRate = sup.filter(function (k) { return !(Number(k.use_per_m) > 0); }).map(function (k) { return k.name; });
   var notLoaded = sup.filter(function (k) { return Number(k.use_per_m) > 0 && !loaded[k.code]; }).map(function (k) { return k.name; });
   if (noRate.length) warn.push('Pakai per m belum diisi di Master SKU: ' + noRate.join(', '));
