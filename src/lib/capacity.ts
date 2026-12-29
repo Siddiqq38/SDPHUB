@@ -282,7 +282,7 @@ function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: 
 
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
 export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number; /** kotak selesai: jumlah order dan meter yang benar-benar dicetak */ count?: number; printed?: number }
-export interface BoardRow {
+export interface DayRow {
   day: string; machine: Machine; today: boolean; capacity: number; free: number; first?: number | null; lost?: number; segs: Seg[];
   /** hanya di boardRange: hari lalu, hari libur, dan yang selesai dicetak hari itu */ past?: boolean; closed?: boolean; count?: number; printed?: number;
 }
@@ -295,13 +295,13 @@ function normOn(cfg: PlanConfig, m: Machine, day: string): number | null {
  * Papan untuk tanggal berapa pun, termasuk hari libur: hari lalu dari jam cetak sebenarnya, hari ini dan ke depan sama dengan board().
  * `jobs` harus memuat order yang selesai sejak hari `from`, dan cfg.down maintenance sejak hari itu.
  */
-export function boardRange(jobs: Job[], now: number, cfg: PlanConfig, from: string, count: number): BoardRow[] {
+export function boardRange(jobs: Job[], now: number, cfg: PlanConfig, from: string, count: number): DayRow[] {
   const round = (n: number) => Math.round(n * 10) / 10;
   const today = localDay(now, cfg.cal), begin = dayStart(from, cfg.cal);
   // board() melewati hari libur, jadi `count` baris dari hari ini pasti mencakup seluruh rentang.
   const ahead = Math.round((begin - dayStart(today, cfg.cal)) / DAY) + count;
   const known = new Map((ahead > 0 ? board(jobs, now, cfg, ahead, begin + count * DAY) : []).map((r) => [r.machine + r.day, r]));
-  const out: BoardRow[] = [];
+  const out: DayRow[] = [];
   for (const m of MACHINE_LIST) {
     if (!cfg.norms[m]) continue;
     for (let n = 0, start = begin; n < count; n++, start += DAY) {
@@ -335,7 +335,7 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7, unti
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const round = (n: number) => Math.round(n * 10) / 10;
   const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
-  const out: BoardRow[] = [];
+  const out: DayRow[] = [];
   for (const m of MACHINE_LIST) {
     const norm = cfg.norms[m];
     if (!norm) continue;
