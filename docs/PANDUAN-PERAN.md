@@ -6,7 +6,7 @@ Login memakai kode pengguna. Password awal atau hasil reset wajib diganti saat l
 |---|---|
 | Master Akun | Pengguna, hak akses, harga, norma waktu; semua menu |
 | Manager | Memantau dashboard, laporan, pembayaran, stok; tanpa tombol tindakan |
-| SPV SDP | Menyetujui atau menahan QC pagi, prioritas antrian, dapat menjalankan produksi dan QC |
+| SPV Tigalapan Grafika | Menyetujui atau menahan QC pagi, prioritas antrian, dapat menjalankan produksi dan QC |
 | CS | Input order (Sales Type B2B / Maklon atau Retail), Papan Kapasitas dan geser slot, Meja CS (revisi file, tagihan, tolak = loss sales), serah terima. Tidak mengonfirmasi lunas |
 | Store Head | Input order toko dan pantau Order Toko Saya; lunas dikonfirmasi CS |
 | CRM | Impor dan memantau daftar pelanggan B2B (tanpa verifikasi order) |
