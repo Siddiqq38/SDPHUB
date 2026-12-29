@@ -32233,7 +32233,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normDtf1: 240, normDtf2: 480, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -33113,6 +33113,35 @@ function readyFor(jobs, now2, cfg, service, meter) {
   return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
 }
 var dayStart = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
+function dtfModeSaved(raw2) {
+  try {
+    const m = JSON.parse(raw2.dtf_mode || "null");
+    return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null;
+  } catch {
+    return null;
+  }
+}
+function dtfMode(raw2, s, today2) {
+  const m = dtfModeSaved(raw2);
+  const preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset, chosen: !!m && m.day === today2, day: m?.day ?? null, by: m?.by ?? null, at: m?.at ?? null };
+}
+function dtfModeSave(raw2, s, today2, pick) {
+  const speed = pick.preset === 1 ? s.normDtf1 : s.normDtf2;
+  const hist = (dtfModeSaved(raw2)?.hist ?? [{ day: "2000-01-01", s: s.normDtf1 }]).filter((x) => x.day < today2);
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today2, s: speed });
+  return { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+}
+function periodCapacity(m, begin, end, cfg) {
+  const norm3 = cfg.norms[m];
+  if (!norm3 || end <= begin) return null;
+  const hist = m === "dtf" ? cfg.dtfHist ?? [] : [];
+  if (!hist.length) return effectiveSeconds(begin, end, cfg.cal) / norm3;
+  return hist.reduce((a, x, i) => {
+    const from = i ? Math.max(begin, dayStart(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effectiveSeconds(from, to, cfg.cal) / x.s : a;
+  }, 0);
+}
 function slaDue(now2, cal) {
   const today2 = dayStart(localDay(now2, cal), cal);
   let from = now2 - today2 < 12 * 36e5 ? today2 : today2 + DAY2;
@@ -33139,11 +33168,8 @@ function days(jobs, now2, cfg, count = 7) {
       n++;
       const capacity = seconds / perMeter;
       const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY2), cfg.cal), 0) / perMeter;
-      const isToday = start <= now2;
-      const done = isToday ? jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0) : 0;
-      const down = downIn(cfg, m, Math.max(start, now2), start + DAY2) / perMeter;
-      let free = capacity - booked - done - down;
-      if (isToday) free = Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - down);
+      const done = start <= now2 ? jobs.filter((j) => doneOn(j, m, start)).reduce((a, j) => a + j.meter, 0) : 0;
+      const free = freeSeconds(slots, cfg, m, Math.max(start, now2), start + DAY2) / perMeter;
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   }
@@ -33196,6 +33222,54 @@ function suggestShifts(jobs, now2, cfg, limit = 5) {
   }
   return out;
 }
+var IDLE_GAP = 15 * 60;
+var doneOn = (j, m, start) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal");
+function covered(list, from, to, cal) {
+  let cur = from, sec = 0;
+  for (const x of [...list].sort((a, b) => a.start - b.start)) {
+    const s = Math.max(cur, x.start), e = Math.min(to, x.end);
+    if (e > s) {
+      sec += effectiveSeconds(s, e, cal);
+      cur = e;
+    }
+  }
+  return sec;
+}
+var freeSeconds = (slots, cfg, m, from, to) => effectiveSeconds(from, to, cfg.cal) - covered([...slots.filter((s) => s.machine === m), ...(cfg.down?.[m] ?? []).filter((w) => w.open)], from, to, cfg.cal);
+function pastSegs(jobs, m, open, now2, perMeter, cfg) {
+  const items = [];
+  for (const j of jobs) {
+    if (doneOn(j, m, open) && j.finished_at <= now2) items.push({ kind: "done", start: j.started_at != null && j.started_at <= j.finished_at ? j.started_at : j.finished_at, end: j.finished_at, job: j });
+    if (isRunning(j) && j.stage === m && j.started_at != null) items.push({ kind: "run", start: j.started_at, end: now2, job: j });
+  }
+  for (const w of cfg.down?.[m] ?? []) if (w.end > open && w.start < now2) items.push({ kind: "down", start: w.start, end: Math.min(w.end, now2) });
+  items.sort((a, b) => a.start - b.start || a.end - b.end);
+  const out = [];
+  let cursor = open;
+  const lost = (to) => {
+    const sec = effectiveSeconds(cursor, to, cfg.cal);
+    if (sec >= 60) out.push({ kind: "lost", meter: 0, sec, start: cursor, end: to });
+  };
+  for (const it of items) {
+    const s = Math.max(cursor, it.start), e = Math.max(s, it.end), prev = out[out.length - 1];
+    const gap = effectiveSeconds(cursor, s, cfg.cal);
+    let sec = effectiveSeconds(s, e, cfg.cal);
+    if (gap > IDLE_GAP || !prev) lost(s);
+    else sec += gap;
+    const tail = out[out.length - 1];
+    if (it.kind === "done" && tail?.kind === "done") {
+      tail.sec += sec;
+      tail.end = Math.max(tail.end, e);
+      tail.count += 1;
+      tail.printed += it.job.meter;
+    } else if (it.kind === "done") out.push({ kind: "done", meter: 0, sec, start: s, end: e, count: 1, printed: it.job.meter });
+    else if (e > s) out.push({ kind: it.kind, meter: 0, sec, start: s, end: e, ...it.kind === "run" ? { order_no: it.job.order_no } : {} });
+    cursor = Math.max(cursor, e);
+  }
+  lost(now2);
+  const prints = items.filter((x) => x.kind !== "down").map((x) => Math.max(open, x.start));
+  return { segs: out.map(({ sec, ...x }) => ({ ...x, meter: sec / perMeter })), first: prints.length ? Math.min(...prints) : null };
+}
 function board(jobs, now2, cfg, count = 7) {
   const { slots, last } = plan(jobs, now2, cfg);
   const byId = new Map(jobs.map((j) => [j.id, j]));
@@ -33213,40 +33287,42 @@ function board(jobs, now2, cfg, count = 7) {
       n++;
       const capacity = seconds / perMeter;
       const isToday = start <= now2;
-      const segs = [];
-      let doneM = 0;
-      let booked = 0;
-      const open = addWorkSeconds(start, 0, cfg.cal);
-      let lastEnd = open;
-      if (isToday) {
-        doneM = jobs.filter((j) => m !== "subp" && (j.finished_at ?? 0) >= start && (j.service === "dtf" ? m === "dtf" : m === "cal")).reduce((a, j) => a + j.meter, 0);
-        if (doneM > 0) segs.push({ kind: "done", meter: round(doneM) });
+      const open = addWorkSeconds(start, 0, cfg.cal), from0 = Math.max(start, now2), segs = [];
+      let lastEnd = Math.max(open, from0), first = null;
+      if (isToday && now2 > open) {
+        const past = pastSegs(jobs, m, open, now2, perMeter, cfg);
+        segs.push(...past.segs);
+        first = past.first;
       }
-      const from0 = Math.max(start, now2), downM = downIn(cfg, m, from0, start + DAY2) / perMeter;
+      const downs = (cfg.down?.[m] ?? []).filter((w) => w.open);
+      const downM = downIn(cfg, m, from0, start + DAY2) / perMeter;
       if (downM >= 0.05) {
-        const w = (cfg.down?.[m] ?? []).find((x) => x.open);
-        segs.push({ kind: "down", meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY2) });
+        const w = downs[0], end = Math.min(w.end, start + DAY2), tail = segs[segs.length - 1];
+        if (tail?.kind === "down") {
+          tail.meter += downM;
+          tail.end = end;
+        } else segs.push({ kind: "down", meter: downM, start: Math.max(w.start, from0), end });
+        lastEnd = Math.max(lastEnd, end);
       }
-      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
-        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY2), cfg.cal) / perMeter;
-        if (meter < 0.05) continue;
+      for (const sl of slots.filter((x) => x.machine === m && x.end > from0 && x.start < start + DAY2).sort((a, b) => a.start - b.start)) {
+        const from = Math.max(sl.start, from0), to = Math.min(sl.end, start + DAY2);
+        const meter = (effectiveSeconds(from, to, cfg.cal) - covered(downs, from, to, cfg.cal)) / perMeter;
         const j = byId.get(sl.id);
         const kind = RUNNING.includes(j.status) && j.stage === m ? "run" : lateIds.has(j.id) ? "late" : "sch";
-        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY2);
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
-        booked += meter;
+        const info = { order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid };
+        const begun = kind === "run" ? segs.filter((x) => x.kind === "run" && x.order_no === j.order_no).pop() : void 0;
+        if (begun) Object.assign(begun, info, { meter: begun.meter + meter, end: to });
+        else if (meter >= 0.05) segs.push({ kind, meter, ...info, start: from, end: to });
         lastEnd = Math.max(lastEnd, to);
       }
-      let free = capacity - doneM - booked - downM;
-      let lost = 0;
-      if (isToday) {
-        const fr = Math.max(0, Math.min(free, effectiveSeconds(now2, start + DAY2, cfg.cal) / perMeter - booked - downM));
-        lost = free - fr;
-        free = fr;
+      const free = freeSeconds(slots, cfg, m, from0, start + DAY2) / perMeter;
+      if (free > 0.05) segs.push({ kind: "free", meter: free, start: lastEnd, end: closing(start, cfg.cal) });
+      const lost = segs.filter((x) => x.kind === "lost").reduce((a, x) => a + x.meter, 0);
+      for (const x of segs) {
+        x.meter = round(x.meter);
+        if (x.printed != null) x.printed = round(x.printed);
       }
-      if (free > 0.05) segs.push({ kind: "free", meter: round(free), start: Math.max(lastEnd, isToday ? now2 : open), end: closing(start, cfg.cal) });
-      if (lost > 0.5) segs.push({ kind: "lost", meter: round(lost), start: open, end: now2 });
-      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), ...isToday ? { first, lost: round(lost) } : {}, segs });
     }
   }
   return out;
@@ -33702,7 +33778,8 @@ function planConfig(raw2) {
     holdMin: s.holdMin,
     finDtf: s.finDtf,
     cureDtf: s.cureDtf ?? 0,
-    finSub: s.finSub
+    finSub: s.finSub,
+    dtfHist: dtfModeSaved(raw2)?.hist ?? []
   };
 }
 async function activeJobs(db) {
@@ -34339,7 +34416,7 @@ orderRoutes.post("/:id/start", async (c) => {
     if (await paidOf(db, o.id) < o.total) throw conflict("Order belum lunas");
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare("SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1").bind(o.stage, day).first();
-    if (qc?.status !== "siap") throw conflict("QC pagi mesin ini belum disetujui leader");
+    if (qc?.status === "tahan") throw conflict("Produksi mesin ini ditahan leader. Perbaiki, lalu kirim QC ulang.");
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict("Mesin masih mengerjakan order lain");
     const mt = await openMaint(db, o.stage);
     if (mt) throw conflict(`Mesin sedang maintenance (${mt.mt_no}: ${mt.cause}). Tekan Selesai maintenance dulu.`);
@@ -34567,8 +34644,8 @@ function summarize(data, range, now2, cfg) {
   const begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart2(localDay(data.firstOrderAt, cfg.cal), cfg.cal));
   const machines = ["dtf", "subp", "cal"].map((m) => {
     const meter = round1(meterOf3(m === "dtf" ? "dtf" : "sub"));
-    const norm3 = cfg.norms[m];
-    const capacity = norm3 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm3) : null;
+    const cap = periodCapacity(m, begin, end, cfg);
+    const capacity = cap == null ? null : round1(cap);
     return { machine: m, meter, capacity, util: capacity ? pct(meter, capacity) : null };
   });
   const byId = new Map(data.orders.map((o) => [o.id, o]));
@@ -34793,6 +34870,22 @@ opsRoutes.post("/qc/morning/:id/decide", async (c) => {
   });
   return c.json({ ok: true });
 });
+async function saveDtfMode(db, raw2, pick) {
+  const next = dtfModeSave(raw2, numericSettings(raw2), localDay(now(), calendarOf(raw2)), pick);
+  for (const [k, v] of Object.entries(next)) await db.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(k, v).run();
+}
+opsRoutes.post("/qc/dtf-mode", async (c) => {
+  await allow(c, ["op", "qc", "spv"], "qc");
+  const b = await readJson(c);
+  if (b.preset !== 1 && b.preset !== 2) throw bad("Pilih Setting 1 atau Setting 2");
+  const preset = b.preset;
+  await c.env.DB.tx(async (db) => {
+    const raw2 = await loadSettings(db);
+    await saveDtfMode(db, raw2, { preset, day: localDay(now(), calendarOf(raw2)), by: c.get("user").code, at: now() });
+    await audit(db, c.get("user").id, "dtf_mode", "settings", void 0, { preset });
+  });
+  return c.json({ ok: true });
+});
 opsRoutes.post("/customers/import", async (c) => {
   await allow(c, ["crm"], "pelanggan");
   const b = await readJson(c);
@@ -34897,7 +34990,7 @@ var validBlocks = (v) => {
   });
 };
 var FILM_CUT_KEYS = ["filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm"];
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normDtf1", "normDtf2", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -34926,6 +35019,10 @@ opsRoutes.put("/admin/settings", async (c) => {
   }
   if (!stmts.length) throw bad("Tidak ada perubahan");
   await c.env.DB.batch(stmts);
+  if ("normDtf1" in b || "normDtf2" in b) {
+    const raw2 = await loadSettings(c.env.DB), m = dtfModeSaved(raw2);
+    if (m) await saveDtfMode(c.env.DB, raw2, m);
+  }
   await audit(c.env.DB, c.get("user").id, "settings_updated", "settings", void 0, b);
   return c.json({ ok: true });
 });
@@ -35238,7 +35335,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance"],
+    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance", "dtfMode"],
     api: 32,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
@@ -35246,6 +35343,7 @@ stateRoutes.get("/", async (c) => {
     today: localDay(now(), calendarOf(raw2)),
     calendar: calendarOf(raw2),
     settings: numericSettings(raw2),
+    dtfMode: dtfMode(raw2, numericSettings(raw2), localDay(now(), calendarOf(raw2))),
     kpi: kpiConfig(raw2.kpi),
     orders: [],
     customers: [],

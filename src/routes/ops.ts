@@ -2,8 +2,10 @@ import { Hono } from 'hono';
 import { hashPassword, passwordProblem, validUsername } from '../lib/auth.ts';
 import { localDay } from '../lib/calendar.ts';
 import { kpiCheck } from '../lib/analytics.ts';
+import { dtfModeSave, dtfModeSaved } from '../lib/capacity.ts';
+import type { Db } from '../db.ts';
 import {
-  allow, audit, authn, bad, calendarOf, conflict, forbidden, intParam, loadSettings, notFound, now, oneOf, optStr, readJson, reqNum, reqStr, type AppEnv,
+  allow, audit, authn, bad, calendarOf, conflict, forbidden, intParam, loadSettings, notFound, now, numericSettings, oneOf, optStr, readJson, reqNum, reqStr, type AppEnv,
 } from '../core.ts';
 import { EXTRA_PHOTOS, GRANTABLE, MORNING, ROLES, type Machine } from '../domain.ts';
 
@@ -65,6 +67,24 @@ opsRoutes.post('/qc/morning/:id/decide', async (c) => {
     if (decision === 'siap' && JSON.parse(r.ng).length) throw conflict('Ada butir tidak sesuai. Operator perbaiki lalu kirim QC baru');
     await db.prepare('UPDATE qc_reports SET status = ?, approved_by = ?, approved_at = ?, leader_note = ? WHERE id = ?').bind(decision, c.get('user').code, now(), note, id).run();
     await audit(db, c.get('user').id, 'qc_morning_' + decision, 'qc', id);
+  });
+  return c.json({ ok: true });
+});
+
+// ---- Setting kecepatan DTF hari ini (dipilih di menu QC): kapasitas dan jadwal mengikuti ----
+async function saveDtfMode(db: Db, raw: Record<string, string>, pick: { preset: 1 | 2; day: string; by: string; at: number }) {
+  const next = dtfModeSave(raw, numericSettings(raw), localDay(now(), calendarOf(raw)), pick);
+  for (const [k, v] of Object.entries(next)) await db.prepare('INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').bind(k, v).run();
+}
+opsRoutes.post('/qc/dtf-mode', async (c) => {
+  await allow(c, ['op', 'qc', 'spv'], 'qc');
+  const b = await readJson(c);
+  if (b.preset !== 1 && b.preset !== 2) throw bad('Pilih Setting 1 atau Setting 2');
+  const preset: 1 | 2 = b.preset;
+  await c.env.DB.tx(async (db) => {
+    const raw = await loadSettings(db);
+    await saveDtfMode(db, raw, { preset, day: localDay(now(), calendarOf(raw)), by: c.get('user').code, at: now() });
+    await audit(db, c.get('user').id, 'dtf_mode', 'settings', undefined, { preset });
   });
   return c.json({ ok: true });
 });
@@ -169,7 +189,7 @@ const validBlocks = (v: string) => {
   });
 };
 const FILM_CUT_KEYS = ['filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm'];
-const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'];
+const SETTING_KEYS = ['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normDtf1', 'normDtf2', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'];
 opsRoutes.put('/admin/settings', async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -198,6 +218,11 @@ opsRoutes.put('/admin/settings', async (c) => {
   }
   if (!stmts.length) throw bad('Tidak ada perubahan');
   await c.env.DB.batch(stmts);
+  // Kecepatan setting yang sedang dipakai diubah: jadwal langsung mengikuti.
+  if ('normDtf1' in b || 'normDtf2' in b) {
+    const raw = await loadSettings(c.env.DB), m = dtfModeSaved(raw);
+    if (m) await saveDtfMode(c.env.DB, raw, m);
+  }
   await audit(c.env.DB, c.get('user').id, 'settings_updated', 'settings', undefined, b);
   return c.json({ ok: true });
 });

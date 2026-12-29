@@ -19,7 +19,10 @@ export interface PlanConfig {
   finSub: number;
   /** Maintenance per mesin: waktu mesin tidak mencetak. Yang masih berjalan memakai perkiraan selesai. */
   down?: Partial<Record<Machine, Down[]>>;
+  /** Riwayat norma DTF per hari, agar kapasitas periode lama tidak ikut berubah saat setting diganti. */
+  dtfHist?: DtfHist[];
 }
+export interface DtfHist { day: string; s: number }
 export interface Down { start: number; end: number; open: boolean }
 /** Baris maintenance dari database. */
 export interface MaintRow { machine: string; started_at: number; ended_at: number | null; est_min: number | null }
@@ -106,6 +109,36 @@ export function readyFor(jobs: Job[], now: number, cfg: PlanConfig, service: 'dt
 
 const dayStart = (day: string, cal: CalendarConfig) => Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000;
 
+// ---------- Setting kecepatan DTF harian (Apps Script: dtfMode_, dtfModeSave_, periodCapacity_) ----------
+export interface DtfModeSaved { preset: 1 | 2; day: string; by: string; at: number; hist: DtfHist[] }
+export function dtfModeSaved(raw: Record<string, string>): DtfModeSaved | null {
+  try { const m = JSON.parse(raw.dtf_mode || 'null'); return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null; } catch { return null; }
+}
+/** Setting yang berlaku. `chosen` = sudah dipilih untuk hari ini; bila belum, pilihan terakhir tetap dipakai. */
+export function dtfMode(raw: Record<string, string>, s: Record<string, number | null>, today: string) {
+  const m = dtfModeSaved(raw);
+  const preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset, chosen: !!m && m.day === today, day: m?.day ?? null, by: m?.by ?? null, at: m?.at ?? null };
+}
+/** Simpan pilihan; riwayat hanya bertambah saat kecepatan berubah, satu catatan per hari (pilihan terakhir hari itu). */
+export function dtfModeSave(raw: Record<string, string>, s: Record<string, number | null>, today: string, pick: { preset: 1 | 2; day: string; by: string; at: number }): { dtf_mode: string; normDtf: string } {
+  const speed = (pick.preset === 1 ? s.normDtf1 : s.normDtf2)!;
+  const hist = (dtfModeSaved(raw)?.hist ?? [{ day: '2000-01-01', s: s.normDtf1! }]).filter((x) => x.day < today);
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today, s: speed });
+  return { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+}
+/** Kapasitas mesin (meter) sepanjang periode; DTF memakai norma yang berlaku di tiap hari. */
+export function periodCapacity(m: Machine, begin: number, end: number, cfg: Pick<PlanConfig, 'cal' | 'norms' | 'dtfHist'>): number | null {
+  const norm = cfg.norms[m];
+  if (!norm || end <= begin) return null;
+  const hist = m === 'dtf' ? cfg.dtfHist ?? [] : [];
+  if (!hist.length) return effectiveSeconds(begin, end, cfg.cal) / norm;
+  return hist.reduce((a, x, i) => {
+    const from = i ? Math.max(begin, dayStart(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effectiveSeconds(from, to, cfg.cal) / x.s : a;
+  }, 0);
+}
+
 /** Batas SLA standar: lunas sebelum 12.00 selesai hari itu, selebihnya hari kerja berikutnya. */
 export function slaDue(now: number, cal: CalendarConfig): number {
   const today = dayStart(localDay(now, cal), cal);
@@ -136,11 +169,8 @@ export function days(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
       n++;
       const capacity = seconds / perMeter;
       const booked = slots.filter((s) => s.machine === m).reduce((a, s) => a + effectiveSeconds(Math.max(s.start, start), Math.min(s.end, start + DAY), cfg.cal), 0) / perMeter;
-      const isToday = start <= now;
-      const done = isToday ? jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0) : 0;
-      const down = downIn(cfg, m, Math.max(start, now), start + DAY) / perMeter;
-      let free = capacity - booked - done - down;
-      if (isToday) free = Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked - down);
+      const done = start <= now ? jobs.filter((j) => doneOn(j, m, start)).reduce((a, j) => a + j.meter, 0) : 0;
+      const free = freeSeconds(slots, cfg, m, Math.max(start, now), start + DAY) / perMeter;
       out.push({ day: localDay(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   }
@@ -198,15 +228,64 @@ export function suggestShifts(jobs: Job[], now: number, cfg: PlanConfig, limit =
   return out;
 }
 
+/** Jeda antar order sampai sekian detik kerja (ganti file, pasang film) masih dihitung bagian dari produksi. */
+export const IDLE_GAP = 15 * 60;
+/** Order yang selesai dicetak di mesin ini sejak `start`. */
+const doneOn = (j: Job, m: Machine, start: number) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal');
+/** Detik kerja dalam [from, to) yang tertutup salah satu rentang (tumpang tindih dihitung sekali). */
+function covered(list: { start: number; end: number }[], from: number, to: number, cal: CalendarConfig): number {
+  let cur = from, sec = 0;
+  for (const x of [...list].sort((a, b) => a.start - b.start)) {
+    const s = Math.max(cur, x.start), e = Math.min(to, x.end);
+    if (e > s) { sec += effectiveSeconds(s, e, cal); cur = e; }
+  }
+  return sec;
+}
+/** Sisa detik kerja mesin mulai `from`: jam yang sudah lewat hangus, dikurangi jadwal dan maintenance yang berjalan. */
+const freeSeconds = (slots: Slot[], cfg: PlanConfig, m: Machine, from: number, to: number) =>
+  effectiveSeconds(from, to, cfg.cal) - covered([...slots.filter((s) => s.machine === m), ...(cfg.down?.[m] ?? []).filter((w) => w.open)], from, to, cfg.cal);
+
+/**
+ * Jam hari ini yang sudah lewat, berurutan menurut kejadian sebenarnya: cetak (jam mulai dan selesai order, termasuk DTF Pro),
+ * maintenance, dan sisanya hangus. Mesin dianggap bekerja hanya bila ada order yang dicetak, bukan karena QC pagi disetujui.
+ */
+function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: number, cfg: PlanConfig) {
+  type Item = { kind: 'done' | 'run' | 'down'; start: number; end: number; job?: Job };
+  const items: Item[] = [];
+  for (const j of jobs) {
+    if (doneOn(j, m, open) && j.finished_at! <= now) items.push({ kind: 'done', start: j.started_at != null && j.started_at <= j.finished_at! ? j.started_at : j.finished_at!, end: j.finished_at!, job: j });
+    if (isRunning(j) && j.stage === m && j.started_at != null) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+  }
+  for (const w of cfg.down?.[m] ?? []) if (w.end > open && w.start < now) items.push({ kind: 'down', start: w.start, end: Math.min(w.end, now) });
+  items.sort((a, b) => a.start - b.start || a.end - b.end);
+  const out: (Seg & { sec: number })[] = [];
+  let cursor = open;
+  const lost = (to: number) => { const sec = effectiveSeconds(cursor, to, cfg.cal); if (sec >= 60) out.push({ kind: 'lost', meter: 0, sec, start: cursor, end: to }); };
+  for (const it of items) {
+    const s = Math.max(cursor, it.start), e = Math.max(s, it.end), prev = out[out.length - 1];
+    const gap = effectiveSeconds(cursor, s, cfg.cal);
+    let sec = effectiveSeconds(s, e, cfg.cal);
+    if (gap > IDLE_GAP || !prev) lost(s); else sec += gap;
+    const tail = out[out.length - 1];
+    if (it.kind === 'done' && tail?.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end!, e); tail.count! += 1; tail.printed! += it.job!.meter; }
+    else if (it.kind === 'done') out.push({ kind: 'done', meter: 0, sec, start: s, end: e, count: 1, printed: it.job!.meter });
+    else if (e > s) out.push({ kind: it.kind, meter: 0, sec, start: s, end: e, ...(it.kind === 'run' ? { order_no: it.job!.order_no } : {}) });
+    cursor = Math.max(cursor, e);
+  }
+  lost(now);
+  const prints = items.filter((x) => x.kind !== 'down').map((x) => Math.max(open, x.start));
+  return { segs: out.map(({ sec, ...x }): Seg => ({ ...x, meter: sec / perMeter })), first: prints.length ? Math.min(...prints) : null };
+}
+
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
-export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number }
-/** Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong. */
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number; /** kotak selesai: jumlah order dan meter yang benar-benar dicetak */ count?: number; printed?: number }
+/** Papan kapasitas: per mesin dan hari kerja, kotak berurutan menurut jam. Hari ini memakai kejadian sebenarnya: jam tanpa cetak hangus. */
 export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
   const { slots, last } = plan(jobs, now, cfg);
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const round = (n: number) => Math.round(n * 10) / 10;
   const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
-  const out: { day: string; machine: Machine; today: boolean; capacity: number; free: number; segs: Seg[] }[] = [];
+  const out: { day: string; machine: Machine; today: boolean; capacity: number; free: number; first?: number | null; lost?: number; segs: Seg[] }[] = [];
   for (const m of MACHINE_LIST) {
     const norm = cfg.norms[m];
     if (!norm) continue;
@@ -218,41 +297,37 @@ export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
       n++;
       const capacity = seconds / perMeter;
       const isToday = start <= now;
-      const segs: Seg[] = [];
-      let doneM = 0;
-      let booked = 0;
-      const open = addWorkSeconds(start, 0, cfg.cal);
-      let lastEnd = open;
-      if (isToday) {
-        doneM = jobs.filter((j) => m !== 'subp' && (j.finished_at ?? 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal')).reduce((a, j) => a + j.meter, 0);
-        if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
+      const open = addWorkSeconds(start, 0, cfg.cal), from0 = Math.max(start, now), segs: Seg[] = [];
+      let lastEnd = Math.max(open, from0), first: number | null = null;
+      if (isToday && now > open) {
+        const past = pastSegs(jobs, m, open, now, perMeter, cfg);
+        segs.push(...past.segs);
+        first = past.first;
       }
-      // Maintenance yang sedang berjalan memakan jam mesin hari ini (dan hari berikutnya bila perkiraannya panjang).
-      const from0 = Math.max(start, now), downM = downIn(cfg, m, from0, start + DAY) / perMeter;
+      // Maintenance yang sedang berjalan memakan jam mesin sampai perkiraan selesai.
+      const downs = (cfg.down?.[m] ?? []).filter((w) => w.open);
+      const downM = downIn(cfg, m, from0, start + DAY) / perMeter;
       if (downM >= 0.05) {
-        const w = (cfg.down?.[m] ?? []).find((x) => x.open)!;
-        segs.push({ kind: 'down', meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + DAY) });
+        const w = downs[0], end = Math.min(w.end, start + DAY), tail = segs[segs.length - 1];
+        if (tail?.kind === 'down') { tail.meter += downM; tail.end = end; } else segs.push({ kind: 'down', meter: downM, start: Math.max(w.start, from0), end });
+        lastEnd = Math.max(lastEnd, end);
       }
-      for (const sl of slots.filter((x) => x.machine === m && x.end > start && x.start < start + DAY).sort((a, b) => a.start - b.start)) {
-        const meter = effectiveSeconds(Math.max(sl.start, start), Math.min(sl.end, start + DAY), cfg.cal) / perMeter;
-        if (meter < 0.05) continue;
+      for (const sl of slots.filter((x) => x.machine === m && x.end > from0 && x.start < start + DAY).sort((a, b) => a.start - b.start)) {
+        const from = Math.max(sl.start, from0), to = Math.min(sl.end, start + DAY);
+        const meter = (effectiveSeconds(from, to, cfg.cal) - covered(downs, from, to, cfg.cal)) / perMeter;
         const j = byId.get(sl.id)!;
         const kind: SegKind = RUNNING.includes(j.status) && j.stage === m ? 'run' : lateIds.has(j.id) ? 'late' : 'sch';
-        const from = Math.max(sl.start, start), to = Math.min(sl.end, start + DAY);
-        segs.push({ kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
-        booked += meter;
+        const info = { order_no: j.order_no, customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid };
+        const begun = kind === 'run' ? segs.filter((x) => x.kind === 'run' && x.order_no === j.order_no).pop() : undefined;
+        if (begun) Object.assign(begun, info, { meter: begun.meter + meter, end: to });
+        else if (meter >= 0.05) segs.push({ kind, meter, ...info, start: from, end: to });
         lastEnd = Math.max(lastEnd, to);
       }
-      let free = capacity - doneM - booked - downM;
-      let lost = 0;
-      if (isToday) {
-        const fr = Math.max(0, Math.min(free, effectiveSeconds(now, start + DAY, cfg.cal) / perMeter - booked - downM));
-        lost = free - fr;
-        free = fr;
-      }
-      if (free > 0.05) segs.push({ kind: 'free', meter: round(free), start: Math.max(lastEnd, isToday ? now : open), end: closing(start, cfg.cal) });
-      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost), start: open, end: now });
-      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs });
+      const free = freeSeconds(slots, cfg, m, from0, start + DAY) / perMeter;
+      if (free > 0.05) segs.push({ kind: 'free', meter: free, start: lastEnd, end: closing(start, cfg.cal) });
+      const lost = segs.filter((x) => x.kind === 'lost').reduce((a, x) => a + x.meter, 0);
+      for (const x of segs) { x.meter = round(x.meter); if (x.printed != null) x.printed = round(x.printed); }
+      out.push({ day: localDay(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), ...(isToday ? { first, lost: round(lost) } : {}), segs });
     }
   }
   return out;

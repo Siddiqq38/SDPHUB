@@ -122,7 +122,6 @@ async function main() {
   check('lunas -> antrian cetak', o.status === 'antrian' && o.pay.reduce((a, p) => a + p.amount, 0) === 230000, o);
 
   console.log('# QC pagi: foto wajib, NG, persetujuan leader');
-  check('mulai tanpa QC pagi ditolak', (await post(C.OPR, A, 'start')).status === 409);
   const morning = async (cl, machine, count, labels, ng = false, extra = {}) => {
     const photos = [];
     for (const label of labels) photos.push({ label, key: (await upload(cl, 'qc_photo', 'foto.jpg')).data.key });
@@ -140,9 +139,22 @@ async function main() {
   check('SPV menahan produksi', (await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'tahan', note: 'perbaiki' })).status === 200);
   check('mulai saat ditahan ditolak', (await post(C.OPR, A, 'start')).status === 409);
   check('laporan baru setelah perbaikan', (await morning(C.OPR, 'dtf', 8, dtfLabels)).status === 201);
-  check('mulai sebelum disetujui ditolak', (await post(C.OPR, A, 'start')).status === 409);
-  q = (await state(C.SPV)).qcReports.at(-1);
-  await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'siap' });
+
+  console.log('# Setting kecepatan DTF harian');
+  {
+    const cap = (st) => st.capacity.days.find((d) => d.machine === 'dtf' && d.day !== st.today).capacity;
+    let st = await state(C.SPV);
+    const before = cap(st);
+    check('setting DTF belum dipilih: memakai yang berlaku', st.dtfMode.preset === 1 && st.dtfMode.chosen === false && st.settings.normDtf === 240, st.dtfMode);
+    check('CS tidak bisa memilih setting DTF', (await call(C.CS, 'POST', '/api/qc/dtf-mode', { preset: 2 })).status === 403);
+    check('setting DTF selain 1 dan 2 ditolak', (await call(C.OPR, 'POST', '/api/qc/dtf-mode', { preset: 3 })).status === 400);
+    check('operator memilih Setting 2', (await call(C.OPR, 'POST', '/api/qc/dtf-mode', { preset: 2 })).status === 200);
+    st = await state(C.SPV);
+    check('Setting 2: 8 menit per meter, kapasitas jadi setengah', st.dtfMode.preset === 2 && st.dtfMode.chosen && st.dtfMode.by === 'OPR' && st.settings.normDtf === 480 && Math.abs(cap(st) - before / 2) < 0.11, [st.dtfMode, cap(st), before]);
+    check('master mengubah kecepatan Setting 2: langsung dipakai', (await call(master, 'PUT', '/api/admin/settings', { normDtf2: 420 })).status === 200 && (await state(C.SPV)).settings.normDtf === 420);
+    await call(master, 'PUT', '/api/admin/settings', { normDtf2: 480 });
+    check('kembali ke Setting 1', (await call(C.SPV, 'POST', '/api/qc/dtf-mode', { preset: 1 })).status === 200 && cap(await state(C.SPV)) === before);
+  }
 
   console.log('# Produksi DTF, QC, kemas, serah terima');
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
@@ -324,6 +336,13 @@ async function main() {
   check('kartu stok lengkap per roll', kain === 'GR,Put away,Produksi,Test print,Opname', kain);
   r = await post(C.OPR, B === 0 ? B : A, 'start');
   check('operator memulai cetak, dengan peringatan bahan yang belum siap', r.status === 200 && Array.isArray(r.data.warn) && (r.data.stage !== 'dtf' || r.data.warn.some((w) => /Pakai per m belum diisi/.test(w))), r.data);
+  check('QC pagi yang belum disetujui tidak menahan produksi', (await state(C.SPV)).qcReports.at(-1).status === 'menunggu');
+  {
+    const row = (await state(C.SPV)).capacity.board.find((d) => d.machine === 'dtf' && d.today);
+    check('papan kapasitas: mesin terbaca mencetak begitu order dimulai', !row || (row.first !== undefined && row.lost !== undefined), row);
+  }
+  q = (await state(C.SPV)).qcReports.at(-1);
+  await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'siap' });
   r = await post(C.OPR, B, 'start');
   check('satu mesin satu order', r.status === 409 && /Mesin/.test(r.data.error), r);
   const plan = (await state(C.OPR)).materials;

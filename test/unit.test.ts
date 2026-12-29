@@ -158,3 +158,57 @@ test('baseline tinta otomatis dari loading berurutan: isi botol / cm hasil cetak
   assert.deepEqual([b.qty, b.cm, b.perCm, b.perM, b.n], [1000, 8000, 0.125, 12.5, 1]);
   assert.equal(inkBaselines(loads.slice(2), printed).perCm, null); // satu loading saja: belum ada baseline
 });
+test('papan kapasitas hari ini memakai jam cetak sebenarnya; jam tanpa cetak hangus (src dan Code.gs sama)', async () => {
+  const { board, days } = await import('../src/lib/capacity.ts');
+  const { loadGas } = await import('./gas-harness.mjs' as string);
+  const gas = loadGas().context;
+  const cfg = { cal: { offsetMin: 480, blocks: [[540, 720], [780, 1290]] as [number, number][], closedWeekdays: [0] }, norms: { dtf: 240, subp: null, cal: null }, pct: 90, holdMin: 60, finDtf: 10, finSub: 10 };
+  const job = (id: number, status: string, meter: number, s: string | null, f: string | null) => ({ id, order_no: 'DTF-' + id, service: 'dtf' as const, status, stage: 'dtf' as const, meter, rework_m: null, priority: 0,
+    approved_at: null, started_at: s ? wita('2026-12-29T' + s) : null, created_at: wita('2026-12-29T09:00:00') + id, finished_at: f ? wita('2026-12-29T' + f) : null, paid: true, customer_name: 'U', slot_at: null, deadline: null });
+  const both = (jobs: any[], at: string, c: any = cfg) => {
+    const t = wita('2026-12-29T' + at), a = board(jobs, t, c), d = days(jobs, t, c);
+    assert.deepEqual(JSON.parse(JSON.stringify(gas.board_(jobs, t, c))), JSON.parse(JSON.stringify(a)));
+    assert.deepEqual(JSON.parse(JSON.stringify(gas.days_(jobs, t, c))), JSON.parse(JSON.stringify(d)));
+    assert.equal(a[0].free, d[0].free);
+    const total = a[0].segs.reduce((x, s) => x + s.meter, 0);
+    assert.ok(Math.abs(total - a[0].capacity) < 0.5, 'jumlah kotak = kapasitas: ' + total + ' / ' + a[0].capacity);
+    return a[0];
+  };
+  const shape = (r: any) => r.segs.map((s: any) => s.kind + ' ' + fmt(s.start).slice(11) + '-' + fmt(s.end).slice(11));
+  // Belum ada cetak sampai jam 11: 2 jam hangus.
+  let r = both([], '11:00:00');
+  assert.deepEqual(shape(r), ['lost 09:00-11:00', 'free 11:00-21:30']);
+  assert.equal(r.first, null); assert.equal(r.lost, 27); assert.equal(r.free, 128.3);
+  // Data DTF Pro 29 Des: cetak pertama 11.19, dua order, lalu order berjalan mulai 13.36 dan satu antri.
+  const real = [job(1, 'selesai', 3.2, '11:19:58', '11:33:52'), job(2, 'selesai', 1.24, '11:37:30', '11:52:27'), job(3, 'antrian', 0.61, null, null), job(4, 'produksi', 3.6, '13:36:49', null)];
+  r = both(real, '13:42:00');
+  assert.deepEqual(shape(r).slice(0, 4), ['lost 09:00-11:19', 'done 11:19-11:52', 'lost 11:52-13:36', 'run 13:36-13:51']);
+  assert.deepEqual([r.segs[1].count, r.segs[1].printed, fmt(r.first!).slice(11)], [2, 4.4, '11:19']);
+  // Maintenance yang sudah selesai tampil sebagai maintenance, bukan hangus; yang berjalan mengurangi sisa.
+  const at = (x: string) => wita('2026-12-29T' + x);
+  r = both([job(1, 'selesai', 3, '11:00:00', '11:15:00')], '11:20:00', { ...cfg, down: { dtf: [{ start: at('09:00:00'), end: at('10:58:00'), open: false }] } });
+  assert.deepEqual(shape(r).slice(0, 2), ['down 09:00-10:58', 'done 11:00-11:15']);
+  r = both([job(1, 'produksi', 3, '10:00:00', null)], '10:10:00', { ...cfg, down: { dtf: [{ start: at('10:05:00'), end: at('10:40:00'), open: true }] } });
+  assert.ok(r.segs.some((s) => s.kind === 'down') && r.segs.some((s) => s.kind === 'run'));
+  // Order semalam yang baru selesai pagi: mesin terhitung bekerja sejak buka.
+  r = both([{ ...job(1, 'selesai', 30, null, '10:04:00'), started_at: wita('2026-12-28T20:26:00') }], '10:05:00');
+  assert.equal(shape(r)[0], 'done 09:00-10:04');
+});
+test('setting DTF harian: riwayat per hari menjaga kapasitas periode lama (src dan Code.gs sama)', async () => {
+  const { dtfModeSave, dtfMode, periodCapacity } = await import('../src/lib/capacity.ts');
+  const { loadGas } = await import('./gas-harness.mjs' as string);
+  const gas = loadGas().context;
+  const s = { normDtf: 240, normDtf1: 240, normDtf2: 480 };
+  let raw: Record<string, string> = {};
+  const pick = (preset: 1 | 2, day: string) => { raw = { ...raw, ...dtfModeSave(raw, s, day, { preset, day, by: 'OP', at: 1 }) }; };
+  pick(2, '2026-12-29'); pick(2, '2026-12-30'); pick(2, '2026-12-31'); pick(1, '2026-12-31');
+  assert.equal(raw.normDtf, '240');
+  const hist = JSON.parse(raw.dtf_mode).hist;
+  assert.deepEqual(hist, [{ day: '2000-01-01', s: 240 }, { day: '2026-12-29', s: 480 }, { day: '2026-12-31', s: 240 }]);
+  assert.equal(dtfMode(raw, s, '2026-12-31').chosen, true);
+  assert.equal(dtfMode(raw, s, '2027-01-01').chosen, false);
+  const cfg: any = { cal: { offsetMin: 480, blocks: [[540, 720], [780, 1290]], closedWeekdays: [0] }, norms: { dtf: 240, subp: null, cal: null }, dtfHist: hist };
+  const a = wita('2026-12-28T00:00:00'), b = wita('2027-01-01T00:00:00'); // Senin s.d. Kamis: 4, 8, 8, 4 menit per meter
+  assert.equal(periodCapacity('dtf', a, b, cfg), 172.5 * 3);
+  assert.equal(gas.periodCapacity_('dtf', a, b, cfg), 172.5 * 3);
+});

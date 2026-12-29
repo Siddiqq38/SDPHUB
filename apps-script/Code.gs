@@ -72,7 +72,7 @@ var NORM_KEY = { dtf: 'normDtf', subp: 'normSubPrint', cal: 'normPress' };
 var EXTRA_PHOTOS = ['Bukti tambahan 1', 'Bukti tambahan 2', 'Bukti tambahan 3'];
 var SHIFT2_DEFAULT = '16:30';
 // normSubPrint dan normPress: estimasi umum (detik per meter) sampai norma aktual diukur; bisa diubah di Pengaturan.
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normDtf1: 240, normDtf2: 480, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 // Margin PET film per order DTF: spasi antar file (per file) + ruang tulis nama customer (sekali per order).
 // Contoh: order 1 m dengan 3 file = 1 + (3 x 2 + 2) / 100 = 1,08 m film. Bisa diubah di Pengaturan (0 = tidak dipakai).
 function filmOf_(service, meter, files, s) {
@@ -409,9 +409,42 @@ var CONFIRMED_ = ['antrian', 'produksi', 'curing'], PENDING_ = ['cek', 'revisi',
 // db diisi: jadwal ikut memperhitungkan maintenance mesin (downtime).
 function planConfig_(raw, db) {
   var s = numeric_(raw), cal = calendar_(raw);
-  var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub };
+  var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub, dtfHist: (dtfModeSaved_(raw) || { hist: [] }).hist };
   if (db) cfg.down = downWindows_(db.all('maintenance'), Date.now(), cal);
   return cfg;
+}
+// ---------- Setting kecepatan DTF harian (sama dengan src/lib/capacity.ts) ----------
+// normDtf1 dan normDtf2 = dua setting; yang dipilih di menu QC disalin ke normDtf, sehingga semua jadwal mengikuti.
+function dtfModeSaved_(raw) {
+  try { var m = JSON.parse(raw.dtf_mode || 'null'); return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null; } catch (e) { return null; }
+}
+// chosen = sudah dipilih untuk hari ini; bila belum, pilihan terakhir tetap dipakai.
+function dtfMode_(raw, today) {
+  var m = dtfModeSaved_(raw), s = numeric_(raw);
+  var preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset: preset, chosen: !!m && m.day === today, day: m ? m.day : null, by: m ? m.by : null, at: m ? m.at : null };
+}
+// Riwayat hanya bertambah saat kecepatan berubah, satu catatan per hari (pilihan terakhir hari itu).
+function dtfModeSave_(db, pick) {
+  var raw = settings_(db), s = numeric_(raw), today = localDay_(Date.now(), calendar_(raw)), old = dtfModeSaved_(raw);
+  var speed = pick.preset === 1 ? s.normDtf1 : s.normDtf2;
+  var hist = (old ? old.hist : [{ day: '2000-01-01', s: s.normDtf1 }]).filter(function (x) { return x.day < today; });
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today, s: speed });
+  var next = { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+  Object.keys(next).forEach(function (k) {
+    var row = db.find('settings', function (x) { return x.key === k; });
+    if (row) db.update('settings', row, { value: next[k] }); else db.insert('settings', { key: k, value: next[k] });
+  });
+}
+// Kapasitas mesin (meter) sepanjang periode; DTF memakai norma yang berlaku di tiap hari.
+function periodCapacity_(m, begin, end, cfg) {
+  var norm = cfg.norms[m], hist = m === 'dtf' ? cfg.dtfHist || [] : [];
+  if (!norm || end <= begin) return null;
+  if (!hist.length) return effective_(begin, end, cfg.cal) / norm;
+  return hist.reduce(function (a, x, i) {
+    var from = i ? Math.max(begin, dayStart_(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart_(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effective_(from, to, cfg.cal) / x.s : a;
+  }, 0);
 }
 // ---------- Maintenance mesin di jadwal (sama dengan src/lib/capacity.ts) ----------
 var OVERDUE_MIN_ = 15;
@@ -513,11 +546,8 @@ function days_(jobs, now, cfg) {
       n++;
       var capacity = seconds / perMeter;
       var booked = slots.filter(function (x) { return x.machine === m; }).reduce(function (a, x) { return a + effective_(Math.max(x.start, start), Math.min(x.end, start + D), cfg.cal); }, 0) / perMeter;
-      var isToday = start <= now;
-      var done = isToday ? jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0) : 0;
-      var down = downIn_(cfg, m, Math.max(start, now), start + D) / perMeter;
-      var free = capacity - booked - done - down;
-      if (isToday) free = Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked - down);
+      var done = start <= now ? jobs.filter(function (j) { return doneOn_(j, m, start); }).reduce(function (a, j) { return a + j.meter; }, 0) : 0;
+      var free = freeSeconds_(slots, cfg, m, Math.max(start, now), start + D) / perMeter;
       out.push({ day: localDay_(start + 1, cfg.cal), machine: m, capacity: round(capacity), booked: round(booked), done: round(done), free: round(Math.max(0, free)) });
     }
   });
@@ -557,7 +587,51 @@ function suggestShifts_(jobs, now, cfg, limit) {
   });
   return out;
 }
-// Papan kapasitas: per mesin dan hari kerja, kotak berurutan dari yang sudah selesai sampai sisa kosong.
+// Jeda antar order sampai sekian detik kerja (ganti file, pasang film) masih dihitung bagian dari produksi.
+var IDLE_GAP_ = 15 * 60;
+// Order yang selesai dicetak di mesin ini sejak `start`.
+function doneOn_(j, m, start) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }
+// Detik kerja dalam [from, to) yang tertutup salah satu rentang (tumpang tindih dihitung sekali).
+function covered_(list, from, to, cal) {
+  var cur = from, sec = 0;
+  list.slice().sort(function (a, b) { return a.start - b.start; }).forEach(function (x) {
+    var s = Math.max(cur, x.start), e = Math.min(to, x.end);
+    if (e > s) { sec += effective_(s, e, cal); cur = e; }
+  });
+  return sec;
+}
+function openDowns_(cfg, m) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }); }
+// Sisa detik kerja mesin mulai `from`: jam yang sudah lewat hangus, dikurangi jadwal dan maintenance yang berjalan.
+function freeSeconds_(slots, cfg, m, from, to) {
+  return effective_(from, to, cfg.cal) - covered_(slots.filter(function (s) { return s.machine === m; }).concat(openDowns_(cfg, m)), from, to, cfg.cal);
+}
+// Jam hari ini yang sudah lewat, berurutan menurut kejadian sebenarnya: cetak (jam mulai dan selesai order, termasuk DTF Pro),
+// maintenance, dan sisanya hangus. Mesin dianggap bekerja hanya bila ada order yang dicetak, bukan karena QC pagi disetujui.
+function pastSegs_(jobs, m, open, now, perMeter, cfg) {
+  var items = [], out = [], cursor = open;
+  jobs.forEach(function (j) {
+    if (doneOn_(j, m, open) && j.finished_at <= now) items.push({ kind: 'done', start: j.started_at && j.started_at <= j.finished_at ? j.started_at : j.finished_at, end: j.finished_at, job: j });
+    if (isRunning_(j) && j.stage === m && j.started_at) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+  });
+  ((cfg.down || {})[m] || []).forEach(function (w) { if (w.end > open && w.start < now) items.push({ kind: 'down', start: w.start, end: Math.min(w.end, now) }); });
+  items.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+  var lost = function (to) { var sec = effective_(cursor, to, cfg.cal); if (sec >= 60) out.push({ kind: 'lost', sec: sec, start: cursor, end: to }); };
+  items.forEach(function (it) {
+    var s = Math.max(cursor, it.start), e = Math.max(s, it.end), gap = effective_(cursor, s, cfg.cal), sec = effective_(s, e, cfg.cal);
+    if (gap > IDLE_GAP_ || !out.length) lost(s); else sec += gap;
+    var tail = out[out.length - 1];
+    if (it.kind === 'done' && tail && tail.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end, e); tail.count += 1; tail.printed += it.job.meter; }
+    else if (it.kind === 'done') out.push({ kind: 'done', sec: sec, start: s, end: e, count: 1, printed: it.job.meter });
+    else if (e > s) { var seg = { kind: it.kind, sec: sec, start: s, end: e }; if (it.kind === 'run') seg.order_no = it.job.order_no; out.push(seg); }
+    cursor = Math.max(cursor, e);
+  });
+  lost(now);
+  var first = null;
+  items.forEach(function (x) { if (x.kind !== 'down') first = first === null ? Math.max(open, x.start) : Math.min(first, Math.max(open, x.start)); });
+  out.forEach(function (x) { x.meter = x.sec / perMeter; delete x.sec; });
+  return { segs: out, first: first };
+}
+// Papan kapasitas: per mesin dan hari kerja, kotak berurutan menurut jam. Hari ini memakai kejadian sebenarnya: jam tanpa cetak hangus.
 function closing_(start, cal) {
   var D = 864e5, blocks = blocksOf_(Math.floor((start + cal.offsetMin * 60000) / D), cal);
   return start + Math.max.apply(null, blocks.map(function (b) { return b[1]; })) * 60000;
@@ -577,35 +651,35 @@ function board_(jobs, now, cfg, count) {
       var seconds = effective_(start, start + D, cfg.cal);
       if (!seconds) continue;
       n++;
-      var capacity = seconds / perMeter, isToday = start <= now, segs = [], doneM = 0, booked = 0, open = addWork_(start, 0, cfg.cal), lastEnd = open;
-      if (isToday) {
-        doneM = jobs.filter(function (j) { return m !== 'subp' && (j.finished_at || 0) >= start && (j.service === 'dtf' ? m === 'dtf' : m === 'cal'); }).reduce(function (a, j) { return a + j.meter; }, 0);
-        if (doneM > 0) segs.push({ kind: 'done', meter: round(doneM) });
+      var capacity = seconds / perMeter, isToday = start <= now, segs = [], open = addWork_(start, 0, cfg.cal), from0 = Math.max(start, now), lastEnd = Math.max(open, from0), first = null;
+      if (isToday && now > open) {
+        var past = pastSegs_(jobs, m, open, now, perMeter, cfg);
+        segs = past.segs;
+        first = past.first;
       }
-      // Maintenance yang sedang berjalan memakan jam mesin hari ini (dan hari berikutnya bila perkiraannya panjang).
-      var downM = downIn_(cfg, m, Math.max(start, now), start + D) / perMeter;
+      // Maintenance yang sedang berjalan memakan jam mesin sampai perkiraan selesai.
+      var downs = openDowns_(cfg, m), downM = downIn_(cfg, m, from0, start + D) / perMeter;
       if (downM >= 0.05) {
-        var w = cfg.down[m].filter(function (x) { return x.open; })[0];
-        segs.push({ kind: 'down', meter: round(downM), start: Math.max(w.start, start), end: Math.min(w.end, start + D) });
+        var w = downs[0], wEnd = Math.min(w.end, start + D), tail = segs[segs.length - 1];
+        if (tail && tail.kind === 'down') { tail.meter += downM; tail.end = wEnd; } else segs.push({ kind: 'down', meter: downM, start: Math.max(w.start, from0), end: wEnd });
+        lastEnd = Math.max(lastEnd, wEnd);
       }
-      slots.filter(function (x) { return x.machine === m && x.end > start && x.start < start + D; }).sort(function (a, b) { return a.start - b.start; }).forEach(function (sl) {
-        var meter = effective_(Math.max(sl.start, start), Math.min(sl.end, start + D), cfg.cal) / perMeter;
-        if (meter < 0.05) return;
+      slots.filter(function (x) { return x.machine === m && x.end > from0 && x.start < start + D; }).sort(function (a, b) { return a.start - b.start; }).forEach(function (sl) {
+        var from = Math.max(sl.start, from0), to = Math.min(sl.end, start + D);
+        var meter = (effective_(from, to, cfg.cal) - covered_(downs, from, to, cfg.cal)) / perMeter;
         var j = byId[sl.id], kind = RUNNING_.indexOf(j.status) >= 0 && j.stage === m ? 'run' : lateIds[j.id] ? 'late' : 'sch';
-        var from = Math.max(sl.start, start), to = Math.min(sl.end, start + D);
-        segs.push({ kind: kind, meter: round(meter), order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid, start: from, end: to });
-        booked += meter;
+        var info = { order_no: j.order_no, customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid };
+        var begun = kind === 'run' ? segs.filter(function (x) { return x.kind === 'run' && x.order_no === j.order_no; }).pop() : null;
+        if (begun) Object.assign(begun, info, { meter: begun.meter + meter, end: to });
+        else if (meter >= 0.05) segs.push(Object.assign({ kind: kind, meter: meter }, info, { start: from, end: to }));
         lastEnd = Math.max(lastEnd, to);
       });
-      var free = capacity - doneM - booked - downM, lost = 0;
-      if (isToday) {
-        var fr = Math.max(0, Math.min(free, effective_(now, start + D, cfg.cal) / perMeter - booked - downM));
-        lost = free - fr;
-        free = fr;
-      }
-      if (free > 0.05) segs.push({ kind: 'free', meter: round(free), start: Math.max(lastEnd, isToday ? now : open), end: closing_(start, cfg.cal) });
-      if (lost > 0.5) segs.push({ kind: 'lost', meter: round(lost), start: open, end: now });
-      out.push({ day: localDay_(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs: segs });
+      var free = freeSeconds_(slots, cfg, m, from0, start + D) / perMeter, lost = 0;
+      if (free > 0.05) segs.push({ kind: 'free', meter: free, start: lastEnd, end: closing_(start, cfg.cal) });
+      segs.forEach(function (x) { if (x.kind === 'lost') lost += x.meter; x.meter = round(x.meter); if (x.printed != null) x.printed = round(x.printed); });
+      var row = { day: localDay_(start + 1, cfg.cal), machine: m, today: isToday, capacity: round(capacity), free: round(Math.max(0, free)), segs: segs };
+      if (isToday) { row.first = first; row.lost = round(lost); }
+      out.push(row);
     }
   });
   return out;
@@ -1358,8 +1432,8 @@ function summarize_(data, range, now, cfg) {
   var end = Math.min(range.to, now);
   var begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart_(localDay_(data.firstOrderAt, cfg.cal), cfg.cal));
   var machines = MACHINE_LIST.map(function (m) {
-    var meter = round1_(meterOf(m === 'dtf' ? 'dtf' : 'sub')), norm = cfg.norms[m];
-    var capacity = norm && end > begin ? round1_(effective_(begin, end, cfg.cal) / norm) : null;
+    var meter = round1_(meterOf(m === 'dtf' ? 'dtf' : 'sub')), cap = periodCapacity_(m, begin, end, cfg);
+    var capacity = cap === null ? null : round1_(cap);
     return { machine: m, meter: meter, capacity: capacity, util: capacity ? pct_(meter, capacity) : null };
   });
   var byId = {};
@@ -1988,7 +2062,8 @@ function orderAction_(ctx, id, action, b) {
     need(paidOf_(db, o.id) >= o.total, 'Order belum lunas');
     var day = localDay_(now, calendar_(settings_(db)));
     var reports = db.filter('qc_reports', function (r) { return r.machine === o.stage && r.day === day; });
-    need(reports.length && reports[reports.length - 1].status === 'siap', 'QC pagi mesin ini belum disetujui leader');
+    // QC pagi tidak menentukan mulai produksi; hanya mesin yang sengaja ditahan leader hari ini yang tidak boleh mulai.
+    need(!reports.length || reports[reports.length - 1].status !== 'tahan', 'Produksi mesin ini ditahan leader. Perbaiki, lalu kirim QC ulang.');
     need(!db.find('orders', function (x) { return x.stage === o.stage && busy(x); }), 'Mesin masih mengerjakan order lain');
     var mt = openMaint_(db, o.stage);
     if (mt) throw err_(409, 'Mesin sedang maintenance (' + mt.mt_no + ': ' + mt.cause + '). Tekan Selesai maintenance dulu.');
@@ -2594,7 +2669,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'dtfMode'], dtfMode: dtfMode_(raw, localDay_(Date.now(), calendar_(raw))), kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2869,6 +2944,15 @@ function route_(req, holder) {
     return { status: 200, data: { ok: true } };
   }
 
+  // Setting kecepatan DTF hari ini (menu QC): kapasitas dan jadwal mengikuti.
+  if (path === '/api/qc/dtf-mode' && method === 'POST') {
+    allow_(ctx, ['op', 'qc', 'spv'], 'qc');
+    if (b.preset !== 1 && b.preset !== 2) throw err_(400, 'Pilih Setting 1 atau Setting 2');
+    dtfModeSave_(db, { preset: b.preset, day: localDay_(Date.now(), calendar_(settings_(db))), by: me.code, at: Date.now() });
+    audit_(ctx, 'dtf_mode', 'settings', null, { preset: b.preset });
+    return { status: 200, data: { ok: true } };
+  }
+
   if (path === '/api/customers/import' && method === 'POST') {
     allow_(ctx, ['crm'], 'pelanggan');
     if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 2000) throw err_(400, 'Isi 1 sampai 2000 baris');
@@ -2969,7 +3053,7 @@ function route_(req, holder) {
     if (!keys.length) throw err_(400, 'Tidak ada perubahan');
     keys.forEach(function (key2) {
       var v = b[key2];
-      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normDtf1', 'normDtf2', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
       if (key2 === 'kpi') { b.kpi = kpiCheck_(v); return; }
       if (key2 === 'shift2_start') { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw err_(400, 'Jam mulai shift 2 ditulis seperti 16:30'); return; }
       if (key2 === 'work_blocks') { if (typeof v !== 'string' || !validBlocks_(v)) throw err_(400, 'Jam produksi ditulis seperti 09:00-12:00,13:00-21:30'); return; }
@@ -2984,6 +3068,9 @@ function route_(req, holder) {
       var row2 = db.find('settings', function (x) { return x.key === key2; }), val = b[key2] === null ? '' : String(b[key2]);
       if (row2) db.update('settings', row2, { value: val }); else db.insert('settings', { key: key2, value: val });
     });
+    // Kecepatan setting yang sedang dipakai diubah: jadwal langsung mengikuti.
+    var usedMode = dtfModeSaved_(settings_(db));
+    if (usedMode && (keys.indexOf('normDtf1') >= 0 || keys.indexOf('normDtf2') >= 0)) dtfModeSave_(db, usedMode);
     audit_(ctx, 'settings_updated', 'settings', null, b);
     return { status: 200, data: { ok: true } };
   }
