@@ -46,6 +46,7 @@ button.pri:hover,.btn.pri:hover{filter:brightness(1.07)}
 .big{font-size:16px;padding:10px 20px}
 button.d{background:var(--dtf-soft);color:var(--dtf);border-color:var(--dtf)}
 button:disabled{opacity:.65;cursor:default}
+button[aria-pressed="true"]:disabled{opacity:1}
 button.wait::after{content:"";width:13px;height:13px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
 input,select,textarea{font:400 15px var(--f);width:100%;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
