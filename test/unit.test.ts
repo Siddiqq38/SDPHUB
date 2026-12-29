@@ -216,6 +216,8 @@ test('papan bergulir: riwayat hari lalu, hari libur, dan jadwal ke depan (src da
   assert.equal(kinds(d['2026-12-28']), 'done,lost,down,lost,run'); assert.equal(d['2026-12-28'].segs[4].customer, 'Toko 3');
   assert.equal(fmt(d['2026-12-28'].segs[4].end!).slice(11), '21:30');
   assert.deepEqual([d['2026-12-28'].printed, d['2026-12-29'].printed], [8, 23]);
+  assert.deepEqual(d['2026-12-29'].segs.filter((s) => s.jobs).flatMap((s) => s.jobs!.map((x) => x.name + ' ' + x.meter)), ['Toko 3 20', 'Toko 4 3']);
+  assert.deepEqual(d['2026-12-27'].segs[0].jobs!.map((x) => x.no), ['DTF-1']);
   // Kapasitas tiap hari memakai setting hari itu: 4, 8, lalu 4 menit per meter.
   assert.deepEqual([d['2026-12-28'].capacity, d['2026-12-29'].capacity, d['2026-12-30'].capacity], [172.5, 86.3, 172.5]);
   // Hari ini dan ke depan sama dengan papan biasa.

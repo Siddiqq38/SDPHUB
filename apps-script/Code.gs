@@ -600,6 +600,8 @@ function covered_(list, from, to, cal) {
   });
   return sec;
 }
+// Rincian order di kotak selesai (muncul saat kursor diarahkan ke kotak).
+function madeOf_(j) { return { no: j.order_no, name: j.customer_name || '', meter: Math.round(j.meter * 100) / 100, start: j.started_at && j.started_at <= j.finished_at ? j.started_at : null, end: j.finished_at }; }
 function openDowns_(cfg, m) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }); }
 // Sisa detik kerja mesin mulai `from`: jam yang sudah lewat hangus, dikurangi jadwal dan maintenance yang berjalan.
 function freeSeconds_(slots, cfg, m, from, to) {
@@ -622,8 +624,8 @@ function pastSegs_(jobs, m, open, now, perMeter, cfg) {
     var s = Math.max(cursor, it.start), e = Math.max(s, it.end), gap = effective_(cursor, s, cfg.cal), sec = effective_(s, e, cfg.cal);
     if (gap > IDLE_GAP_ || !out.length) lost(s); else sec += gap;
     var tail = out[out.length - 1];
-    if (it.kind === 'done' && tail && tail.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end, e); tail.count += 1; tail.printed += it.job.meter; }
-    else if (it.kind === 'done') out.push({ kind: 'done', sec: sec, start: s, end: e, count: 1, printed: it.job.meter });
+    if (it.kind === 'done' && tail && tail.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end, e); tail.count += 1; tail.printed += it.job.meter; tail.jobs.push(madeOf_(it.job)); }
+    else if (it.kind === 'done') out.push({ kind: 'done', sec: sec, start: s, end: e, count: 1, printed: it.job.meter, jobs: [madeOf_(it.job)] });
     else if (e > s) { var seg = { kind: it.kind, sec: sec, start: s, end: e }; if (it.kind === 'run') seg.order_no = it.job.order_no; out.push(seg); }
     cursor = Math.max(cursor, e);
   });
@@ -657,7 +659,7 @@ function boardRange_(jobs, now, cfg, from, count) {
       var total = { count: made.length, printed: round(made.reduce(function (a, j) { return a + j.meter; }, 0)) }, seconds = effective_(start, end, cfg.cal);
       if (!seconds) {
         var segs = [];
-        if (made.length) segs.push(Object.assign({ kind: 'done', meter: 0, start: Math.max(start, Math.min.apply(null, made.map(function (j) { return j.started_at || j.finished_at; }))), end: Math.max.apply(null, made.map(function (j) { return j.finished_at; })) }, total));
+        if (made.length) segs.push(Object.assign({ kind: 'done', meter: 0, start: Math.max(start, Math.min.apply(null, made.map(function (j) { return j.started_at || j.finished_at; }))), end: Math.max.apply(null, made.map(function (j) { return j.finished_at; })) }, total, { jobs: made.slice().sort(function (a, b) { return a.finished_at - b.finished_at; }).map(madeOf_) }));
         out.push(Object.assign({ day: day, machine: m, today: day === today, past: past, closed: true, capacity: 0, free: 0 }, total, { segs: segs }));
       } else if (!past) out.push(Object.assign({}, known[m + day], { past: past }, total));
       else {

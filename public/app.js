@@ -303,7 +303,7 @@ function capTable(svc){const list=machinesOf(svc);if(!list.length)return h('p',{
  return table([['Tanggal',d=>dayText(d)+(d===S.today?' (hari ini)':'')],...list.map(m=>[MACHINES[m].n,d=>{const r=capDays(m).find(x=>x.day===d);return r?h('div',{class:'capcell'},h('span',{},h('b',{},'Sisa '+num(r.free)+' m'),' dari '+num(r.capacity)+' m'),bar(r)):'-';}])],[...new Set(S.capacity.days.filter(d=>list.includes(d.machine)).map(d=>d.day))].sort());}
 function capCard(m){const rows=capDays(m),today=rows.find(d=>d.day===S.today),next=rows.find(d=>d.free>0),slots=S.capacity.slots.filter(x=>x.machine===m),held=slots.filter(x=>x.hold).length,end=slots.reduce((a,x)=>Math.max(a,x.end),0),go=openTo(['input','produksi'],MACHINES[m].svc);
  return h(go?'a':'div',{class:'card cap',...go},h('div',{class:'row'},h('h3',{},'Kapasitas hari ini · '+MACHINES[m].n),svcTag(MACHINES[m].svc)),
-  today?[h('div',{class:'kpi'},num(today.free)+' m'),h('div',{class:'small muted'},'tersisa dari '+num(today.capacity)+' m'),bar(today)]:[h('div',{class:'kpi'},'Libur'),h('div',{class:'small muted'},next?'Slot berikutnya '+dayText(next.day)+', '+num(next.free)+' m':'Belum ada slot')],
+  today?[h('div',{class:'kpi'},num(today.free)+' m'),h('div',{class:'small muted'},'tersisa dari '+num(today.capacity)+' m'),bar(today)]:[h('div',{class:'kpi'},'Belum ada jadwal'),h('div',{class:'small muted'},next?'Slot berikutnya '+dayText(next.day)+', '+num(next.free)+' m':'Belum ada slot')],
   h('div',{class:'small muted'},(end?'Antrian terisi sampai '+dt(end):'Antrian kosong')+(held?' · '+held+' slot ditahan, belum lunas':'')));}
 const capCards=()=>hasCap()?h('div',{class:'caps'},Object.keys(MACHINES).filter(m=>capDays(m).length).map(capCard)):null;
 const holdTag=o=>{if(!hasCap()||!['cek','revisi','bayar'].includes(o.status)||paidOf(o)>=o.total)return null;const until=o.created+S.settings.holdMin*60000;return h('span',{class:'tag '+(Date.now()<until?'warn':'bad')},Date.now()<until?'Slot ditahan sampai '+dt(until):'Slot dilepas, belum lunas');};
@@ -943,10 +943,23 @@ const dueShort=t=>new Date(t).toLocaleDateString('id-ID',{timeZone:'Asia/Makassa
 const recentShifts=()=>(S?.shifts||[]).filter(x=>x.at>Date.now()-864e5);
 function shiftNotice(){const r=recentShifts();if(!(S?.api>=12)||!r.length||!is('spv','manager'))return null;
  return h('div',{class:'card notice',role:'status'},h('b',{},r.length+' geseran slot dalam 24 jam terakhir. '),'Terakhir oleh '+r[0].by+' untuk '+r[0].id_order+'. ',h('a',{href:'#papan'},'Lihat Capacity Board'));}
+// Rincian cetakan di satu kotak: muncul saat kursor diarahkan, difokus, atau diketuk. Server lama belum mengirim s.jobs: dicocokkan dari daftar order.
+const segJobs=s=>s.jobs||(s.printed!=null?S.orders.filter(o=>(o.service==='dtf'?'dtf':'cal')===papanM&&o.finished>=s.start&&o.finished<=s.end).sort((a,b)=>a.finished-b.finished).map(o=>({no:o.id,name:o.customer,meter:o.filmM??o.meter,start:o.started<=o.finished?o.started:null,end:o.finished})):s.order_no?[{no:s.order_no,name:s.customer||'',meter:s.meter,start:s.start,end:s.end}]:[]);
+let tipBox=null,tipTimer;const tipHide=()=>{clearTimeout(tipTimer);tipBox?.remove();tipBox=null;};
+addEventListener('scroll',e=>{if(tipBox&&!(e.target.nodeType===1&&tipBox.contains(e.target)))tipHide();},true);addEventListener('hashchange',tipHide);
+addEventListener('keydown',e=>{if(e.key==='Escape')tipHide();});addEventListener('pointerdown',e=>{if(tipBox&&!tipBox.contains(e.target)&&!e.target.closest?.('.seg.has'))tipHide();});
+function segTip(s,tip){const list=segJobs(s);if(!list.length)return{title:tip};
+ const show=e=>{const el=e.currentTarget;tipHide();const done=s.printed!=null,missing=done?s.count-list.length:0,state=done?'Selesai dicetak':{run:'Sedang dicetak',late:'Melewati batas',sch:'Terjadwal'}[s.kind]||'';
+  tipBox=h('div',{class:'segtip',role:'tooltip',onmouseenter:()=>clearTimeout(tipTimer),onmouseleave:tipHide},h('b',{},done?state+': '+s.count+' order · '+num(s.printed)+' m':state),
+   h('table',{},h('thead',{},h('tr',{},['Customer','Order','Meter','Jam'].map(t=>h('th',{},t)))),h('tbody',{},list.map(x=>h('tr',{},h('td',{},x.name||'-'),h('td',{},x.no),h('td',{},num(x.meter)+' m'),h('td',{},x.start?hm(x.start)+'–'+hm(x.end):'selesai '+hm(x.end)))))),
+   missing>0?h('div',{class:'small muted'},missing+' order lain belum termuat.'):null,!done?h('div',{class:'small muted'},'Batas '+dt(s.due)+(s.unpaid?' · belum lunas':'')):null);
+  document.body.append(tipBox);const a=el.getBoundingClientRect(),b=tipBox.getBoundingClientRect(),below=a.bottom+4+b.height<=innerHeight||a.top<b.height+4;
+  tipBox.style.left=Math.max(8,Math.min(a.left,innerWidth-b.width-8))+'px';tipBox.style.top=Math.max(8,below?Math.min(a.bottom+4,innerHeight-b.height-8):a.top-b.height-4)+'px';};
+ return{class:'seg has '+s.kind+(s.unpaid?' unpaid':''),tabindex:'0','aria-label':tip+'. '+list.map(x=>x.name+' '+x.no+' '+num(x.meter)+' m').join(', '),onmouseenter:show,onclick:show,onfocus:show,onblur:tipHide,onmouseleave:()=>{clearTimeout(tipTimer);tipTimer=setTimeout(tipHide,200);}};}
 function segEl(s){const tm=s.start&&s.end?hm(s.start)+'–'+hm(s.end):'';const wide=s.meter>=25,tip=s.printed!=null?'Selesai '+s.count+' order · tercetak '+num(s.printed)+' m'+(tm?' · jam '+tm:''):s.order_no?s.order_no+' · '+(s.customer||'')+' · '+num(s.meter)+' m · batas '+dt(s.due)+(tm?' · jam '+tm:'')+(s.unpaid?' · belum lunas':''):({free:'Kosong ',done:'Selesai ',lost:'Hangus, mesin tidak mencetak ',down:'Maintenance (mesin berhenti) '}[s.kind]||'')+num(s.meter)+' m'+(tm?' · jam '+tm:'');
  const label={free:'Kosong',done:'Selesai',lost:'Hangus',down:'Maintenance'}[s.kind];
  const body=s.order_no?[h('b',{},wide&&s.customer?s.customer:'#'+shortNo(s.order_no)),h('span',{},(wide?'#'+shortNo(s.order_no)+' · ':'')+num(s.meter)+' m'+(wide?' · '+dueShort(s.due):'')+(s.unpaid&&wide?' · belum lunas':'')),s.meter>=18&&tm?h('span',{class:'tm'},tm):null]:[h('span',{},s.meter>=(s.kind==='done'?9:12)?label:''),s.meter>=(s.kind==='done'?9:12)?h('b',{},num(s.printed??s.meter)+' m'):null,s.meter>=18&&tm?h('span',{class:'tm'},tm):null];
- return h('div',{class:'seg '+s.kind+(s.unpaid?' unpaid':''),style:'flex:'+Math.max(s.meter,1)+' 1 0',title:tip},body);}
+ return h('div',{class:'seg '+s.kind+(s.unpaid?' unpaid':''),style:'flex:'+Math.max(s.meter,1)+' 1 0',...segTip(s,tip)},body);}
 // Papan yang bisa digulir: 7 hari per tampilan, ke atas riwayat, ke bawah jadwal, tanggal berapa pun termasuk hari libur.
 // Hari kerja terdekat memakai S.capacity.board (selalu segar); hari lain diambil dari /api/capacity/board dan disimpan di pv.rows.
 const PV_VIEW=7,PV_STEP=14,pv={lo:'',hi:'',top:null,off:0,rows:{},s:null,stale:false,busy:false,error:'',box:null};
@@ -955,10 +968,10 @@ const pvLive=(m,d)=>S.capacity.board.find(r=>r.machine===m&&r.day===d);
 function pvOpen(day){pv.top=day;pv.off=0;pv.lo=ymdAdd(day,-PV_VIEW);pv.hi=ymdAdd(day,PV_VIEW*2-1);pv.error='';}
 addEventListener('hashchange',()=>{if(location.hash!=='#papan')pv.top=null;});
 function pvRow(r,day,m){const past=day<S.today,none=t=>h('div',{class:'seg none'},t),y=day.slice(0,4)!==S.today.slice(0,4)?day.slice(0,4):null;
- const body=!r?none(pv.error?'Belum termuat':'Memuat...'):r.closed?(r.segs.length?r.segs.map(x=>segEl({...x,meter:20})):none('Libur')):past&&!r.printed&&r.first==null&&!r.segs.some(x=>x.kind==='down')?none(m==='subp'?'Jam cetak per order tidak tersimpan':'Tidak ada produksi'):r.segs.map(segEl);
+ const body=!r?none(pv.error?'Belum termuat':'Memuat...'):r.closed?(r.segs.length?r.segs.map(x=>segEl({...x,meter:20})):none(past?'Tidak ada produksi':'Belum ada jadwal produksi')):past&&!r.printed&&r.first==null&&!r.segs.some(x=>x.kind==='down')?none(m==='subp'?'Jam cetak per order tidak tersimpan':'Tidak ada produksi'):r.segs.map(segEl);
  return h('div',{class:'brow'+(day===S.today?' now':''),'data-day':day},h('div',{class:'bday'},dayText(day),day===S.today?h('small',{},'Hari ini'):y?h('small',{class:'yr'},y):null,r&&(past?r.first:r.today&&r.first!==undefined)&&m!=='subp'?h('small',{},r.first?'Mulai '+hm(r.first):'Belum cetak'):null),
   h('div',{class:'bbar'},body),
-  h('div',{class:'bleft',title:r?.capacity?'Kapasitas sehari penuh: '+num(r.capacity)+' m':null},!r?null:past||(r.closed&&r.printed)?(m==='subp'?null:[h('b',{},num(r.printed||0)+' m'),'tercetak']):r.closed?'Libur':[h('b',{},num(r.free)+' m'),'sisa']));}
+  h('div',{class:'bleft',title:r?.capacity?'Kapasitas sehari penuh: '+num(r.capacity)+' m':null},!r?null:past||(r.closed&&r.printed)?(m==='subp'?null:[h('b',{},num(r.printed||0)+' m'),'tercetak']):[h('b',{},num(r.free)+' m'),'sisa']));}
 function pvFill(){const box=pv.box;if(!box)return;const list=[];for(let d=pv.lo;d<=pv.hi;d=ymdAdd(d,1))list.push(pvRow(pvLive(papanM,d)||pv.rows[papanM+d],d,papanM));
  box.replaceChildren(ruler()||h('div',{}),...list);if(box.isConnected)pvPlace();}
 const pvStep=()=>pv.box.children[1].offsetHeight+10;
@@ -985,7 +998,7 @@ function pvBoard(){if(!pv.top)pvOpen(S.today);
  requestAnimationFrame(()=>{if(pv.box?.isConnected&&pv.top){pvPlace();pvLoad();}});
  return[h('div',{class:'row mt'},h('button',{onclick:()=>jump(ymdAdd(pv.top,-PV_VIEW))},'7 hari sebelumnya'),h('button',{onclick:()=>jump(S.today)},'Hari ini'),h('button',{onclick:()=>jump(ymdAdd(pv.top,PV_VIEW))},'7 hari berikutnya'),h('label',{class:'jump'},'Lihat tanggal',date)),
   pv.error?h('p',{class:'small',role:'alert'},'Sebagian hari belum termuat: '+pv.error+' ',h('button',{onclick:()=>{pv.error='';pvFill();pvLoad();render();}},'Coba lagi')):null,pv.box];}
-V.papan=()=>{const cap=S.capacity;
+V.papan=()=>{tipHide();const cap=S.capacity;
  if(!cap?.board)return[h('h1',{},'Capacity Board'),card(h('p',{},'Papan kapasitas belum tersedia. Server spreadsheet perlu diperbarui lebih dulu.'))];
  const machines=[...new Set(cap.board.map(r=>r.machine))],cur=machines.includes(papanM)?papanM:machines[0],rows=cap.board.filter(r=>r.machine===cur),scroll=!!S.features?.includes('boardRange');papanM=cur||papanM;
  const booked=rows.reduce((a,r)=>a+r.segs.filter(s=>['run','sch','late'].includes(s.kind)).reduce((b,s)=>b+s.meter,0),0),free=rows.reduce((a,r)=>a+r.free,0),late=new Set(rows.flatMap(r=>r.segs.filter(s=>s.kind==='late').map(s=>s.order_no))).size;
