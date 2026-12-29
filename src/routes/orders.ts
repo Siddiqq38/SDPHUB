@@ -254,7 +254,8 @@ orderRoutes.post('/:id/start', async (c) => {
     if ((await paidOf(db, o.id)) < o.total) throw conflict('Order belum lunas');
     const day = localDay(now(), calendarOf(await loadSettings(db)));
     const qc = await db.prepare('SELECT status FROM qc_reports WHERE machine = ? AND day = ? ORDER BY id DESC LIMIT 1').bind(o.stage, day).first<{ status: string }>();
-    if (qc?.status !== 'siap') throw conflict('QC pagi mesin ini belum disetujui leader');
+    // QC pagi tidak menentukan mulai produksi; hanya mesin yang sengaja ditahan leader hari ini yang tidak boleh mulai.
+    if (qc?.status === 'tahan') throw conflict('Produksi mesin ini ditahan leader. Perbaiki, lalu kirim QC ulang.');
     if (await db.prepare("SELECT 1 FROM orders WHERE stage = ? AND (status = 'produksi' OR (status = 'curing' AND finished_at IS NULL))").bind(o.stage).first()) throw conflict('Mesin masih mengerjakan order lain');
     const mt = await openMaint(db, o.stage);
     if (mt) throw conflict(`Mesin sedang maintenance (${mt.mt_no}: ${mt.cause}). Tekan Selesai maintenance dulu.`);

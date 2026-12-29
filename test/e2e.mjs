@@ -122,7 +122,6 @@ async function main() {
   check('lunas -> antrian cetak', o.status === 'antrian' && o.pay.reduce((a, p) => a + p.amount, 0) === 230000, o);
 
   console.log('# QC pagi: foto wajib, NG, persetujuan leader');
-  check('mulai tanpa QC pagi ditolak', (await post(C.OPR, A, 'start')).status === 409);
   const morning = async (cl, machine, count, labels, ng = false, extra = {}) => {
     const photos = [];
     for (const label of labels) photos.push({ label, key: (await upload(cl, 'qc_photo', 'foto.jpg')).data.key });
@@ -140,9 +139,6 @@ async function main() {
   check('SPV menahan produksi', (await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'tahan', note: 'perbaiki' })).status === 200);
   check('mulai saat ditahan ditolak', (await post(C.OPR, A, 'start')).status === 409);
   check('laporan baru setelah perbaikan', (await morning(C.OPR, 'dtf', 8, dtfLabels)).status === 201);
-  check('mulai sebelum disetujui ditolak', (await post(C.OPR, A, 'start')).status === 409);
-  q = (await state(C.SPV)).qcReports.at(-1);
-  await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'siap' });
 
   console.log('# Produksi DTF, QC, kemas, serah terima');
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
@@ -324,6 +320,13 @@ async function main() {
   check('kartu stok lengkap per roll', kain === 'GR,Put away,Produksi,Test print,Opname', kain);
   r = await post(C.OPR, B === 0 ? B : A, 'start');
   check('operator memulai cetak, dengan peringatan bahan yang belum siap', r.status === 200 && Array.isArray(r.data.warn) && (r.data.stage !== 'dtf' || r.data.warn.some((w) => /Pakai per m belum diisi/.test(w))), r.data);
+  check('QC pagi yang belum disetujui tidak menahan produksi', (await state(C.SPV)).qcReports.at(-1).status === 'menunggu');
+  {
+    const row = (await state(C.SPV)).capacity.board.find((d) => d.machine === 'dtf' && d.today);
+    check('papan kapasitas: mesin terbaca mencetak begitu order dimulai', !row || (row.first !== undefined && row.lost !== undefined), row);
+  }
+  q = (await state(C.SPV)).qcReports.at(-1);
+  await call(C.SPV, 'POST', `/api/qc/morning/${q.id}/decide`, { decision: 'siap' });
   r = await post(C.OPR, B, 'start');
   check('satu mesin satu order', r.status === 409 && /Mesin/.test(r.data.error), r);
   const plan = (await state(C.OPR)).materials;

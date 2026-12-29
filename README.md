@@ -15,7 +15,7 @@ Platform: **GitHub + Vercel + Supabase**. Hono + TypeScript (fungsi Vercel), Pos
 ## Alur
 CS atau Store Head input order dengan file final (desain sudah difilter CS, tanpa cek file oleh Operator), **lunas** (dikonfirmasi FAT), antrian, cetak DTF satu langkah sampai selesai cetak (powder dan curing 130-150 °C 60-90 detik di mesin; Sublim: print kertas lalu press), QC (reject masuk Log QC FRM-OPR-005 dan dicetak ulang), kemas dan label, siap kirim, serah terima.
 
-QC pagi mesin (STD-OPR-006): checklist, foto wajib, disetujui SPV sebelum mesin dipakai. Customer B2B baru diverifikasi CRM.
+QC pagi mesin (STD-OPR-006): checklist, foto wajib, diperiksa SPV; produksi hanya terkunci bila SPV menahan. Customer B2B baru diverifikasi CRM.
 
 ## Margin PET film DTF
 Film terpakai = meter order + (jumlah file x spasi antar file + ruang nama customer) / 100. Bawaan 2 cm dan 2 cm, diubah di Pengaturan (`filmGapCm`, `filmNameCm`). Jadwal kapasitas dan rekomendasi roll memakai angka ini agar sama dengan SO PET film.
