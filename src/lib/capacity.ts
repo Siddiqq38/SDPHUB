@@ -39,11 +39,11 @@ export function expectedEnd(r: MaintRow, now: number, cal: CalendarConfig): numb
   return Math.max(est, addWorkSeconds(now, OVERDUE_MIN * 60, cal));
 }
 /** Jendela downtime per mesin untuk jadwal: yang berjalan, dan yang selesai dalam 3 hari terakhir (untuk order yang tertahan). */
-export function downWindows(rows: MaintRow[], now: number, cal: CalendarConfig): Partial<Record<Machine, Down[]>> {
+export function downWindows(rows: MaintRow[], now: number, cal: CalendarConfig, since = now - 3 * DAY): Partial<Record<Machine, Down[]>> {
   const out: Partial<Record<Machine, Down[]>> = {};
   for (const r of rows) {
     if (!MACHINE_LIST.includes(r.machine as Machine)) continue;
-    if (r.ended_at != null && r.ended_at < now - 3 * DAY) continue;
+    if (r.ended_at != null && r.ended_at < since) continue;
     const open = r.ended_at == null;
     (out[r.machine as Machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now, cal) : r.ended_at!, open });
   }
@@ -250,11 +250,14 @@ const freeSeconds = (slots: Slot[], cfg: PlanConfig, m: Machine, from: number, t
  * maintenance, dan sisanya hangus. Mesin dianggap bekerja hanya bila ada order yang dicetak, bukan karena QC pagi disetujui.
  */
 function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: number, cfg: PlanConfig) {
+  // `now` = saat ini, atau akhir hari untuk hari lalu (boardRange).
   type Item = { kind: 'done' | 'run' | 'down'; start: number; end: number; job?: Job };
   const items: Item[] = [];
   for (const j of jobs) {
     if (doneOn(j, m, open) && j.finished_at! <= now) items.push({ kind: 'done', start: j.started_at != null && j.started_at <= j.finished_at! ? j.started_at : j.finished_at!, end: j.finished_at!, job: j });
-    if (isRunning(j) && j.stage === m && j.started_at != null) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+    // Hari lalu: order yang baru selesai (atau masih dicetak) setelah hari itu berakhir tampil sebagai sedang dicetak.
+    else if (doneOn(j, m, open) && j.started_at != null && j.started_at < now) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+    if (isRunning(j) && j.stage === m && j.started_at != null && j.started_at < now) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
   }
   for (const w of cfg.down?.[m] ?? []) if (w.end > open && w.start < now) items.push({ kind: 'down', start: w.start, end: Math.min(w.end, now) });
   items.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -279,19 +282,66 @@ function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: 
 
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
 export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number; /** kotak selesai: jumlah order dan meter yang benar-benar dicetak */ count?: number; printed?: number }
+export interface DayRow {
+  day: string; machine: Machine; today: boolean; capacity: number; free: number; first?: number | null; lost?: number; segs: Seg[];
+  /** hanya di boardRange: hari lalu, hari libur, dan yang selesai dicetak hari itu */ past?: boolean; closed?: boolean; count?: number; printed?: number;
+}
+/** Norma DTF yang berlaku pada satu tanggal (riwayat Setting 1/2 di menu QC). */
+function normOn(cfg: PlanConfig, m: Machine, day: string): number | null {
+  const x = m === 'dtf' ? (cfg.dtfHist ?? []).filter((h) => h.day <= day).pop() : undefined;
+  return cfg.norms[m] && x ? x.s : cfg.norms[m];
+}
+/**
+ * Papan untuk tanggal berapa pun, termasuk hari libur: hari lalu dari jam cetak sebenarnya, hari ini dan ke depan sama dengan board().
+ * `jobs` harus memuat order yang selesai sejak hari `from`, dan cfg.down maintenance sejak hari itu.
+ */
+export function boardRange(jobs: Job[], now: number, cfg: PlanConfig, from: string, count: number): DayRow[] {
+  const round = (n: number) => Math.round(n * 10) / 10;
+  const today = localDay(now, cfg.cal), begin = dayStart(from, cfg.cal);
+  // board() melewati hari libur, jadi `count` baris dari hari ini pasti mencakup seluruh rentang.
+  const ahead = Math.round((begin - dayStart(today, cfg.cal)) / DAY) + count;
+  const known = new Map((ahead > 0 ? board(jobs, now, cfg, ahead, begin + count * DAY) : []).map((r) => [r.machine + r.day, r]));
+  const out: DayRow[] = [];
+  for (const m of MACHINE_LIST) {
+    if (!cfg.norms[m]) continue;
+    for (let n = 0, start = begin; n < count; n++, start += DAY) {
+      const end = start + DAY, day = localDay(start + 1, cfg.cal), past = day < today, perMeter = (normOn(cfg, m, day)! * 100) / cfg.pct;
+      const made = start <= now ? jobs.filter((j) => doneOn(j, m, start) && j.finished_at! < end) : [];
+      const total = { count: made.length, printed: round(made.reduce((a, j) => a + j.meter, 0)) };
+      const seconds = effectiveSeconds(start, end, cfg.cal);
+      if (!seconds) {
+        const segs: Seg[] = made.length ? [{ kind: 'done', meter: 0, start: Math.max(start, Math.min(...made.map((j) => j.started_at ?? j.finished_at!))), end: Math.max(...made.map((j) => j.finished_at!)), ...total }] : [];
+        out.push({ day, machine: m, today: day === today, past, closed: true, capacity: 0, free: 0, ...total, segs });
+      } else if (!past) out.push({ ...known.get(m + day)!, past, ...total });
+      else {
+        const shut = closing(start, cfg.cal), { segs, first } = pastSegs(jobs, m, addWorkSeconds(start, 0, cfg.cal), end, perMeter, cfg);
+        const lost = segs.filter((x) => x.kind === 'lost').reduce((a, x) => a + x.meter, 0);
+        for (const x of segs) {
+          x.meter = round(x.meter); if (x.printed != null) x.printed = round(x.printed);
+          if (x.kind !== 'done') x.end = Math.min(x.end!, shut);
+          const j = x.kind === 'run' ? jobs.find((k) => k.order_no === x.order_no) : undefined;
+          if (j) Object.assign(x, { customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
+        }
+        out.push({ day, machine: m, today: false, past, capacity: round(seconds / perMeter), free: 0, first, lost: round(lost), ...total, segs });
+      }
+    }
+  }
+  return out;
+}
+
 /** Papan kapasitas: per mesin dan hari kerja, kotak berurutan menurut jam. Hari ini memakai kejadian sebenarnya: jam tanpa cetak hangus. */
-export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7) {
+export function board(jobs: Job[], now: number, cfg: PlanConfig, count = 7, until = Infinity) {
   const { slots, last } = plan(jobs, now, cfg);
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const round = (n: number) => Math.round(n * 10) / 10;
   const lateIds = new Set(jobs.filter((j) => !RUNNING.includes(j.status) && last.has(j.id) && finishOf(j, last, cfg) > dueOf(j, cfg.cal)).map((j) => j.id));
-  const out: { day: string; machine: Machine; today: boolean; capacity: number; free: number; first?: number | null; lost?: number; segs: Seg[] }[] = [];
+  const out: DayRow[] = [];
   for (const m of MACHINE_LIST) {
     const norm = cfg.norms[m];
     if (!norm) continue;
     const perMeter = (norm * 100) / cfg.pct;
     let start = dayStart(localDay(now, cfg.cal), cfg.cal);
-    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY) {
+    for (let n = 0, guard = 0; n < count && start < until && (until < Infinity || guard < 60); guard++, start += DAY) {
       const seconds = effectiveSeconds(start, start + DAY, cfg.cal);
       if (!seconds) continue;
       n++;

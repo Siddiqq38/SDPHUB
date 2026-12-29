@@ -33062,11 +33062,11 @@ function expectedEnd(r, now2, cal) {
   const est = addWorkSeconds(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal);
   return Math.max(est, addWorkSeconds(now2, OVERDUE_MIN * 60, cal));
 }
-function downWindows(rows, now2, cal) {
+function downWindows(rows, now2, cal, since = now2 - 3 * DAY2) {
   const out = {};
   for (const r of rows) {
     if (!MACHINE_LIST.includes(r.machine)) continue;
-    if (r.ended_at != null && r.ended_at < now2 - 3 * DAY2) continue;
+    if (r.ended_at != null && r.ended_at < since) continue;
     const open = r.ended_at == null;
     (out[r.machine] ??= []).push({ start: r.started_at, end: open ? expectedEnd(r, now2, cal) : r.ended_at, open });
   }
@@ -33240,7 +33240,8 @@ function pastSegs(jobs, m, open, now2, perMeter, cfg) {
   const items = [];
   for (const j of jobs) {
     if (doneOn(j, m, open) && j.finished_at <= now2) items.push({ kind: "done", start: j.started_at != null && j.started_at <= j.finished_at ? j.started_at : j.finished_at, end: j.finished_at, job: j });
-    if (isRunning(j) && j.stage === m && j.started_at != null) items.push({ kind: "run", start: j.started_at, end: now2, job: j });
+    else if (doneOn(j, m, open) && j.started_at != null && j.started_at < now2) items.push({ kind: "run", start: j.started_at, end: now2, job: j });
+    if (isRunning(j) && j.stage === m && j.started_at != null && j.started_at < now2) items.push({ kind: "run", start: j.started_at, end: now2, job: j });
   }
   for (const w of cfg.down?.[m] ?? []) if (w.end > open && w.start < now2) items.push({ kind: "down", start: w.start, end: Math.min(w.end, now2) });
   items.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -33270,7 +33271,44 @@ function pastSegs(jobs, m, open, now2, perMeter, cfg) {
   const prints = items.filter((x) => x.kind !== "down").map((x) => Math.max(open, x.start));
   return { segs: out.map(({ sec, ...x }) => ({ ...x, meter: sec / perMeter })), first: prints.length ? Math.min(...prints) : null };
 }
-function board(jobs, now2, cfg, count = 7) {
+function normOn(cfg, m, day) {
+  const x = m === "dtf" ? (cfg.dtfHist ?? []).filter((h) => h.day <= day).pop() : void 0;
+  return cfg.norms[m] && x ? x.s : cfg.norms[m];
+}
+function boardRange(jobs, now2, cfg, from, count) {
+  const round = (n) => Math.round(n * 10) / 10;
+  const today2 = localDay(now2, cfg.cal), begin = dayStart(from, cfg.cal);
+  const ahead = Math.round((begin - dayStart(today2, cfg.cal)) / DAY2) + count;
+  const known = new Map((ahead > 0 ? board(jobs, now2, cfg, ahead, begin + count * DAY2) : []).map((r) => [r.machine + r.day, r]));
+  const out = [];
+  for (const m of MACHINE_LIST) {
+    if (!cfg.norms[m]) continue;
+    for (let n = 0, start = begin; n < count; n++, start += DAY2) {
+      const end = start + DAY2, day = localDay(start + 1, cfg.cal), past = day < today2, perMeter = normOn(cfg, m, day) * 100 / cfg.pct;
+      const made = start <= now2 ? jobs.filter((j) => doneOn(j, m, start) && j.finished_at < end) : [];
+      const total = { count: made.length, printed: round(made.reduce((a, j) => a + j.meter, 0)) };
+      const seconds = effectiveSeconds(start, end, cfg.cal);
+      if (!seconds) {
+        const segs = made.length ? [{ kind: "done", meter: 0, start: Math.max(start, Math.min(...made.map((j) => j.started_at ?? j.finished_at))), end: Math.max(...made.map((j) => j.finished_at)), ...total }] : [];
+        out.push({ day, machine: m, today: day === today2, past, closed: true, capacity: 0, free: 0, ...total, segs });
+      } else if (!past) out.push({ ...known.get(m + day), past, ...total });
+      else {
+        const shut = closing(start, cfg.cal), { segs, first } = pastSegs(jobs, m, addWorkSeconds(start, 0, cfg.cal), end, perMeter, cfg);
+        const lost = segs.filter((x) => x.kind === "lost").reduce((a, x) => a + x.meter, 0);
+        for (const x of segs) {
+          x.meter = round(x.meter);
+          if (x.printed != null) x.printed = round(x.printed);
+          if (x.kind !== "done") x.end = Math.min(x.end, shut);
+          const j = x.kind === "run" ? jobs.find((k) => k.order_no === x.order_no) : void 0;
+          if (j) Object.assign(x, { customer: j.customer_name, due: dueOf(j, cfg.cal), unpaid: !j.paid });
+        }
+        out.push({ day, machine: m, today: false, past, capacity: round(seconds / perMeter), free: 0, first, lost: round(lost), ...total, segs });
+      }
+    }
+  }
+  return out;
+}
+function board(jobs, now2, cfg, count = 7, until = Infinity) {
   const { slots, last } = plan(jobs, now2, cfg);
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const round = (n) => Math.round(n * 10) / 10;
@@ -33281,7 +33319,7 @@ function board(jobs, now2, cfg, count = 7) {
     if (!norm3) continue;
     const perMeter = norm3 * 100 / cfg.pct;
     let start = dayStart(localDay(now2, cfg.cal), cfg.cal);
-    for (let n = 0, guard = 0; n < count && guard < 60; guard++, start += DAY2) {
+    for (let n = 0, guard = 0; n < count && start < until && (until < Infinity || guard < 60); guard++, start += DAY2) {
       const seconds = effectiveSeconds(start, start + DAY2, cfg.cal);
       if (!seconds) continue;
       n++;
@@ -33655,9 +33693,9 @@ var view = (r, t, cal) => ({
   rejectCm: r.reject_cm == null ? null : Number(r.reject_cm),
   order: r.order_no ?? null
 });
-async function maintDown(db, t, cal) {
-  const rows = (await db.prepare("SELECT machine, started_at, ended_at, est_min FROM maintenance WHERE ended_at IS NULL OR ended_at >= ?").bind(t - 3 * 864e5).all()).results;
-  return downWindows(rows.map((r) => ({ machine: r.machine, started_at: Number(r.started_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), est_min: Number(r.est_min) })), t, cal);
+async function maintDown(db, t, cal, since = t - 3 * 864e5) {
+  const rows = (await db.prepare("SELECT machine, started_at, ended_at, est_min FROM maintenance WHERE ended_at IS NULL OR ended_at >= ?").bind(since).all()).results;
+  return downWindows(rows.map((r) => ({ machine: r.machine, started_at: Number(r.started_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), est_min: Number(r.est_min) })), t, cal, since);
 }
 async function openMaint(db, machine) {
   return db.prepare("SELECT * FROM maintenance WHERE machine = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1").bind(machine).first();
@@ -33782,13 +33820,13 @@ function planConfig(raw2) {
     dtfHist: dtfModeSaved(raw2)?.hist ?? []
   };
 }
-async function activeJobs(db) {
+async function activeJobs(db, since = now() - 864e5) {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
        o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`
-  ).bind(now() - 864e5).all();
+  ).bind(since).all();
   return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
 }
 async function evaluate(db, raw2, service, meter, deadline) {
@@ -33832,6 +33870,16 @@ capacityRoutes.post("/check", async (c) => {
     return { stage, need: q.film, free: freeOf(codes, plan2.lots, plan2.booked) };
   });
   return c.json({ meter: q.meter, files: q.files, film: q.film, filmAuto: q.auto, total: q.total, ...q.result, materials });
+});
+capacityRoutes.get("/board/:from/:count", async (c) => {
+  await allow(c, [...ROLES], "papan");
+  const from = c.req.param("from"), count = Number(c.req.param("count"));
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from + "T00:00:00Z"))) throw bad("Tanggal tidak valid");
+  if (!Number.isInteger(count) || count < 1 || count > 62) throw bad("Jumlah hari 1 sampai 62");
+  const db = c.env.DB, raw2 = await loadSettings(db), cal = calendarOf(raw2), t = now();
+  const start = Date.parse(from + "T00:00:00Z") - cal.offsetMin * 6e4;
+  const cfg = { ...planConfig(raw2), down: await maintDown(db, t, cal, Math.min(start, t - 3 * 864e5)) };
+  return c.json({ rows: boardRange(await activeJobs(db, Math.min(start, t - 864e5)), t, cfg, from, count) });
 });
 capacityRoutes.post("/loss", async (c) => {
   await allow(c, ["cs", "store"], "input");
@@ -35335,7 +35383,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance", "dtfMode"],
+    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance", "dtfMode", "boardRange"],
     api: 32,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },

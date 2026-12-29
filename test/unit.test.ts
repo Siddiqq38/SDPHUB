@@ -194,6 +194,34 @@ test('papan kapasitas hari ini memakai jam cetak sebenarnya; jam tanpa cetak han
   r = both([{ ...job(1, 'selesai', 30, null, '10:04:00'), started_at: wita('2026-12-28T20:26:00') }], '10:05:00');
   assert.equal(shape(r)[0], 'done 09:00-10:04');
 });
+test('papan bergulir: riwayat hari lalu, hari libur, dan jadwal ke depan (src dan Code.gs sama)', async () => {
+  const { board, boardRange } = await import('../src/lib/capacity.ts');
+  const { loadGas } = await import('./gas-harness.mjs' as string);
+  const gas = loadGas().context, now = wita('2026-12-30T10:00:00');
+  const cfg: any = { cal: { offsetMin: 480, blocks: [[540, 720], [780, 1290]], closedWeekdays: [0] }, norms: { dtf: 240, subp: 180, cal: 120 }, pct: 100, holdMin: 120, finDtf: 30, finSub: 60,
+    dtfHist: [{ day: '2000-01-01', s: 240 }, { day: '2026-12-29', s: 480 }, { day: '2026-12-30', s: 240 }],
+    down: { dtf: [{ start: wita('2026-12-28T15:00:00'), end: wita('2026-12-28T16:00:00'), open: false }] } };
+  const job = (id: number, status: string, meter: number, s: string | null, f: string | null) => ({ id, order_no: 'DTF-' + id, service: 'dtf' as const, status, stage: 'dtf' as const, meter, rework_m: null, priority: 0,
+    approved_at: null, started_at: s ? wita(s) : null, created_at: wita('2026-12-27T09:00:00') + id, finished_at: f ? wita(f) : null, paid: true, customer_name: 'Toko ' + id });
+  const jobs: any[] = [
+    job(1, 'selesai', 5, '2026-12-27T10:00:00', '2026-12-27T10:30:00'), // Minggu, hari libur
+    job(2, 'selesai', 8, '2026-12-28T09:00:00', '2026-12-28T10:00:00'), job(3, 'selesai', 20, '2026-12-28T21:00:00', '2026-12-29T09:30:00'), // melewati malam
+    job(4, 'selesai', 3, '2026-12-29T13:00:00', '2026-12-29T13:30:00'), job(5, 'antrian', 200, null, null)];
+  const rows = boardRange(jobs, now, cfg, '2026-12-26', 12);
+  assert.deepEqual(JSON.parse(JSON.stringify(gas.boardRange_(jobs, now, cfg, '2026-12-26', 12))), JSON.parse(JSON.stringify(rows)));
+  const d = Object.fromEntries(rows.filter((r) => r.machine === 'dtf').map((r) => [r.day, r])), kinds = (r: any) => r.segs.map((s: any) => s.kind).join();
+  assert.equal(Object.keys(d).length, 12);
+  assert.equal(kinds(d['2026-12-26']), 'lost'); assert.equal(d['2026-12-26'].first, null);
+  assert.equal(d['2026-12-27'].closed, true); assert.equal(d['2026-12-27'].printed, 5);
+  assert.equal(kinds(d['2026-12-28']), 'done,lost,down,lost,run'); assert.equal(d['2026-12-28'].segs[4].customer, 'Toko 3');
+  assert.equal(fmt(d['2026-12-28'].segs[4].end!).slice(11), '21:30');
+  assert.deepEqual([d['2026-12-28'].printed, d['2026-12-29'].printed], [8, 23]);
+  // Kapasitas tiap hari memakai setting hari itu: 4, 8, lalu 4 menit per meter.
+  assert.deepEqual([d['2026-12-28'].capacity, d['2026-12-29'].capacity, d['2026-12-30'].capacity], [172.5, 86.3, 172.5]);
+  // Hari ini dan ke depan sama dengan papan biasa.
+  for (const b of board(jobs, now, cfg).filter((r) => r.machine === 'dtf' && d[r.day])) assert.deepEqual(d[b.day].segs, b.segs);
+  assert.equal(kinds(d['2026-12-31']), 'late,free'); assert.equal(d['2027-01-03'].closed, true); assert.equal(kinds(d['2027-01-06']), 'free');
+});
 test('setting DTF harian: riwayat per hari menjaga kapasitas periode lama (src dan Code.gs sama)', async () => {
   const { dtfModeSave, dtfMode, periodCapacity } = await import('../src/lib/capacity.ts');
   const { loadGas } = await import('./gas-harness.mjs' as string);

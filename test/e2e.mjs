@@ -673,6 +673,14 @@ async function main() {
   check('papan kapasitas: sisa dan usulan geser tersedia', papan.board.every((d) => typeof d.free === 'number') && Array.isArray(papan.suggest), papan.suggest);
   check('papan kapasitas tidak dikirim ke gudang dan FAT', (await state(C.GDG)).capacity?.board === undefined && (await state(C.FAT)).capacity?.board === undefined);
   check('papan kapasitas: manager dan SPV melihat', (await state(C.MGR)).capacity.board.length > 0 && (await state(C.SPV)).capacity.board.length > 0);
+  const today0 = (await state(C.CS)).today, plus = (n) => new Date(Date.parse(today0) + n * 864e5).toISOString().slice(0, 10);
+  const range = (cl, from, n) => call(cl, 'GET', `/api/capacity/board/${from}/${n}`);
+  const rg = (await range(C.CS, plus(-10), 31)).data.rows, rd = rg.filter((x) => x.machine === 'dtf');
+  check('papan bergulir: 31 tanggal berurutan termasuk hari libur', rd.length === 31 && rd.every((x, i) => x.day === plus(i - 10)) && rd.some((x) => x.closed), rd.map((x) => x.day));
+  check('papan bergulir: hari lalu tanpa sisa, hari ini sama dengan papan biasa', rd.slice(0, 10).every((x) => x.past && x.free === 0) && (rd[10].closed || rd[10].segs.length === papan.board.find((x) => x.machine === 'dtf' && x.today).segs.length), rd[10]);
+  check('papan bergulir: tanggal jauh tetap tampil', (await range(C.MGR, plus(400), 14)).data.rows.filter((x) => x.machine === 'dtf' && !x.closed && x.free > 0).length >= 11);
+  check('papan bergulir: tanggal atau jumlah hari salah ditolak', (await range(C.CS, today0, 63)).status === 400 && (await range(C.CS, '2026-13-45', 7)).status === 400);
+  check('papan bergulir: gudang tanpa izin ditolak', (await range(C.GDG, today0, 7)).status === 403);
   check('usulan geser palsu ditolak', (await call(C.CS, 'POST', '/api/capacity/shift', { order_id: 999999, before_id: 999998 })).status === 409);
   check('gudang tidak bisa menggeser slot', (await call(C.GDG, 'POST', '/api/capacity/shift', { order_id: 1, before_id: 2 })).status === 403);
   check('catatan geser slot tidak mengotori daftar loss sales', (await state(C.SPV)).loss.every((l) => l.type !== 'Geser Slot'));
