@@ -270,8 +270,8 @@ function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: 
     let sec = effectiveSeconds(s, e, cfg.cal);
     if (gap > IDLE_GAP || !prev) lost(s); else sec += gap;
     const tail = out[out.length - 1];
-    if (it.kind === 'done' && tail?.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end!, e); tail.count! += 1; tail.printed! += it.job!.meter; }
-    else if (it.kind === 'done') out.push({ kind: 'done', meter: 0, sec, start: s, end: e, count: 1, printed: it.job!.meter });
+    if (it.kind === 'done' && tail?.kind === 'done') { tail.sec += sec; tail.end = Math.max(tail.end!, e); tail.count! += 1; tail.printed! += it.job!.meter; tail.jobs!.push(madeOf(it.job!)); }
+    else if (it.kind === 'done') out.push({ kind: 'done', meter: 0, sec, start: s, end: e, count: 1, printed: it.job!.meter, jobs: [madeOf(it.job!)] });
     else if (e > s) out.push({ kind: it.kind, meter: 0, sec, start: s, end: e, ...(it.kind === 'run' ? { order_no: it.job!.order_no } : {}) });
     cursor = Math.max(cursor, e);
   }
@@ -281,7 +281,10 @@ function pastSegs(jobs: Job[], m: Machine, open: number, now: number, perMeter: 
 }
 
 export type SegKind = 'done' | 'run' | 'sch' | 'late' | 'free' | 'lost' | 'down';
-export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number; /** kotak selesai: jumlah order dan meter yang benar-benar dicetak */ count?: number; printed?: number }
+export interface Seg { kind: SegKind; meter: number; order_no?: string; customer?: string; due?: number; unpaid?: boolean; start?: number; end?: number; /** kotak selesai: jumlah order dan meter yang benar-benar dicetak */ count?: number; printed?: number; jobs?: Made[] }
+/** Rincian order di kotak selesai (muncul saat kursor diarahkan ke kotak). */
+export interface Made { no: string; name: string; meter: number; start: number | null; end: number }
+const madeOf = (j: Job): Made => ({ no: j.order_no, name: j.customer_name ?? '', meter: Math.round(j.meter * 100) / 100, start: j.started_at != null && j.started_at <= j.finished_at! ? j.started_at : null, end: j.finished_at! });
 export interface DayRow {
   day: string; machine: Machine; today: boolean; capacity: number; free: number; first?: number | null; lost?: number; segs: Seg[];
   /** hanya di boardRange: hari lalu, hari libur, dan yang selesai dicetak hari itu */ past?: boolean; closed?: boolean; count?: number; printed?: number;
@@ -310,7 +313,7 @@ export function boardRange(jobs: Job[], now: number, cfg: PlanConfig, from: stri
       const total = { count: made.length, printed: round(made.reduce((a, j) => a + j.meter, 0)) };
       const seconds = effectiveSeconds(start, end, cfg.cal);
       if (!seconds) {
-        const segs: Seg[] = made.length ? [{ kind: 'done', meter: 0, start: Math.max(start, Math.min(...made.map((j) => j.started_at ?? j.finished_at!))), end: Math.max(...made.map((j) => j.finished_at!)), ...total }] : [];
+        const segs: Seg[] = made.length ? [{ kind: 'done', meter: 0, start: Math.max(start, Math.min(...made.map((j) => j.started_at ?? j.finished_at!))), end: Math.max(...made.map((j) => j.finished_at!)), ...total, jobs: [...made].sort((a, b) => a.finished_at! - b.finished_at!).map(madeOf) }] : [];
         out.push({ day, machine: m, today: day === today, past, closed: true, capacity: 0, free: 0, ...total, segs });
       } else if (!past) out.push({ ...known.get(m + day)!, past, ...total });
       else {
