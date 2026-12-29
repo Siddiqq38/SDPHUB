@@ -33,9 +33,9 @@ const view = (r: any, t: number, cal: CalendarConfig) => ({
 });
 
 /** Jendela downtime untuk perencanaan kapasitas. */
-export async function maintDown(db: Db, t: number, cal: CalendarConfig) {
-  const rows = (await db.prepare('SELECT machine, started_at, ended_at, est_min FROM maintenance WHERE ended_at IS NULL OR ended_at >= ?').bind(t - 3 * 864e5).all<MaintRow>()).results;
-  return downWindows(rows.map((r) => ({ machine: r.machine, started_at: Number(r.started_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), est_min: Number(r.est_min) })), t, cal);
+export async function maintDown(db: Db, t: number, cal: CalendarConfig, since = t - 3 * 864e5) {
+  const rows = (await db.prepare('SELECT machine, started_at, ended_at, est_min FROM maintenance WHERE ended_at IS NULL OR ended_at >= ?').bind(since).all<MaintRow>()).results;
+  return downWindows(rows.map((r) => ({ machine: r.machine, started_at: Number(r.started_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), est_min: Number(r.est_min) })), t, cal, since);
 }
 
 /** Maintenance yang sedang berjalan di mesin ini, atau null. */

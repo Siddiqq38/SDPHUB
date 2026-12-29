@@ -4,12 +4,12 @@ import {
   allow, audit, authn, bad, calendarOf, conflict, loadSettings, now, numericSettings, optStr, overtimeOf, readJson, reqStr, oneOf, rule, type AppEnv,
 } from '../core.ts';
 import type { Db } from '../db.ts';
-import { DEADLINE_RE, buildItems, filesOf, filmMeter, meterOf, printMeter, totalOf } from '../domain.ts';
+import { DEADLINE_RE, ROLES, buildItems, filesOf, filmMeter, meterOf, printMeter, totalOf } from '../domain.ts';
 import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
 import { maintDown } from './maintenance.ts';
-import { deadlineTime, dtfModeSaved, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
+import { boardRange, deadlineTime, dtfModeSaved, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
 
 export function planConfig(raw: Record<string, string>): PlanConfig {
   const s = numericSettings(raw);
@@ -20,14 +20,14 @@ export function planConfig(raw: Record<string, string>): PlanConfig {
   };
 }
 
-/** Order yang memakai kapasitas (aktif) dan yang selesai cetak dalam 24 jam terakhir. `meter` = panjang film termasuk margin bila ada. */
-export async function activeJobs(db: Db): Promise<Job[]> {
+/** Order yang memakai kapasitas (aktif) dan yang selesai cetak sejak `since` (bawaan 24 jam terakhir). `meter` = panjang film termasuk margin bila ada. */
+export async function activeJobs(db: Db, since = now() - 864e5): Promise<Job[]> {
   const rows = await db.prepare(
     `SELECT o.id, o.order_no, o.service, o.status, o.stage, COALESCE(o.film_m, o.meter) AS meter, o.rework_m, o.priority, o.approved_at, o.started_at, o.created_at, o.finished_at, o.total, o.fabric_sku,
        o.deadline, o.customer_name, o.slot_at,
        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.order_id = o.id) AS paid_sum
      FROM orders o WHERE o.status IN ('cek','revisi','bayar','antrian','produksi','curing') OR o.finished_at >= ? ORDER BY o.id`,
-  ).bind(now() - 864e5).all<any>();
+  ).bind(since).all<any>();
   return rows.results.map((r) => ({ ...r, paid: Number(r.paid_sum) >= r.total }));
 }
 
@@ -74,6 +74,18 @@ capacityRoutes.post('/check', async (c) => {
     return { stage, need: q.film, free: freeOf(codes, plan.lots, plan.booked) };
   });
   return c.json({ meter: q.meter, files: q.files, film: q.film, filmAuto: q.auto, total: q.total, ...q.result, materials });
+});
+
+// Papan kapasitas untuk tanggal berapa pun (riwayat hari lalu dan jadwal ke depan), termasuk hari libur.
+capacityRoutes.get('/board/:from/:count', async (c) => {
+  await allow(c, [...ROLES], 'papan');
+  const from = c.req.param('from'), count = Number(c.req.param('count'));
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(from) || Number.isNaN(Date.parse(from + 'T00:00:00Z'))) throw bad('Tanggal tidak valid');
+  if (!Number.isInteger(count) || count < 1 || count > 62) throw bad('Jumlah hari 1 sampai 62');
+  const db = c.env.DB, raw = await loadSettings(db), cal = calendarOf(raw), t = now();
+  const start = Date.parse(from + 'T00:00:00Z') - cal.offsetMin * 60000;
+  const cfg = { ...planConfig(raw), down: await maintDown(db, t, cal, Math.min(start, t - 3 * 864e5)) };
+  return c.json({ rows: boardRange(await activeJobs(db, Math.min(start, t - 864e5)), t, cfg, from, count) });
 });
 
 // Customer batal karena jadwal penuh: dicatat sebagai loss sales tanpa membuat order.

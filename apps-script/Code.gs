@@ -407,10 +407,10 @@ function audit_(ctx, action, entity, id, detail) {
 var MACHINE_LIST = ['dtf', 'subp', 'cal'];
 var CONFIRMED_ = ['antrian', 'produksi', 'curing'], PENDING_ = ['cek', 'revisi', 'bayar'];
 // db diisi: jadwal ikut memperhitungkan maintenance mesin (downtime).
-function planConfig_(raw, db) {
+function planConfig_(raw, db, since) {
   var s = numeric_(raw), cal = calendar_(raw);
   var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub, dtfHist: (dtfModeSaved_(raw) || { hist: [] }).hist };
-  if (db) cfg.down = downWindows_(db.all('maintenance'), Date.now(), cal);
+  if (db) cfg.down = downWindows_(db.all('maintenance'), Date.now(), cal, since);
   return cfg;
 }
 // ---------- Setting kecepatan DTF harian (sama dengan src/lib/capacity.ts) ----------
@@ -450,12 +450,12 @@ function periodCapacity_(m, begin, end, cfg) {
 var OVERDUE_MIN_ = 15;
 // Perkiraan selesai maintenance yang masih berjalan: mulai + perkiraan menit (jam efektif), paling cepat 15 menit dari sekarang.
 function expectedEnd_(r, now, cal) { return Math.max(addWork_(r.started_at, Math.max(0, Number(r.est_min) || 0) * 60, cal), addWork_(now, OVERDUE_MIN_ * 60, cal)); }
-function downWindows_(rows, now, cal) {
+function downWindows_(rows, now, cal, since) {
   var out = {};
   rows.forEach(function (r) {
     if (MACHINE_LIST.indexOf(r.machine) < 0) return;
     var open = r.ended_at === null || r.ended_at === undefined || r.ended_at === '';
-    if (!open && r.ended_at < now - 3 * 864e5) return;
+    if (!open && r.ended_at < Math.min(since || now, now - 3 * 864e5)) return;
     (out[r.machine] = out[r.machine] || []).push({ start: r.started_at, end: open ? expectedEnd_(r, now, cal) : r.ended_at, open: open });
   });
   return out;
@@ -463,8 +463,8 @@ function downWindows_(rows, now, cal) {
 function openEnd_(cfg, m) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }).reduce(function (a, w) { return Math.max(a, w.end); }, 0); }
 function pausedSince_(cfg, m, from) { return ((cfg.down || {})[m] || []).reduce(function (a, w) { return a + (w.end > from ? effective_(Math.max(w.start, from), w.end, cfg.cal) : 0); }, 0); }
 function downIn_(cfg, m, from, to) { return ((cfg.down || {})[m] || []).filter(function (w) { return w.open; }).reduce(function (a, w) { return a + effective_(Math.max(w.start, from), Math.min(w.end, to), cfg.cal); }, 0); }
-function activeJobs_(db) {
-  var since = Date.now() - 864e5, paid = {};
+function activeJobs_(db, from) {
+  var since = Math.min(from || Infinity, Date.now() - 864e5), paid = {};
   db.all('payments').forEach(function (p) { paid[p.order_id] = (paid[p.order_id] || 0) + p.amount; });
   return db.filter('orders', function (o) { return CONFIRMED_.indexOf(o.status) >= 0 || PENDING_.indexOf(o.status) >= 0 || (o.finished_at || 0) >= since; }).map(function (o) {
     return { id: o.id, order_no: o.order_no, service: o.service, status: o.status, stage: o.stage, meter: o.film_m || o.meter, rework_m: o.rework_m, priority: o.priority || 0, approved_at: o.approved_at, started_at: o.started_at, created_at: o.created_at, finished_at: o.finished_at, paid: o.source === 'DTF Pro' || (paid[o.id] || 0) >= o.total, fabric_sku: o.fabric_sku, deadline: o.deadline, customer_name: o.customer_name, slot_at: o.slot_at == null ? null : o.slot_at };
@@ -611,7 +611,9 @@ function pastSegs_(jobs, m, open, now, perMeter, cfg) {
   var items = [], out = [], cursor = open;
   jobs.forEach(function (j) {
     if (doneOn_(j, m, open) && j.finished_at <= now) items.push({ kind: 'done', start: j.started_at && j.started_at <= j.finished_at ? j.started_at : j.finished_at, end: j.finished_at, job: j });
-    if (isRunning_(j) && j.stage === m && j.started_at) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+    // Hari lalu: order yang baru selesai (atau masih dicetak) setelah hari itu berakhir tampil sebagai sedang dicetak.
+    else if (doneOn_(j, m, open) && j.started_at && j.started_at < now) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
+    if (isRunning_(j) && j.stage === m && j.started_at && j.started_at < now) items.push({ kind: 'run', start: j.started_at, end: now, job: j });
   });
   ((cfg.down || {})[m] || []).forEach(function (w) { if (w.end > open && w.start < now) items.push({ kind: 'down', start: w.start, end: Math.min(w.end, now) }); });
   items.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
@@ -636,8 +638,55 @@ function closing_(start, cal) {
   var D = 864e5, blocks = blocksOf_(Math.floor((start + cal.offsetMin * 60000) / D), cal);
   return start + Math.max.apply(null, blocks.map(function (b) { return b[1]; })) * 60000;
 }
-function board_(jobs, now, cfg, count) {
+// Norma DTF yang berlaku pada satu tanggal (riwayat Setting 1/2 di menu QC).
+function normOn_(cfg, m, day) {
+  var x = m === 'dtf' ? (cfg.dtfHist || []).filter(function (h) { return h.day <= day; }).pop() : null;
+  return cfg.norms[m] && x ? x.s : cfg.norms[m];
+}
+// Papan untuk tanggal berapa pun, termasuk hari libur: hari lalu dari jam cetak sebenarnya, hari ini dan ke depan sama dengan board_.
+// jobs harus memuat order yang selesai sejak hari `from`, dan cfg.down maintenance sejak hari itu. Sama dengan boardRange di src/lib/capacity.ts.
+function boardRange_(jobs, now, cfg, from, count) {
+  var D = 864e5, round = function (n) { return Math.round(n * 10) / 10; }, today = localDay_(now, cfg.cal), begin = dayStart_(from, cfg.cal), known = {}, out = [];
+  var ahead = Math.round((begin - dayStart_(today, cfg.cal)) / D) + count;
+  if (ahead > 0) board_(jobs, now, cfg, ahead, begin + count * D).forEach(function (r) { known[r.machine + r.day] = r; });
+  MACHINE_LIST.forEach(function (m) {
+    if (!cfg.norms[m]) return;
+    for (var n = 0, start = begin; n < count; n++, start += D) {
+      var end = start + D, day = localDay_(start + 1, cfg.cal), past = day < today, perMeter = (normOn_(cfg, m, day) * 100) / cfg.pct;
+      var made = start <= now ? jobs.filter(function (j) { return doneOn_(j, m, start) && j.finished_at < end; }) : [];
+      var total = { count: made.length, printed: round(made.reduce(function (a, j) { return a + j.meter; }, 0)) }, seconds = effective_(start, end, cfg.cal);
+      if (!seconds) {
+        var segs = [];
+        if (made.length) segs.push(Object.assign({ kind: 'done', meter: 0, start: Math.max(start, Math.min.apply(null, made.map(function (j) { return j.started_at || j.finished_at; }))), end: Math.max.apply(null, made.map(function (j) { return j.finished_at; })) }, total));
+        out.push(Object.assign({ day: day, machine: m, today: day === today, past: past, closed: true, capacity: 0, free: 0 }, total, { segs: segs }));
+      } else if (!past) out.push(Object.assign({}, known[m + day], { past: past }, total));
+      else {
+        var shut = closing_(start, cfg.cal), p = pastSegs_(jobs, m, addWork_(start, 0, cfg.cal), end, perMeter, cfg), lost = 0;
+        p.segs.forEach(function (x) {
+          if (x.kind === 'lost') lost += x.meter;
+          x.meter = round(x.meter);
+          if (x.printed != null) x.printed = round(x.printed);
+          if (x.kind !== 'done') x.end = Math.min(x.end, shut);
+          var j = x.kind === 'run' ? jobs.filter(function (k) { return k.order_no === x.order_no; })[0] : null;
+          if (j) Object.assign(x, { customer: j.customer_name, due: dueOf_(j, cfg.cal), unpaid: !j.paid });
+        });
+        out.push(Object.assign({ day: day, machine: m, today: false, past: past, capacity: round(seconds / perMeter), free: 0, first: p.first, lost: round(lost) }, total, { segs: p.segs }));
+      }
+    }
+  });
+  return out;
+}
+// Papan kapasitas untuk tanggal berapa pun; hanya baca, jadi tanpa kunci skrip.
+function capacityBoard_(ctx, from, count) {
+  allow_(ctx, Object.keys(ACCESS_DEFAULT), 'papan');
+  if (!/^20\d{2}/.test(from) || isNaN(Date.parse(from + 'T00:00:00Z'))) throw err_(400, 'Tanggal tidak valid');
+  if (!(count >= 1 && count <= 62)) throw err_(400, 'Jumlah hari 1 sampai 62');
+  var db = ctx.db, raw = settings_(db), start = dayStart_(from, calendar_(raw));
+  return { status: 200, data: { rows: boardRange_(activeJobs_(db, start), Date.now(), planConfig_(raw, db, start), from, count) } };
+}
+function board_(jobs, now, cfg, count, until) {
   count = count || 7;
+  until = until || Infinity;
   var pl = plan_(jobs, now, cfg), slots = pl.slots, last = pl.last, D = 864e5, byId = {}, out = [];
   jobs.forEach(function (j) { byId[j.id] = j; });
   var round = function (n) { return Math.round(n * 10) / 10; };
@@ -647,7 +696,7 @@ function board_(jobs, now, cfg, count) {
     var norm = cfg.norms[m];
     if (!norm) return;
     var perMeter = (norm * 100) / cfg.pct, start = dayStart_(localDay_(now, cfg.cal), cfg.cal);
-    for (var n = 0, guard = 0; n < count && guard < 60; guard++, start += D) {
+    for (var n = 0, guard = 0; n < count && start < until && (until < Infinity || guard < 60); guard++, start += D) {
       var seconds = effective_(start, start + D, cfg.cal);
       if (!seconds) continue;
       n++;
@@ -2669,7 +2718,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'dtfMode'], dtfMode: dtfMode_(raw, localDay_(Date.now(), calendar_(raw))), kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'dtfMode', 'boardRange'], dtfMode: dtfMode_(raw, localDay_(Date.now(), calendar_(raw))), kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2828,6 +2877,7 @@ function route_(req, holder) {
   if (method === 'POST' && path === '/api/report') return rangeReport_(ctx, b);
   if (method === 'POST' && (m = /^\/api\/customers\/(pick|search|bulk|update)$/.exec(path))) return customers_(ctx, m[1], b);
   if (method === 'POST' && (path === '/api/daily' || path === '/api/daily/submit')) return daily_(ctx, path === '/api/daily/submit', b);
+  if (method === 'GET' && (m = /^\/api\/capacity\/board\/(\d{4}-\d{2}-\d{2})\/(\d{1,2})$/.exec(path))) return capacityBoard_(ctx, m[1], Number(m[2]));
   if (method === 'POST' && (m = /^\/api\/capacity\/(check|loss|overtime|shift)$/.exec(path))) return capacityRoute_(ctx, m[1], b);
 
   if (path === '/api/files/upload' && method === 'POST') {
