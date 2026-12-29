@@ -1,7 +1,7 @@
 // Rekap kinerja Daily, Weekly, Monthly, Yearly dari seluruh data. Fungsi murni.
 // Versi Apps Script-nya di apps-script/Code.gs harus sama.
 import { effectiveSeconds, localDay, type CalendarConfig } from './calendar.ts';
-import { deadlineTime, periodCapacity, slaDue } from './capacity.ts';
+import { deadlineTime, periodCapacity, slaDue, type DtfHist } from './capacity.ts';
 
 export type Period = 'day' | 'week' | 'month' | 'year';
 export const TARGETS = { ontimeMin: 95, rejectMax: 2, wasteMax: 3, utilMin: 70, utilMax: 90 };
@@ -23,7 +23,7 @@ export interface Data {
   notes?: { kpi: string; note: string; by: string; at: number }[]; // catatan KPI periode ini
   kpi?: KpiConfig;
 }
-export interface Cfg { cal: CalendarConfig; norms: { dtf: number | null; subp: number | null; cal: number | null } }
+export interface Cfg { cal: CalendarConfig; norms: { dtf: number | null; subp: number | null; cal: number | null }; dtfHist?: DtfHist[] }
 
 const DAY = 864e5;
 
