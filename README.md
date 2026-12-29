@@ -1,6 +1,6 @@
-# SDP Print Hub
+# Tigalapan Grafika Print Hub
 
-Aplikasi internal departemen SDP (DTF dan Sublim), PT Tigalapan Sukses Indonesia. Alur mengikuti diagram **WIC-OPR-005** dan simulasi yang disetujui (26 November 2026).
+Aplikasi internal Tigalapan Grafika (sebelumnya SDP) (DTF dan Sublim), PT Tigalapan Sukses Indonesia. Alur mengikuti diagram **WIC-OPR-005** dan simulasi yang disetujui (26 November 2026).
 
 Platform: **GitHub + Vercel + Supabase**. Hono + TypeScript (fungsi Vercel), Postgres dan Storage Supabase, frontend HTML/JS tanpa build. Bahasa Indonesia, WITA, rupiah.
 
