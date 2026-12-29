@@ -140,6 +140,22 @@ async function main() {
   check('mulai saat ditahan ditolak', (await post(C.OPR, A, 'start')).status === 409);
   check('laporan baru setelah perbaikan', (await morning(C.OPR, 'dtf', 8, dtfLabels)).status === 201);
 
+  console.log('# Setting kecepatan DTF harian');
+  {
+    const cap = (st) => st.capacity.days.find((d) => d.machine === 'dtf' && d.day !== st.today).capacity;
+    let st = await state(C.SPV);
+    const before = cap(st);
+    check('setting DTF belum dipilih: memakai yang berlaku', st.dtfMode.preset === 1 && st.dtfMode.chosen === false && st.settings.normDtf === 240, st.dtfMode);
+    check('CS tidak bisa memilih setting DTF', (await call(C.CS, 'POST', '/api/qc/dtf-mode', { preset: 2 })).status === 403);
+    check('setting DTF selain 1 dan 2 ditolak', (await call(C.OPR, 'POST', '/api/qc/dtf-mode', { preset: 3 })).status === 400);
+    check('operator memilih Setting 2', (await call(C.OPR, 'POST', '/api/qc/dtf-mode', { preset: 2 })).status === 200);
+    st = await state(C.SPV);
+    check('Setting 2: 8 menit per meter, kapasitas jadi setengah', st.dtfMode.preset === 2 && st.dtfMode.chosen && st.dtfMode.by === 'OPR' && st.settings.normDtf === 480 && Math.abs(cap(st) - before / 2) < 0.11, [st.dtfMode, cap(st), before]);
+    check('master mengubah kecepatan Setting 2: langsung dipakai', (await call(master, 'PUT', '/api/admin/settings', { normDtf2: 420 })).status === 200 && (await state(C.SPV)).settings.normDtf === 420);
+    await call(master, 'PUT', '/api/admin/settings', { normDtf2: 480 });
+    check('kembali ke Setting 1', (await call(C.SPV, 'POST', '/api/qc/dtf-mode', { preset: 1 })).status === 200 && cap(await state(C.SPV)) === before);
+  }
+
   console.log('# Produksi DTF, QC, kemas, serah terima');
   r = await call(C.CS, 'POST', '/api/orders', order({ customer_code: 'TK-0001', meter: 2 }));
   const B = r.data.id;

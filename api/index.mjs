@@ -32233,7 +32233,7 @@ function numericSettings(s) {
     ...Object.fromEntries(Object.entries(PLAN_DEFAULT).map(([k, d]) => [k, s[k] ? Number(s[k]) : d]))
   };
 }
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normDtf1: 240, normDtf2: 480, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 var WORK_BLOCKS_DEFAULT = "09:00-12:00,13:00-21:30";
 function overtimeOf(s) {
   try {
@@ -33113,6 +33113,35 @@ function readyFor(jobs, now2, cfg, service, meter) {
   return addWorkSeconds(printed, finMin(service, cfg) * 60, cfg.cal);
 }
 var dayStart = (day, cal) => Date.parse(day + "T00:00:00Z") - cal.offsetMin * 6e4;
+function dtfModeSaved(raw2) {
+  try {
+    const m = JSON.parse(raw2.dtf_mode || "null");
+    return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null;
+  } catch {
+    return null;
+  }
+}
+function dtfMode(raw2, s, today2) {
+  const m = dtfModeSaved(raw2);
+  const preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset, chosen: !!m && m.day === today2, day: m?.day ?? null, by: m?.by ?? null, at: m?.at ?? null };
+}
+function dtfModeSave(raw2, s, today2, pick) {
+  const speed = pick.preset === 1 ? s.normDtf1 : s.normDtf2;
+  const hist = (dtfModeSaved(raw2)?.hist ?? [{ day: "2000-01-01", s: s.normDtf1 }]).filter((x) => x.day < today2);
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today2, s: speed });
+  return { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+}
+function periodCapacity(m, begin, end, cfg) {
+  const norm3 = cfg.norms[m];
+  if (!norm3 || end <= begin) return null;
+  const hist = m === "dtf" ? cfg.dtfHist ?? [] : [];
+  if (!hist.length) return effectiveSeconds(begin, end, cfg.cal) / norm3;
+  return hist.reduce((a, x, i) => {
+    const from = i ? Math.max(begin, dayStart(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effectiveSeconds(from, to, cfg.cal) / x.s : a;
+  }, 0);
+}
 function slaDue(now2, cal) {
   const today2 = dayStart(localDay(now2, cal), cal);
   let from = now2 - today2 < 12 * 36e5 ? today2 : today2 + DAY2;
@@ -33749,7 +33778,8 @@ function planConfig(raw2) {
     holdMin: s.holdMin,
     finDtf: s.finDtf,
     cureDtf: s.cureDtf ?? 0,
-    finSub: s.finSub
+    finSub: s.finSub,
+    dtfHist: dtfModeSaved(raw2)?.hist ?? []
   };
 }
 async function activeJobs(db) {
@@ -34614,8 +34644,8 @@ function summarize(data, range, now2, cfg) {
   const begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart2(localDay(data.firstOrderAt, cfg.cal), cfg.cal));
   const machines = ["dtf", "subp", "cal"].map((m) => {
     const meter = round1(meterOf3(m === "dtf" ? "dtf" : "sub"));
-    const norm3 = cfg.norms[m];
-    const capacity = norm3 && end > begin ? round1(effectiveSeconds(begin, end, cfg.cal) / norm3) : null;
+    const cap = periodCapacity(m, begin, end, cfg);
+    const capacity = cap == null ? null : round1(cap);
     return { machine: m, meter, capacity, util: capacity ? pct(meter, capacity) : null };
   });
   const byId = new Map(data.orders.map((o) => [o.id, o]));
@@ -34840,6 +34870,22 @@ opsRoutes.post("/qc/morning/:id/decide", async (c) => {
   });
   return c.json({ ok: true });
 });
+async function saveDtfMode(db, raw2, pick) {
+  const next = dtfModeSave(raw2, numericSettings(raw2), localDay(now(), calendarOf(raw2)), pick);
+  for (const [k, v] of Object.entries(next)) await db.prepare("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(k, v).run();
+}
+opsRoutes.post("/qc/dtf-mode", async (c) => {
+  await allow(c, ["op", "qc", "spv"], "qc");
+  const b = await readJson(c);
+  if (b.preset !== 1 && b.preset !== 2) throw bad("Pilih Setting 1 atau Setting 2");
+  const preset = b.preset;
+  await c.env.DB.tx(async (db) => {
+    const raw2 = await loadSettings(db);
+    await saveDtfMode(db, raw2, { preset, day: localDay(now(), calendarOf(raw2)), by: c.get("user").code, at: now() });
+    await audit(db, c.get("user").id, "dtf_mode", "settings", void 0, { preset });
+  });
+  return c.json({ ok: true });
+});
 opsRoutes.post("/customers/import", async (c) => {
   await allow(c, ["crm"], "pelanggan");
   const b = await readJson(c);
@@ -34944,7 +34990,7 @@ var validBlocks = (v) => {
   });
 };
 var FILM_CUT_KEYS = ["filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm"];
-var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
+var SETTING_KEYS = ["priceDtf", "priceSub120", "priceSub160", "priceSub180", "normDtf", "normDtf1", "normDtf2", "normSubPrint", "normPress", "capPct", "holdMin", "finDtf", "cureDtf", "finSub", "filmGapCm", "filmNameCm", "filmNozzleCm", "filmQcCm", "filmNewCm", "filmEndCm", "work_blocks", "shift2_start", "kpi"];
 opsRoutes.put("/admin/settings", async (c) => {
   await allow(c, []);
   const b = await readJson(c);
@@ -34973,6 +35019,10 @@ opsRoutes.put("/admin/settings", async (c) => {
   }
   if (!stmts.length) throw bad("Tidak ada perubahan");
   await c.env.DB.batch(stmts);
+  if ("normDtf1" in b || "normDtf2" in b) {
+    const raw2 = await loadSettings(c.env.DB), m = dtfModeSaved(raw2);
+    if (m) await saveDtfMode(c.env.DB, raw2, m);
+  }
   await audit(c.env.DB, c.get("user").id, "settings_updated", "settings", void 0, b);
   return c.json({ ok: true });
 });
@@ -35285,7 +35335,7 @@ stateRoutes.get("/", async (c) => {
   const has = (...p) => p.some((x) => pages.includes(x));
   const raw2 = await loadSettings(db);
   const out = {
-    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance"],
+    features: ["putawayMany", "report", "kpi", "adjustment", "maintenance", "dtfMode"],
     api: 32,
     // versi kontrak; layar memberi peringatan bila server belum diperbarui
     me: { code: u.code, name: u.name, role: u.role, store: u.store },
@@ -35293,6 +35343,7 @@ stateRoutes.get("/", async (c) => {
     today: localDay(now(), calendarOf(raw2)),
     calendar: calendarOf(raw2),
     settings: numericSettings(raw2),
+    dtfMode: dtfMode(raw2, numericSettings(raw2), localDay(now(), calendarOf(raw2))),
     kpi: kpiConfig(raw2.kpi),
     orders: [],
     customers: [],

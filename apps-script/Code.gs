@@ -72,7 +72,7 @@ var NORM_KEY = { dtf: 'normDtf', subp: 'normSubPrint', cal: 'normPress' };
 var EXTRA_PHOTOS = ['Bukti tambahan 1', 'Bukti tambahan 2', 'Bukti tambahan 3'];
 var SHIFT2_DEFAULT = '16:30';
 // normSubPrint dan normPress: estimasi umum (detik per meter) sampai norma aktual diukur; bisa diubah di Pengaturan.
-var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
+var PLAN_DEFAULT = { capPct: 90, holdMin: 120, finDtf: 30, cureDtf: 10, finSub: 60, normDtf1: 240, normDtf2: 480, normSubPrint: 180, normPress: 120, filmGapCm: 2, filmNameCm: 2, filmNozzleCm: 20, filmQcCm: 10, filmNewCm: 45, filmEndCm: 45 };
 // Margin PET film per order DTF: spasi antar file (per file) + ruang tulis nama customer (sekali per order).
 // Contoh: order 1 m dengan 3 file = 1 + (3 x 2 + 2) / 100 = 1,08 m film. Bisa diubah di Pengaturan (0 = tidak dipakai).
 function filmOf_(service, meter, files, s) {
@@ -409,9 +409,42 @@ var CONFIRMED_ = ['antrian', 'produksi', 'curing'], PENDING_ = ['cek', 'revisi',
 // db diisi: jadwal ikut memperhitungkan maintenance mesin (downtime).
 function planConfig_(raw, db) {
   var s = numeric_(raw), cal = calendar_(raw);
-  var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub };
+  var cfg = { cal: cal, norms: { dtf: s.normDtf, subp: s.normSubPrint, cal: s.normPress }, pct: s.capPct, holdMin: s.holdMin, finDtf: s.finDtf, cureDtf: s.cureDtf || 0, finSub: s.finSub, dtfHist: (dtfModeSaved_(raw) || { hist: [] }).hist };
   if (db) cfg.down = downWindows_(db.all('maintenance'), Date.now(), cal);
   return cfg;
+}
+// ---------- Setting kecepatan DTF harian (sama dengan src/lib/capacity.ts) ----------
+// normDtf1 dan normDtf2 = dua setting; yang dipilih di menu QC disalin ke normDtf, sehingga semua jadwal mengikuti.
+function dtfModeSaved_(raw) {
+  try { var m = JSON.parse(raw.dtf_mode || 'null'); return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null; } catch (e) { return null; }
+}
+// chosen = sudah dipilih untuk hari ini; bila belum, pilihan terakhir tetap dipakai.
+function dtfMode_(raw, today) {
+  var m = dtfModeSaved_(raw), s = numeric_(raw);
+  var preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset: preset, chosen: !!m && m.day === today, day: m ? m.day : null, by: m ? m.by : null, at: m ? m.at : null };
+}
+// Riwayat hanya bertambah saat kecepatan berubah, satu catatan per hari (pilihan terakhir hari itu).
+function dtfModeSave_(db, pick) {
+  var raw = settings_(db), s = numeric_(raw), today = localDay_(Date.now(), calendar_(raw)), old = dtfModeSaved_(raw);
+  var speed = pick.preset === 1 ? s.normDtf1 : s.normDtf2;
+  var hist = (old ? old.hist : [{ day: '2000-01-01', s: s.normDtf1 }]).filter(function (x) { return x.day < today; });
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today, s: speed });
+  var next = { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+  Object.keys(next).forEach(function (k) {
+    var row = db.find('settings', function (x) { return x.key === k; });
+    if (row) db.update('settings', row, { value: next[k] }); else db.insert('settings', { key: k, value: next[k] });
+  });
+}
+// Kapasitas mesin (meter) sepanjang periode; DTF memakai norma yang berlaku di tiap hari.
+function periodCapacity_(m, begin, end, cfg) {
+  var norm = cfg.norms[m], hist = m === 'dtf' ? cfg.dtfHist || [] : [];
+  if (!norm || end <= begin) return null;
+  if (!hist.length) return effective_(begin, end, cfg.cal) / norm;
+  return hist.reduce(function (a, x, i) {
+    var from = i ? Math.max(begin, dayStart_(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart_(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effective_(from, to, cfg.cal) / x.s : a;
+  }, 0);
 }
 // ---------- Maintenance mesin di jadwal (sama dengan src/lib/capacity.ts) ----------
 var OVERDUE_MIN_ = 15;
@@ -1399,8 +1432,8 @@ function summarize_(data, range, now, cfg) {
   var end = Math.min(range.to, now);
   var begin = data.firstOrderAt === null ? end : Math.max(range.from, dayStart_(localDay_(data.firstOrderAt, cfg.cal), cfg.cal));
   var machines = MACHINE_LIST.map(function (m) {
-    var meter = round1_(meterOf(m === 'dtf' ? 'dtf' : 'sub')), norm = cfg.norms[m];
-    var capacity = norm && end > begin ? round1_(effective_(begin, end, cfg.cal) / norm) : null;
+    var meter = round1_(meterOf(m === 'dtf' ? 'dtf' : 'sub')), cap = periodCapacity_(m, begin, end, cfg);
+    var capacity = cap === null ? null : round1_(cap);
     return { machine: m, meter: meter, capacity: capacity, util: capacity ? pct_(meter, capacity) : null };
   });
   var byId = {};
@@ -2636,7 +2669,7 @@ function state_(ctx) {
   var pages = master ? GRANTABLE.concat(['atur', 'pengguna', 'akses', 'data', 'akun']) : pages_(db, u.role).concat(['akun']);
   function has() { return Array.prototype.slice.call(arguments).some(function (p) { return pages.indexOf(p) >= 0; }); }
   var raw = settings_(db), cal = calendar_(raw);
-  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance'], kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
+  var out = { api: 32, features: ['putawayMany', 'report', 'kpi', 'adjustment', 'maintenance', 'dtfMode'], dtfMode: dtfMode_(raw, localDay_(Date.now(), calendar_(raw))), kpi: kpiConfig_(raw.kpi), shift2Start: raw.shift2_start || SHIFT2_DEFAULT, workBlocks: raw.work_blocks || WORK_BLOCKS_DEFAULT, me: { code: u.code, name: u.name, role: u.role, store: u.store }, pages: pages, today: localDay_(Date.now(), cal), calendar: cal, settings: numeric_(raw), orders: [], customers: [], skus: [], ledger: [], loss: [], qcReports: [], users: [], access: {} };
   if (ORDER_PAGES.some(function (p) { return pages.indexOf(p) >= 0; })) {
     var custCode = {};
     db.all('customers').forEach(function (c) { custCode[c.id] = c.code; });
@@ -2911,6 +2944,15 @@ function route_(req, holder) {
     return { status: 200, data: { ok: true } };
   }
 
+  // Setting kecepatan DTF hari ini (menu QC): kapasitas dan jadwal mengikuti.
+  if (path === '/api/qc/dtf-mode' && method === 'POST') {
+    allow_(ctx, ['op', 'qc', 'spv'], 'qc');
+    if (b.preset !== 1 && b.preset !== 2) throw err_(400, 'Pilih Setting 1 atau Setting 2');
+    dtfModeSave_(db, { preset: b.preset, day: localDay_(Date.now(), calendar_(settings_(db))), by: me.code, at: Date.now() });
+    audit_(ctx, 'dtf_mode', 'settings', null, { preset: b.preset });
+    return { status: 200, data: { ok: true } };
+  }
+
   if (path === '/api/customers/import' && method === 'POST') {
     allow_(ctx, ['crm'], 'pelanggan');
     if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 2000) throw err_(400, 'Isi 1 sampai 2000 baris');
@@ -3011,7 +3053,7 @@ function route_(req, holder) {
     if (!keys.length) throw err_(400, 'Tidak ada perubahan');
     keys.forEach(function (key2) {
       var v = b[key2];
-      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
+      if (['priceDtf', 'priceSub120', 'priceSub160', 'priceSub180', 'normDtf', 'normDtf1', 'normDtf2', 'normSubPrint', 'normPress', 'capPct', 'holdMin', 'finDtf', 'cureDtf', 'finSub', 'filmGapCm', 'filmNameCm', 'filmNozzleCm', 'filmQcCm', 'filmNewCm', 'filmEndCm', 'work_blocks', 'shift2_start', 'kpi'].indexOf(key2) < 0) throw err_(400, 'Pengaturan "' + key2 + '" tidak dikenal');
       if (key2 === 'kpi') { b.kpi = kpiCheck_(v); return; }
       if (key2 === 'shift2_start') { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw err_(400, 'Jam mulai shift 2 ditulis seperti 16:30'); return; }
       if (key2 === 'work_blocks') { if (typeof v !== 'string' || !validBlocks_(v)) throw err_(400, 'Jam produksi ditulis seperti 09:00-12:00,13:00-21:30'); return; }
@@ -3026,6 +3068,9 @@ function route_(req, holder) {
       var row2 = db.find('settings', function (x) { return x.key === key2; }), val = b[key2] === null ? '' : String(b[key2]);
       if (row2) db.update('settings', row2, { value: val }); else db.insert('settings', { key: key2, value: val });
     });
+    // Kecepatan setting yang sedang dipakai diubah: jadwal langsung mengikuti.
+    var usedMode = dtfModeSaved_(settings_(db));
+    if (usedMode && (keys.indexOf('normDtf1') >= 0 || keys.indexOf('normDtf2') >= 0)) dtfModeSave_(db, usedMode);
     audit_(ctx, 'settings_updated', 'settings', null, b);
     return { status: 200, data: { ok: true } };
   }

@@ -19,7 +19,10 @@ export interface PlanConfig {
   finSub: number;
   /** Maintenance per mesin: waktu mesin tidak mencetak. Yang masih berjalan memakai perkiraan selesai. */
   down?: Partial<Record<Machine, Down[]>>;
+  /** Riwayat norma DTF per hari, agar kapasitas periode lama tidak ikut berubah saat setting diganti. */
+  dtfHist?: DtfHist[];
 }
+export interface DtfHist { day: string; s: number }
 export interface Down { start: number; end: number; open: boolean }
 /** Baris maintenance dari database. */
 export interface MaintRow { machine: string; started_at: number; ended_at: number | null; est_min: number | null }
@@ -105,6 +108,36 @@ export function readyFor(jobs: Job[], now: number, cfg: PlanConfig, service: 'dt
 }
 
 const dayStart = (day: string, cal: CalendarConfig) => Date.parse(day + 'T00:00:00Z') - cal.offsetMin * 60000;
+
+// ---------- Setting kecepatan DTF harian (Apps Script: dtfMode_, dtfModeSave_, periodCapacity_) ----------
+export interface DtfModeSaved { preset: 1 | 2; day: string; by: string; at: number; hist: DtfHist[] }
+export function dtfModeSaved(raw: Record<string, string>): DtfModeSaved | null {
+  try { const m = JSON.parse(raw.dtf_mode || 'null'); return m && (m.preset === 1 || m.preset === 2) && Array.isArray(m.hist) ? m : null; } catch { return null; }
+}
+/** Setting yang berlaku. `chosen` = sudah dipilih untuk hari ini; bila belum, pilihan terakhir tetap dipakai. */
+export function dtfMode(raw: Record<string, string>, s: Record<string, number | null>, today: string) {
+  const m = dtfModeSaved(raw);
+  const preset = m ? m.preset : s.normDtf === s.normDtf1 ? 1 : s.normDtf === s.normDtf2 ? 2 : null;
+  return { preset, chosen: !!m && m.day === today, day: m?.day ?? null, by: m?.by ?? null, at: m?.at ?? null };
+}
+/** Simpan pilihan; riwayat hanya bertambah saat kecepatan berubah, satu catatan per hari (pilihan terakhir hari itu). */
+export function dtfModeSave(raw: Record<string, string>, s: Record<string, number | null>, today: string, pick: { preset: 1 | 2; day: string; by: string; at: number }): { dtf_mode: string; normDtf: string } {
+  const speed = (pick.preset === 1 ? s.normDtf1 : s.normDtf2)!;
+  const hist = (dtfModeSaved(raw)?.hist ?? [{ day: '2000-01-01', s: s.normDtf1! }]).filter((x) => x.day < today);
+  if (!hist.length || hist[hist.length - 1].s !== speed) hist.push({ day: today, s: speed });
+  return { dtf_mode: JSON.stringify({ preset: pick.preset, day: pick.day, by: pick.by, at: pick.at, hist: hist.slice(-400) }), normDtf: String(speed) };
+}
+/** Kapasitas mesin (meter) sepanjang periode; DTF memakai norma yang berlaku di tiap hari. */
+export function periodCapacity(m: Machine, begin: number, end: number, cfg: Pick<PlanConfig, 'cal' | 'norms' | 'dtfHist'>): number | null {
+  const norm = cfg.norms[m];
+  if (!norm || end <= begin) return null;
+  const hist = m === 'dtf' ? cfg.dtfHist ?? [] : [];
+  if (!hist.length) return effectiveSeconds(begin, end, cfg.cal) / norm;
+  return hist.reduce((a, x, i) => {
+    const from = i ? Math.max(begin, dayStart(x.day, cfg.cal)) : begin, to = i + 1 < hist.length ? Math.min(end, dayStart(hist[i + 1].day, cfg.cal)) : end;
+    return to > from ? a + effectiveSeconds(from, to, cfg.cal) / x.s : a;
+  }, 0);
+}
 
 /** Batas SLA standar: lunas sebelum 12.00 selesai hari itu, selebihnya hari kerja berikutnya. */
 export function slaDue(now: number, cal: CalendarConfig): number {

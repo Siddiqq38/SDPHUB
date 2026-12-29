@@ -194,3 +194,21 @@ test('papan kapasitas hari ini memakai jam cetak sebenarnya; jam tanpa cetak han
   r = both([{ ...job(1, 'selesai', 30, null, '10:04:00'), started_at: wita('2026-12-28T20:26:00') }], '10:05:00');
   assert.equal(shape(r)[0], 'done 09:00-10:04');
 });
+test('setting DTF harian: riwayat per hari menjaga kapasitas periode lama (src dan Code.gs sama)', async () => {
+  const { dtfModeSave, dtfMode, periodCapacity } = await import('../src/lib/capacity.ts');
+  const { loadGas } = await import('./gas-harness.mjs' as string);
+  const gas = loadGas().context;
+  const s = { normDtf: 240, normDtf1: 240, normDtf2: 480 };
+  let raw: Record<string, string> = {};
+  const pick = (preset: 1 | 2, day: string) => { raw = { ...raw, ...dtfModeSave(raw, s, day, { preset, day, by: 'OP', at: 1 }) }; };
+  pick(2, '2026-12-29'); pick(2, '2026-12-30'); pick(2, '2026-12-31'); pick(1, '2026-12-31');
+  assert.equal(raw.normDtf, '240');
+  const hist = JSON.parse(raw.dtf_mode).hist;
+  assert.deepEqual(hist, [{ day: '2000-01-01', s: 240 }, { day: '2026-12-29', s: 480 }, { day: '2026-12-31', s: 240 }]);
+  assert.equal(dtfMode(raw, s, '2026-12-31').chosen, true);
+  assert.equal(dtfMode(raw, s, '2027-01-01').chosen, false);
+  const cfg: any = { cal: { offsetMin: 480, blocks: [[540, 720], [780, 1290]], closedWeekdays: [0] }, norms: { dtf: 240, subp: null, cal: null }, dtfHist: hist };
+  const a = wita('2026-12-28T00:00:00'), b = wita('2027-01-01T00:00:00'); // Senin s.d. Kamis: 4, 8, 8, 4 menit per meter
+  assert.equal(periodCapacity('dtf', a, b, cfg), 172.5 * 3);
+  assert.equal(gas.periodCapacity_('dtf', a, b, cfg), 172.5 * 3);
+});

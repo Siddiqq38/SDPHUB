@@ -9,14 +9,14 @@ import { localDay } from '../lib/calendar.ts';
 import { candidates, freeOf } from '../lib/materials.ts';
 import { materialPlan } from './inventory.ts';
 import { maintDown } from './maintenance.ts';
-import { deadlineTime, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
+import { deadlineTime, dtfModeSaved, readyFor, showTime, slaDue, suggestDeadline, suggestShifts, type Job, type PlanConfig } from '../lib/capacity.ts';
 
 export function planConfig(raw: Record<string, string>): PlanConfig {
   const s = numericSettings(raw);
   return {
     cal: calendarOf(raw),
     norms: { dtf: s.normDtf ?? null, subp: s.normSubPrint ?? null, cal: s.normPress ?? null },
-    pct: s.capPct!, holdMin: s.holdMin!, finDtf: s.finDtf!, cureDtf: s.cureDtf ?? 0, finSub: s.finSub!,
+    pct: s.capPct!, holdMin: s.holdMin!, finDtf: s.finDtf!, cureDtf: s.cureDtf ?? 0, finSub: s.finSub!, dtfHist: dtfModeSaved(raw)?.hist ?? [],
   };
 }
 
